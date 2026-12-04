@@ -8,7 +8,8 @@ import { EditorCore } from "../src/editor/EditorCore";
 import { attachEditor, detachEditor, setActiveEditorPanel } from "../src/ext/registry";
 import { captureDocumentInput } from "../src/chat/document-input";
 import { appendConversationDraft } from "../src/chat/conversation-draft.js";
-import { beginConversationViewportFollow, setConversationViewportFollowing } from "../src/chat/conversation-viewport.js";
+import { beginConversationViewportFollow, isConversationViewportFollowing, setConversationViewportFollowing } from "../src/chat/conversation-viewport.js";
+import { finalizeAssistantBlock } from "../src/chat/doc";
 import { createSessionDocumentProjector } from "../extensions/dev.session-manager/session-document-projector.js";
 import { createSessionCollaborationManager } from "../extensions/dev.session-manager/collaboration-client.js";
 import { pendingAssistantField } from "../extensions/dev.session-manager/editor/pending-assistant-plugin.js";
@@ -17,6 +18,7 @@ import { createChatAnnotationsApi } from "../src/chat/annotations";
 import { installToolCallCards } from "../extensions/dev.tools/tool-calls.js";
 import { installThinkingCards } from "../extensions/dev.thinking/thinking-cards.js";
 import { roles } from "../extensions/dev.roles/roles.js";
+import { createChatOverviewRail } from "../extensions/dev.langchain-chat/overview-rail.js";
 
 vi.hoisted(() => {
   Object.defineProperty(navigator, "platform", { configurable: true, value: "MacIntel" });
@@ -444,9 +446,9 @@ describe("live conversation UI", () => {
       document: doc, runId: "r", mode: "live", appendUserPrompt: true,
       documentAnchor: { fallback: { offset: 13, before: "user question", after: "" } }
     }));
-    for (const view of views) {
+    for (const [index, view] of views.entries()) {
       beginConversationViewportFollow(view, { sessionId: "live-session", state: zion.state, cycleId: "r" });
-      setConversationViewportFollowing(view, false, { sessionId: "live-session", state: zion.state });
+      if (index !== 0) setConversationViewportFollowing(view, false, { sessionId: "live-session", state: zion.state });
     }
     await send("run.started");
     await send("message.delta", { delta: "first" });
@@ -470,6 +472,54 @@ describe("live conversation UI", () => {
     views[0].dispatch({ changes: { from: views[0].state.doc.length, insert: "draft" } });
     await new Promise(resolve => setTimeout(resolve, 30));
     expect(scrolls(spies[0])).toHaveLength(0);
+  });
+
+  it.each(["sse-first", "document-first"])("keeps the user's scroll and selection after completing the answer (%s)", async order => {
+    const { views, doc, send, projector, zion } = await liveHarness("user question", true);
+    const view = views[0];
+    beginConversationViewportFollow(view, { sessionId: "live-session", state: zion.state, cycleId: "r" });
+    setConversationViewportFollowing(views[1], false, { sessionId: "live-session", state: zion.state });
+    const rail = createChatOverviewRail({
+      panelId: "live-panel-0",
+      getSessionId: () => "live-session",
+      getView: () => view,
+      addVisualExtension: extension => view.dispatch({ effects: StateEffect.appendConfig.of(extension) })
+    });
+    cleanups.push(() => rail.dispose());
+    doc.transact(() => projector.prepareRun({
+      document: doc, runId: "r", mode: "live", appendUserPrompt: true,
+      documentAnchor: { fallback: { offset: 13, before: "user question", after: "" } }
+    }));
+    await send("run.started");
+    await send("message.delta", { delta: "first" });
+    Object.defineProperty(view.scrollDOM, "scrollHeight", { configurable: true, value: 2_000 });
+    Object.defineProperty(view.scrollDOM, "clientHeight", { configurable: true, value: 300 });
+    view.scrollDOM.dispatchEvent(new WheelEvent("wheel", { deltaY: -400 }));
+    view.scrollDOM.scrollTop = 120;
+    view.scrollDOM.dispatchEvent(new Event("scroll"));
+    view.dispatch({ selection: { anchor: 7 } });
+    const dispatch = vi.spyOn(view, "dispatch");
+    const focus = vi.spyOn(view, "focus");
+    cleanups.push(() => { dispatch.mockRestore(); focus.mockRestore(); });
+    const final = { runId: "r", sequence: 100, type: "run.completed", data: { output: "first final" } };
+    const commit = () => doc.transact(() => projector.projectEvents({ document: doc, runId: "r", events: [final] }));
+    if (order === "document-first") commit();
+    await send("run.completed", final.data, 100, false);
+    await new Promise(resolve => setTimeout(resolve, 30));
+    if (order === "sse-first") commit();
+    await new Promise(resolve => setTimeout(resolve, 60));
+    const scrollEffects = dispatch.mock.calls.flatMap(args => args).flatMap(spec =>
+      spec.effects ? (Array.isArray(spec.effects) ? spec.effects : [spec.effects]) : []
+    ).filter(effect => effect.value?.range && effect.value?.y === "nearest");
+    expect(view.state.doc.toString()).toContain("first final\nuser ");
+    expect(scrollEffects).toHaveLength(0);
+    expect(focus).not.toHaveBeenCalled();
+    expect(view.scrollDOM.scrollTop).toBe(120);
+    expect(view.state.selection.main.head).toBe(7);
+    await send("run.completed", final.data, 100, false);
+    await new Promise(resolve => setTimeout(resolve, 30));
+    expect(view.scrollDOM.scrollTop).toBe(120);
+    expect(view.state.selection.main.head).toBe(7);
   });
 
   it.each([
@@ -674,6 +724,54 @@ describe("live conversation UI", () => {
   });
 });
 
+describe("local conversation completion", () => {
+  it.each([true, false])("keeps input focus conditional on viewport following (%s)", following => {
+    const parent = document.createElement("div");
+    document.body.append(parent);
+    const core = new EditorCore(parent, "user question\nassistant <!-- zion-assistant:id=local-r --> answer");
+    core.setSessionId("local-session");
+    const editor = attachEditor(core);
+    cleanups.push(() => { detachEditor(editor.panelId); core.view.destroy(); parent.remove(); });
+    const view = core.view;
+    beginConversationViewportFollow(view, { sessionId: "local-session", state: window.zion.state, cycleId: "local-r" });
+    setConversationViewportFollowing(view, following, { sessionId: "local-session", state: window.zion.state });
+    view.dispatch({ selection: { anchor: 7 } });
+    view.focus();
+    view.scrollDOM.scrollTop = 120;
+    const focus = vi.spyOn(view, "focus");
+    const schedule = vi.fn();
+    cleanups.push(() => focus.mockRestore());
+    const source = fs.readFileSync("extensions/dev.langchain-chat/main.js", "utf8");
+    const begin = source.indexOf("    const finalizeCompleted =");
+    const end = source.indexOf("    const stopRunLocally =", begin);
+    expect(begin).toBeGreaterThan(0);
+    expect(end).toBeGreaterThan(begin);
+    const finish = new Function("deps", `
+      const { isThisRunActive, tokenBuffer, opts, window, isEditorShowingSession,
+        finalizeAssistantBlock, isConversationViewportFollowing, ed, sid, anchor,
+        insertLine, autoScrollAssistant, scheduleDocLineVisible, runId, preparation,
+        skipSessionPersistence, runtime, recordRunEvent, runOutput, startedAt, panelId } = deps;
+      ${source.slice(begin, end)}
+      return finalizeCompleted();
+    `);
+    expect(finish({
+      isThisRunActive: () => true, tokenBuffer: { flush() {}, stop() {} },
+      opts: { autoInsertUserPrompt: true, autoFocusUserPrompt: true },
+      window, isEditorShowingSession: () => true, finalizeAssistantBlock,
+      isConversationViewportFollowing, ed: editor, sid: "local-session",
+      anchor: { assistantBlockId: "local-r", headLine: 1 }, insertLine: 1,
+      autoScrollAssistant: true, scheduleDocLineVisible: schedule, runId: "local-r",
+      preparation: null, skipSessionPersistence: true, runtime: { markAwaiting: () => true },
+      recordRunEvent() {}, runOutput: "answer", startedAt: Date.now(), panelId: editor.panelId
+    })).toBe(true);
+    expect(view.state.doc.toString()).toContain("answer\nuser ");
+    expect(view.state.selection.main.head).toBe(following ? view.state.doc.length : 7);
+    expect(focus).toHaveBeenCalledTimes(following ? 1 : 0);
+    expect(schedule).toHaveBeenCalledTimes(following ? 1 : 0);
+    if (!following) expect(view.scrollDOM.scrollTop).toBe(120);
+  });
+});
+
 describe("conversation submit keyboard UI", () => {
   it("sends the cursor prefix or exact selection on Cmd+Enter without jumping to the end", async () => {
     const parent = document.createElement("div");
@@ -696,7 +794,7 @@ describe("conversation submit keyboard UI", () => {
       const { accountCan, getEd, getSessionId, getRunState, interactivePreparations,
         beginConversationViewportFollow, runtime, pendingRecoveryRuns,
         recoverInteractiveRuntimeRun, performRun, captureDocumentInput,
-        captureInteractiveRuntimeAccount, hydrateRemoteAnnotations, getPanelSessionId } = deps;
+        captureInteractiveRuntimeAccount, captureExecutionTarget, hydrateRemoteAnnotations, getPanelSessionId } = deps;
       ${source.slice(begin, end)}
       return [${submit}, ${selectionCommand}, ${binding}];
     `);
@@ -710,6 +808,7 @@ describe("conversation submit keyboard UI", () => {
         snapshots.push(preparation.inputSnapshot);
       },
       captureDocumentInput, captureInteractiveRuntimeAccount: () => null,
+      captureExecutionTarget: () => null,
       hydrateRemoteAnnotations: async (annotations: any) => annotations,
       getPanelSessionId: () => "shortcut-ui"
     });

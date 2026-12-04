@@ -22,11 +22,14 @@ export function overlaySkills(snapshot, overlay = { catalog: [], enabled: [] }) 
 }
 
 export class MarketplaceService {
-  constructor({ pool, reviewerIds = [], artifactStore, defaultExecutionConfig }) {
+  constructor({ pool, reviewerIds = [], artifactStore, defaultExecutionConfig, applicationReleases = [],
+    runtimePluginIds = null }) {
     this.pool = pool;
     this.artifactStore = artifactStore || artifactStoreFromEnvironment();
     this.defaultExecutionConfig = defaultExecutionConfig;
     this.reviewerIds = new Set(reviewerIds);
+    this.applicationReleases = applicationReleases;
+    this.runtimePluginIds = runtimePluginIds;
   }
 
   async initialize() {
@@ -38,6 +41,9 @@ export class MarketplaceService {
       CREATE TABLE IF NOT EXISTS marketplace_accounts (
         user_id text PRIMARY KEY, revision integer NOT NULL DEFAULT 0,
         state_json jsonb NOT NULL);
+      CREATE TABLE IF NOT EXISTS marketplace_runtime_plugins (
+        user_id text NOT NULL, plugin_id text NOT NULL, enabled boolean NOT NULL,
+        PRIMARY KEY (user_id,plugin_id));
       CREATE TABLE IF NOT EXISTS marketplace_private_releases (
         user_id text NOT NULL, listing_id text NOT NULL, version text NOT NULL,
         digest text NOT NULL, artifact_digest text NOT NULL, manifest_json jsonb NOT NULL,
@@ -47,7 +53,7 @@ export class MarketplaceService {
         digest text NOT NULL, artifact_digest text NOT NULL, manifest_json jsonb NOT NULL,
         published_at bigint NOT NULL, PRIMARY KEY (user_id,listing_id,version));
     `);
-    for (const manifest of OFFICIAL_RELEASES) {
+    for (const manifest of [...OFFICIAL_RELEASES, ...this.applicationReleases]) {
       const existing = (await this.pool.query(`SELECT digest FROM marketplace_releases
         WHERE listing_id=$1 AND version=$2`, [manifest.id, manifest.version])).rows[0];
       if (!existing) {
@@ -135,6 +141,7 @@ export class MarketplaceService {
       }
       const state = clone(row.state_json);
       const result = await operation(state, client);
+      await this.syncRuntimePlugins(userId, state, client);
       state.events = state.events.slice(-100);
       await client.query("UPDATE marketplace_accounts SET state_json=$2,revision=revision+1 WHERE user_id=$1", [userId, state]);
       await client.query("COMMIT");
@@ -143,6 +150,56 @@ export class MarketplaceService {
       await client.query("ROLLBACK");
       throw error;
     } finally { client.release(); }
+  }
+
+  sharedRuntimePluginIds(release) {
+    const ids = release?.artifact?.plugin?.runtime?.sharedPluginIds || [];
+    const registered = typeof this.runtimePluginIds === "function" ? this.runtimePluginIds() : this.runtimePluginIds;
+    if (registered && ids.some(id => !registered.includes(id))) {
+      fail(422, "runtime_plugin_unavailable", "绑定的共享 Runtime 插件未注册");
+    }
+    return [...ids];
+  }
+
+  async syncRuntimePlugins(userId, state, client) {
+    // Keep ownership after uninstall or a version/revision drops the binding.
+    const managed = new Set(state.managedRuntimePluginIds || []);
+    const enabled = new Set();
+    for (const install of Object.values(state.installations)) {
+      for (const id of install.sharedRuntimePluginIds || []) {
+        managed.add(id);
+        if (install.enabled) enabled.add(id);
+      }
+    }
+    if (!managed.size) return;
+    state.managedRuntimePluginIds = [...managed];
+    for (const id of managed) {
+      await client.query(`INSERT INTO marketplace_runtime_plugins (user_id,plugin_id,enabled)
+        VALUES ($1,$2,$3) ON CONFLICT (user_id,plugin_id) DO UPDATE SET enabled=EXCLUDED.enabled`,
+      [userId, id, enabled.has(id)]);
+    }
+  }
+
+  async disabledRuntimePluginIds(context) {
+    const userId = userIdOf(context);
+    if (!userId) return [];
+    return (await this.pool.query(`SELECT plugin_id FROM marketplace_runtime_plugins
+      WHERE user_id=$1 AND enabled=FALSE`, [userId])).rows.map(row => row.plugin_id);
+  }
+
+  async runtimePluginEnabled(pluginId, context) {
+    return !(await this.disabledRuntimePluginIds(context)).includes(pluginId);
+  }
+
+  async assertRuntimePlugin(pluginId, context) {
+    if (!await this.runtimePluginEnabled(pluginId, context)) {
+      fail(403, "runtime_plugin_disabled", "此账户已停用或卸载相关插件");
+    }
+  }
+
+  async disabledRuntimePluginUsers(pluginId) {
+    return (await this.pool.query(`SELECT user_id FROM marketplace_runtime_plugins
+      WHERE plugin_id=$1 AND enabled=FALSE`, [pluginId])).rows.map(row => row.user_id);
   }
 
   async snapshot(userId) {
@@ -164,6 +221,7 @@ export class MarketplaceService {
     }
     return {
       accountId: userId, revision: account.revision, categories: CATEGORIES,
+      applicationDefaults: account.applicationDefaults || {},
       entries: [...listings.values()].map((listing) => {
         const install = account.installations[listing.id];
         const sourceRelease = install && releases.find((r) => r.id === listing.id && r.version === install.version);
@@ -186,6 +244,7 @@ export class MarketplaceService {
       status: !install.enabled || install.disabledComponents?.includes(component.id) ? "disabled"
         : component.kind === "skill" ? "ready"
           : !release?.artifact ? (component.kind === "mcp" ? "configuration_required" : "host_required")
+            : release.artifact.kind === "plugin" && !release.artifact.plugin.entries.runtime ? "ready"
             : !install.config || validateExtensionSettings(install.config, release).length ? "configuration_required"
               : release?.artifact?.plugin?.connection?.required && !install.config.credentialsFile ? "connection_required"
               : install.validation?.epoch === install.executionEpoch ? "ready" : "validation_required",
@@ -211,13 +270,22 @@ export class MarketplaceService {
         && release.version === input.version && ["published", "private"].includes(release.status));
       if (!wanted) fail(404, "release_unavailable", "所选版本不可安装");
       if (input.digest !== wanted.digest) fail(409, "digest_mismatch", "内容摘要不匹配，请重新检查版本");
+      if (input.applicationDefault === true) {
+        if (!this.applicationReleases.some(release => release.id === listingId))
+          fail(422, "application_release_required", "此版本不是随应用提供的扩展");
+        if (state.applicationDefaults?.[listingId]) return { skipped: true };
+        state.applicationDefaults = { ...(state.applicationDefaults || {}), [listingId]: true };
+        if (state.events.some(event => event.listingId === listingId)) return { skipped: true };
+      }
       const previous = state.installations[listingId];
       // Repeated add preserves the account's disabled/configuration state.
       if (previous?.version === wanted.version) return { installation: this.installationStatus(previous, wanted) };
       if (previous?.workspace && input.discardWorkspace !== true) fail(409, "installation_workspace_exists",
         "此安装已有个人文件，请明确选择切换来源版本；旧文件会保留，不会被覆盖");
       const install = { listingId, version: wanted.version, digest: wanted.digest,
-        enabled: previous?.enabled ?? true, disabledComponents: previous?.disabledComponents || [],
+        sharedRuntimePluginIds: this.sharedRuntimePluginIds(wanted),
+        enabled: previous?.enabled ?? (input.applicationDefault === true ? input.enabled !== false : true),
+        disabledComponents: previous?.disabledComponents || [],
         ...(previous?.config ? { config: previous.config }
           : defaultConfig ? { config: normalizeExtensionConfig(defaultConfig) } : {}),
         instanceId: randomUUID(),
@@ -379,6 +447,8 @@ export class MarketplaceService {
       r.id === listingId && r.version === install.version && r.digest === install.digest);
     const release = source && ["published", "private"].includes(source.status) ? install.activeRevision?.release || source : source;
     if (!release?.artifact || !["published", "private"].includes(release.status)) fail(422, "execution_host_unsupported", "此版本不包含可执行制品");
+    if (release.artifact.kind === "plugin" && !release.artifact.plugin.entries.runtime)
+      fail(422, "execution_host_unsupported", "此插件只提供 Workbench 界面，无需设备执行组件");
     if (!install.config) fail(422, "configuration_required", "请配置授权 Node 和工作目录");
     if (validateExtensionSettings(install.config, release).length) fail(422, "configuration_required", "请完成插件设置");
     if (release.artifact.plugin?.connection?.required && !install.config.credentialsFile) {
@@ -433,6 +503,7 @@ export class MarketplaceService {
       if (!current || current.executionEpoch !== epoch || current.workspace?.directory !== install.workspace?.directory) fail(409, "extension_changed", "重新加载期间安装已改变");
       current.revisions = [next, ...(current.revisions || []).filter((r) => r.digest !== next.digest)].slice(0, 8);
       current.activeRevision = next;
+      current.sharedRuntimePluginIds = this.sharedRuntimePluginIds(release);
       current.executionEpoch = randomUUID();
       delete current.validation;
       current.updatedAt = Date.now();
@@ -441,10 +512,12 @@ export class MarketplaceService {
   }
 
   async restoreInstallation(userId, listingId, epoch) {
-    return this.transaction(userId, undefined, async (state) => {
+    return this.transaction(userId, undefined, async (state, client) => {
       const current = state.installations[listingId];
       if (!current || current.executionEpoch !== epoch) fail(409, "extension_changed", "安装已发生变化");
       delete current.activeRevision;
+      const source = (await this.releases(client, userId)).find(r => r.id === listingId && r.version === current.version);
+      current.sharedRuntimePluginIds = this.sharedRuntimePluginIds(source);
       current.executionEpoch = randomUUID();
       delete current.validation;
       current.updatedAt = Date.now();

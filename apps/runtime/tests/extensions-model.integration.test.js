@@ -15,7 +15,7 @@ import { ExtensionHostBridge } from "../src/marketplace/host-bridge.mjs";
 import { AccountExtensionModelCatalog, AccountExtensionModelEngine } from "../src/marketplace/model-engine.mjs";
 import { ExtensionHost } from "../../device-connector/src/extension-host.mjs";
 import { normalizeExtensionPackage } from "../../../packages/runtime-client/src/extension-package.mjs";
-import { createAgentExecutor } from "../../../packages/runtime/dist/index.js";
+import { createAgentExecutor, CancellationController } from "../../../packages/runtime/dist/index.js";
 import { DeviceConnector } from "../../device-connector/src/device-connector.mjs";
 import { NodeBroker } from "../src/node-broker.mjs";
 import { createNodeHttpHandler } from "../src/node-http-handler.mjs";
@@ -45,7 +45,7 @@ suite("account model providers through isolated Node transport", () => {
     await pool?.end();
     if (admin) { await admin.query(`DROP SCHEMA ${schema} CASCADE`); await admin.end(); }
   });
-  async function fixture(respond, streaming = false, outbound = false) {
+  async function fixture(respond, streaming = false, outbound = false, generation = {}) {
     const root = await mkdtemp(join(tmpdir(), "zioon-model-"));
     resources.push(() => rm(root, { recursive: true, force: true }));
     const requests = [];
@@ -59,7 +59,7 @@ suite("account model providers through isolated Node transport", () => {
     resources.push(() => new Promise((r) => { upstream.closeAllConnections(); upstream.close(r); }));
     const url = `http://127.0.0.1:${upstream.address().port}`;
     const slug = `model-${randomBytes(6).toString("hex")}`;
-    const models = [{ id: "local", name: "内网模型", supportsStreaming: streaming, supportsTools: true, contextWindow: 32000 }];
+    const models = [{ id: "local", name: "内网模型", supportsStreaming: streaming, supportsTools: true, contextWindow: 32000, ...generation }];
     const artifact = normalizeExtensionPackage({ schemaVersion: 1, kind: "plugin",
       manifest: { slug, name: "Model", summary: "fixture", version: "0.1.0", category: "开发", license: "MIT" },
       plugin: { id: slug, version: "0.1.0", entries: { runtime: "./runtime.mjs" }, runtime: { apiVersion: 2 },
@@ -114,13 +114,24 @@ suite("account model providers through isolated Node transport", () => {
     const executor = (tools = { listTools: async () => [], invoke: async () => { throw new Error("Unexpected tool"); } }) =>
       createAgentExecutor({ engine, runs, tools, bindRun: (r, c) => engine.prepare(r, c) });
     const run = (input = request, tools) => executor(tools).execute(input);
-    return { run, executor, request, requests, host, runs, catalog, listingId, broker, connector, revoke() { authorized = false; } };
+    return { run, executor, request, requests, host, runs, catalog, listingId, broker, connector, execution, artifact,
+      revoke() { authorized = false; } };
   }
   const jsonResponse = (res, content = "你好") => {
     res.writeHead(200, { "content-type": "application/json" });
     res.end(JSON.stringify({ choices: [{ message: { content }, finish_reason: "stop" }],
       usage: { prompt_tokens: 7, completion_tokens: 3, total_tokens: 10 } }));
   };
+  it("leaves an incomplete model stream unconsumed", async () => {
+    const f = await fixture((_, res) => {
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      res.end('data: {"choices":[{"delta":{"content":"partial"}}]}\n\n');
+    }, true);
+    const confirmations = [];
+    f.execution.bridge.adcAdapter = { consumption: { complete: context => { confirmations.push(context); } } };
+    expect((await f.run().completion).status).toBe("failed");
+    expect(confirmations).toHaveLength(0);
+  }, 15000);
   it("discovers without waking a Node, hides another account, and uses non-streaming JSON/usage with Node-only credentials", async () => {
     const f = await fixture((_, res) => jsonResponse(res), false, true);
     expect(f.host.workers.size).toBe(0);
@@ -139,6 +150,16 @@ suite("account model providers through isolated Node transport", () => {
     expect(record.metadata.extensionModelPlan.listingId).toBe(f.listingId);
     expect(JSON.stringify(await f.runs.getEvents(handle.runId))).not.toContain("node-only-secret");
   }, 15000);
+  it("keeps fixed-temperature models configurable without sending unsupported temperature", async () => {
+    const f = await fixture((_, res) => jsonResponse(res), false, false, { supportsTemperature: false });
+    const id = f.request.model.profileId;
+    await expect(f.catalog.update({ id, temperature: 0.25 }, f.request.principal))
+      .rejects.toMatchObject({ code: "extension_model_settings_unsupported" });
+    await f.catalog.update({ id, maxOutputTokens: 640 }, f.request.principal);
+    expect((await f.run().completion).status).toBe("completed");
+    expect(f.requests[0].input.max_tokens).toBe(640);
+    expect(f.requests[0].input.temperature).toBeUndefined();
+  }, 15000);
   it("previews an account model request without persisting a Run or contacting the execution Node", async () => {
     const f = await fixture((_, res) => jsonResponse(res), false, true);
     const preview = await f.executor().preview(f.request);
@@ -148,6 +169,139 @@ suite("account model providers through isolated Node transport", () => {
     expect(f.requests).toEqual([]);
     expect(await f.runs.get(preview.runId)).toBeNull();
   });
+  it("persists account generation settings, applies them to preview and real upstream, and rejects routing/credential edits", async () => {
+    const f = await fixture((_, res) => jsonResponse(res));
+    const id = f.request.model.profileId;
+    await f.catalog.update({ id, temperature: 0.25, maxOutputTokens: 320,
+      label: "我的模型", metadata: { description: "短回答" } }, f.request.principal);
+    expect((await f.catalog.list(f.request.principal)).find(p => p.id === id))
+      .toMatchObject({ temperature: 0.25, maxOutputTokens: 320, label: "我的模型", metadata: { readOnly: false } });
+    const preview = await f.executor().preview(f.request);
+    expect(preview.request.payload).toMatchObject({ temperature: 0.25, max_tokens: 320 });
+    expect(f.requests).toHaveLength(0);
+    const result = await f.run().completion;
+    expect(result.status).toBe("completed");
+    expect(f.requests[0].input).toMatchObject({ temperature: 0.25, max_tokens: 320 });
+    await expect(f.catalog.update({ id, temperature: 0.5 }, { userId: bob.id }))
+      .rejects.toMatchObject({ code: "extension_model_unavailable" });
+    for (const input of [{ endpoint: "https://other.test" }, { model: "other" },
+      { metadata: { stream: "false" } }, { capabilities: { thinkingEffort: "invalid" } },
+      { temperature: 3 }, { maxOutputTokens: 1.5 }]) {
+      await expect(f.catalog.update({ id, ...input }, f.request.principal)).rejects.toThrow();
+    }
+    await f.catalog.update({ id, temperature: null, maxOutputTokens: null }, f.request.principal);
+    expect((await f.catalog.list(f.request.principal)).find(p => p.id === id).temperature).toBeUndefined();
+  }, 15000);
+  it("round-trips the original model form and applies distinct output limits and stream settings", async () => {
+    const f = await fixture((_, res) => jsonResponse(res), true);
+    const id = f.request.model.profileId, principal = f.request.principal;
+    const input = { id, label: "完整配置", temperature: 0.25, maxOutputTokens: 2048,
+      metadata: { description: "可编辑", contextWindowTokens: 16000, maxInputTokens: 12000,
+        maxOutputTokens: 1024, stream: false, pricing: { inputPerMTok: 1.5, outputPerMTok: 4, currency: "USD" } },
+      capabilities: { supportsImage: false, thinkingMode: "auto", thinkingEffort: "auto",
+        preservedThinking: false, interleavedThinking: false } };
+    await f.catalog.update(input, principal);
+    const reread = (await new AccountExtensionModelCatalog({ marketplace }).list(principal)).find(p => p.id === id);
+    expect(reread).toMatchObject({ label: "完整配置", maxOutputTokens: 2048,
+      limits: { maxOutputTokens: 1024, contextWindowTokens: 16000, maxInputTokens: 12000 },
+      metadata: input.metadata, supportsStreaming: false });
+    const preview = await f.executor().preview(f.request);
+    expect(preview.request.payload).toMatchObject({ temperature: 0.25, max_tokens: 1024, stream: false });
+    expect((await f.run().completion).status).toBe("completed");
+    expect(f.requests[0].input).toMatchObject({ temperature: 0.25, max_tokens: 1024, stream: false });
+    expect(f.requests[0].input.reasoning_effort).toBeUndefined();
+    const capabilities = { thinkingMode: "on", thinkingEffort: "low",
+      preservedThinking: true, interleavedThinking: true, supportsImage: true };
+    await f.catalog.update({ id, capabilities, metadata: { contextWindowTokens: 64000 } }, principal);
+    const configured = (await new AccountExtensionModelCatalog({ marketplace }).list(principal)).find(p => p.id === id);
+    expect(configured).toMatchObject({ capabilities, supportsImages: true, contextWindow: 64000 });
+    const image = { type: "image_url", image_url: { url: "data:image/png;base64,aW1hZ2U=" } };
+    f.request.messages = [{ role: "user", content: [{ type: "text", text: "描述图片" }, image] }];
+    expect((await f.run().completion).status).toBe("completed");
+    expect(f.requests[1].input.messages.find(m => Array.isArray(m.content)).content).toContainEqual(image);
+    expect(f.requests[1].input.reasoning_effort).toBe("low");
+    await f.catalog.update({ id, capabilities: { supportsImage: false } }, principal);
+    expect((await f.run().completion).status).toBe("failed");
+    expect(f.requests).toHaveLength(2);
+    await f.catalog.update({ id, temperature: null, maxOutputTokens: null,
+      metadata: { contextWindowTokens: null, maxInputTokens: null, maxOutputTokens: null, stream: null, pricing: null } }, principal);
+    const cleared = (await f.catalog.list(principal)).find(p => p.id === id);
+    expect(cleared.maxOutputTokens).toBeUndefined();
+    expect(cleared.limits.maxOutputTokens).toBeUndefined();
+    expect(cleared.contextWindow).toBe(32000);
+    expect(cleared.supportsStreaming).toBe(true);
+  }, 15000);
+  async function warmFixture() {
+    const f = await fixture((_, res) => jsonResponse(res));
+    const selected = (await f.catalog.list(f.request.principal)).find(p => p.id === f.request.model.profileId);
+    const resolved = await f.execution.executionFor(f.request, f.listingId, selected.extension.epoch);
+    let generation = "resource:one", loseAck = false;
+    const calls = { epoch: 0, ensure: 0, invoke: 0, authorize: 0 };
+    const bridge = new ExtensionHostBridge({ tools: () => { throw new Error("No shell fallback"); },
+      resolveResourceEpoch: async () => { calls.epoch++; return generation; },
+      adcAdapter: { async transport(input, context, options) {
+        if (input.action === "ensure") calls.ensure++;
+        if (input.action === "invoke") calls.invoke++;
+        if (input.binding.resourceEpoch !== generation)
+          throw Object.assign(new Error("extension_resource_stale"), { code: "extension_resource_stale" });
+        const result = await f.host.invoke(input, options.signal, context);
+        if (!result.ok) throw Object.assign(new Error(result.failureCode), { code: result.failureCode });
+        if (loseAck && input.action === "invoke")
+          throw Object.assign(new Error("submission unconfirmed"), { code: "adc_provider_submission_unconfirmed" });
+        return JSON.parse(result.content);
+      } } });
+    resources.push(() => bridge.close());
+    const binding = bridge.binding({ ...resolved.install, config: { ...resolved.install.config, nodeId: "adc:fixture" } },
+      f.artifact, f.request.principal.userId);
+    const context = { principal: f.request.principal, policy: f.request.policy,
+      signal: new CancellationController().signal, invocationId: `warm:${randomBytes(8).toString("hex")}`,
+      authorize: async () => { calls.authorize++; } };
+    const ensure = () => bridge.ensure(binding, f.artifact, context, { warm: true });
+    const stream = async description => {
+      const events = [];
+      for await (const event of bridge.invokeStream(binding, description, description.handlers[0],
+        { model: "local", messages: [{ role: "user", content: "hello" }], stream: false }, context)) events.push(event);
+      return events;
+    };
+    return { ...f, bridge, binding, context, calls, ensure, stream,
+      replace() { generation = "resource:two"; }, loseAck() { loseAck = true; } };
+  }
+  it("reuses model descriptors with fresh authority checks and refreshes only a definite pre-dispatch stale rejection", async () => {
+    const f = await warmFixture();
+    await f.ensure();
+    f.context.principal = { ...f.context.principal, grantId: "new-run-grant" };
+    const description = await f.ensure();
+    expect(f.calls).toMatchObject({ epoch: 1, ensure: 1, authorize: 2 });
+    f.replace();
+    const events = await f.stream(description);
+    expect(events.at(-1)).toMatchObject({ type: "result", payload: { complete: true } });
+    expect(f.calls).toMatchObject({ epoch: 2, ensure: 2, invoke: 2 });
+    expect(f.requests).toHaveLength(1);
+    await f.ensure();
+    expect(f.calls.ensure).toBe(2);
+  }, 15000);
+  it("never resubmits a model when the Provider acknowledgement is unconfirmed", async () => {
+    const f = await warmFixture(), description = await f.ensure();
+    f.loseAck();
+    await expect(f.stream(description)).rejects.toMatchObject({ code: "adc_provider_submission_unconfirmed" });
+    expect(f.calls).toMatchObject({ epoch: 1, ensure: 1, invoke: 1 });
+  }, 15000);
+  it("does not overlap model authority checks when dispatch and the revocation guard run together", async () => {
+    const f = await fixture((_, res) => jsonResponse(res));
+    const authorize = f.execution.authorizeHost.bind(f.execution);
+    let active = 0, maximum = 0;
+    f.execution.authorizeHost = async (...args) => {
+      active++; maximum = Math.max(maximum, active);
+      try {
+        await new Promise(resolve => setTimeout(resolve, 650));
+        return await authorize(...args);
+      } finally { active--; }
+    };
+    const result = await f.run().completion;
+    expect(result.status).toBe("completed");
+    expect(f.requests).toHaveLength(1);
+    expect(maximum).toBe(1);
+  }, 15000);
   it("uses the invocation account in trusted asynchronous modelsManage discovery and selection", async () => {
     const f = await fixture((_, res) => jsonResponse(res));
     const profiles = new FileInteractionProfileStore();

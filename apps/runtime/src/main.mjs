@@ -11,6 +11,22 @@ import { SandboxToolBroker } from "./sandbox/sandbox-tool-broker.mjs";
 import { PostgresSandboxStore } from "./sandbox/postgres-sandbox-store.mjs";
 import { createSandboxHttpHandler } from "./sandbox/sandbox-http-handler.mjs";
 import { ManagedNodeToolRouter } from "./sandbox/managed-node-router.mjs";
+import { ExecutionResourceStore } from "./execution-resource-store.mjs";
+import { createAdcResourceMonitor } from "./adc-resource-monitor.mjs";
+import { LegacyResourceDrain } from "./legacy-resource-drain.mjs";
+import { ExecutionResourceRouter } from "./execution-resource-router.mjs";
+import { createAdcConnectionService } from "./adc-connection-service.mjs";
+import { createAdcConnectionHttpHandler } from "./adc-connection-http-handler.mjs";
+import { AdcInvocationStore } from "./adc-invocation-store.mjs";
+import { AdcConsumptionService } from "./adc-consumption-service.mjs";
+import { AdcToolProvider } from "./adc-tool-provider.mjs";
+import { AdcExtensionHostAdapter, adcBindingId } from "./adc-extension-host-adapter.mjs";
+import { createDeviceComponentRelease } from "./device-component-release.mjs";
+import { createAdcExecutionController } from "./adc-execution-controller.mjs";
+import { ExecutionResourceService } from "./execution-resource-service.mjs";
+import { createExecutionResourceHttpHandler } from "./execution-resource-http-handler.mjs";
+import { canReadPersonalAdcDeviceSummary, createAdcWorkspaceService } from "./adc-workspace-service.mjs";
+import { createAdcWorkspaceHttpHandler } from "./adc-workspace-http-handler.mjs";
 import { SandboxTerminalService } from "./sandbox/sandbox-terminal-service.mjs";
 import { join } from "node:path";
 import process from "node:process";
@@ -18,6 +34,7 @@ import { clearTimeout, setTimeout } from "node:timers";
 import { fileURLToPath, URL } from "node:url";
 import pg from "pg";
 import {
+  CancellationController,
   createAgentExecutor,
   OpenAICompatibleEngine
 } from "../../../packages/runtime/dist/index.js";
@@ -46,6 +63,8 @@ import { createSharedAccountProvider, sharedAccountKey } from "./accounts/shared
 import { createAccountAppHandoff } from "./accounts/account-app-handoff.mjs";
 import { PlatformAdminService } from "./platform-admin/service.mjs";
 import { createPlatformAdminHandler } from "./platform-admin/http-handler.mjs";
+import { createAdminDirectoryClient } from "./platform-admin/directory-client.mjs";
+import { createAdminServiceHealth } from "./platform-admin/service-health.mjs";
 import { createMemoryAccountAuthorization } from "./accounts/memory-account-connection.mjs";
 import { authorizeMemoryContext } from "./accounts/memory-delegation.mjs";
 import { createAccountExecutionAuthority } from "./accounts/execution-authority.mjs";
@@ -60,6 +79,9 @@ import {
   createDeviceServiceWebSocketHandler
 } from "./device-service-http-handler.mjs";
 import { EnvironmentCredentialProvider } from "./environment-credential-provider.mjs";
+import { createMailService, createMailHttpHandler } from "./mail-service.mjs";
+import { createMailManagementPluginService } from "./mail-management-service.mjs";
+import { buildMailProfilePatch } from "../../../extensions/dev.mail/mail-runtime-shared.js";
 import { createFetchModelTransport } from "./fetch-model-transport.mjs";
 import { LocalFilesystemBlobStore } from "./local-filesystem-blob-store.mjs";
 import {
@@ -106,6 +128,7 @@ import { createPluginDataLocations, createPluginLocationsHttpHandler } from "./p
 import { PluginDataToolRouter } from "./plugin-data-tool-router.mjs";
 import { createPluginDataFileHost } from "../../../packages/local-tools-client/src/plugin-data-files.mjs";
 import { createPluginHostService } from "./plugin-host-service.mjs";
+import { createPluginDevelopmentService } from "./plugin-development-service.mjs";
 import { createPluginModelService } from "./plugin-model-service.mjs";
 import { syncRuntimePluginSkillsCatalog } from "./plugin-skills-catalog.mjs";
 import { createProjectAutomationHttpHandler } from "./project-automation-http-handler.mjs";
@@ -131,6 +154,7 @@ import { SkillBundleService } from "./skill-bundle-service.mjs";
 import { SkillExecutionService } from "./skill-execution-service.mjs";
 import { artifactStoreFromEnvironment } from "./marketplace/artifact-store.mjs";
 import { MarketplaceService } from "./marketplace/service.mjs";
+import { readApplicationReleases } from "./marketplace/application-releases.mjs";
 import { createMarketplaceHttpHandler } from "./marketplace/http-handler.mjs";
 import { ExtensionExecutionService, withExtensionTools } from "./marketplace/execution-service.mjs";
 import { ExtensionInvocationEngine } from "./marketplace/invocation-engine.mjs";
@@ -215,6 +239,10 @@ const SANDBOX_TERMINAL_POLICY = Object.freeze({
   maxToolCalls: 1,
   maxMailPerRun: 0
 });
+const SANDBOX_FILE_POLICIES = {
+  "internal.sandbox-file-read": { ...SANDBOX_TERMINAL_POLICY, preset: "read-only", allowedTools: ["read", "tree", "glob", "grep"] },
+  "internal.sandbox-file-write": { ...SANDBOX_TERMINAL_POLICY, preset: "workspace-write", allowedTools: ["write"] }
+};
 const DEFAULT_SCHEDULED_READONLY_TOOLS = new Set([
   "read",
   "glob",
@@ -485,7 +513,7 @@ const externalizedRuntimePluginIds = parsePluginIds(readArg(
 const enabledRuntimePluginIds = parsePluginIds(readArg(
   "--runtime-plugins",
   process.env.ZION_RUNTIME_PLUGINS
-    || (toolMode !== "local" ? "none" : "dev.terminal-manager,dev.skills,dev.memory,dev.identity,dev.context-compression,dev.goal,dev.scheduler,dev.session-manager,dev.langchain-chat,dev.tools,dev.plugins,dev.mail,dev.agents,dev.observability")
+    || (toolMode !== "local" ? "none" : "dev.terminal-manager,dev.skills,dev.identity,dev.context-compression,dev.goal,dev.scheduler,dev.session-manager,dev.langchain-chat,dev.tools,dev.plugins,dev.mail,dev.agents,dev.observability")
 ));
 const nodeToken = process.env.ZION_RUNTIME_NODE_TOKEN || "";
 const accessControlEnabled = accountsEnabled || enabledFlag(readArg(
@@ -565,27 +593,27 @@ const nodeHttpMaxRequestBytes = parseByteSize(
   { label: "Runtime Node HTTP request body limit" }
 );
 const modelRequestDetailMaxBytes = parseByteSize(
-  process.env.ZION_RUNTIME_MODEL_REQUEST_DETAIL_MAX_BYTES || "8MiB",
-  { label: "Runtime model request detail limit" }
+  process.env.ZION_RUNTIME_MODEL_REQUEST_DETAIL_MAX_BYTES || "0",
+  { label: "Runtime model request detail limit", min: 0 }
 );
 const modelRequestDetailMaxRows = positiveInteger(
-  process.env.ZION_RUNTIME_MODEL_REQUEST_DETAIL_MAX_ROWS || "2000",
+  process.env.ZION_RUNTIME_MODEL_REQUEST_DETAIL_MAX_ROWS || "200",
   "Runtime model request detail row limit"
 );
 const modelRequestDetailMaxStoredBytes = parseByteSize(
-  process.env.ZION_RUNTIME_MODEL_REQUEST_DETAIL_MAX_STORED_BYTES || "256MiB",
+  process.env.ZION_RUNTIME_MODEL_REQUEST_DETAIL_MAX_STORED_BYTES || "16MiB",
   { label: "Runtime model request detail storage limit" }
 );
 const modelRequestDetailRetentionMs = positiveInteger(
-  process.env.ZION_RUNTIME_MODEL_REQUEST_DETAIL_RETENTION_DAYS || "30",
+  process.env.ZION_RUNTIME_MODEL_REQUEST_DETAIL_RETENTION_DAYS || "1",
   "Runtime model request detail retention days"
 ) * 24 * 60 * 60_000;
 const modelRequestDetailGlobalMaxBytes = parseByteSize(
-  process.env.ZION_RUNTIME_MODEL_REQUEST_DETAIL_GLOBAL_MAX_BYTES || "512MiB",
+  process.env.ZION_RUNTIME_MODEL_REQUEST_DETAIL_GLOBAL_MAX_BYTES || "64MiB",
   { label: "Runtime global model request detail storage limit", max: 2 * 1024 * 1024 * 1024 }
 );
 const modelRequestDetailGlobalMaxRows = positiveInteger(
-  process.env.ZION_RUNTIME_MODEL_REQUEST_DETAIL_GLOBAL_MAX_ROWS || "20000",
+  process.env.ZION_RUNTIME_MODEL_REQUEST_DETAIL_GLOBAL_MAX_ROWS || "2000",
   "Runtime global model request detail row limit"
 );
 const schedulerWorkerEnabled = enabledFlag(readArg(
@@ -672,6 +700,8 @@ if (accountStore?.legacyAccountSpaceId) {
 }
 const marketplace = accountStore ? await new MarketplaceService({
   pool: postgresPool,
+  runtimePluginIds: enabledRuntimePluginIds,
+  applicationReleases: await readApplicationReleases(),
   defaultExecutionConfig: toolMode === "sandbox" ? async () => ({
     nodeId: "managed:account", workspaceRoot: "/workspace"
   }) : undefined,
@@ -995,11 +1025,17 @@ if (accountStore) {
     if (id === SANDBOX_TERMINAL_PROFILE_ID) {
       return { id, policy: SANDBOX_TERMINAL_POLICY };
     }
+    if (SANDBOX_FILE_POLICIES[id]) return { id, policy: SANDBOX_FILE_POLICIES[id] };
     return interactionProfileStore.get(id);
   };
 }
 const accountExecution = accountStore ? createAccountExecutionAuthority({
-  accessControl, profiles: interactionProfileStore
+  accessControl, profiles: interactionProfileStore,
+  resolveTarget: async (call, admission) => {
+    const target = await executionResources.resolveTarget(call, { admission });
+    await adcConnection.validateDelegation({ ...call, target });
+    return target;
+  }
 }) : null;
 const localCredentials = new EnvironmentCredentialProvider({
   storePath: credentialStorePath,
@@ -1011,11 +1047,19 @@ const localCredentials = new EnvironmentCredentialProvider({
 // Platform data belongs to the legacy owner. Other accounts obtain models
 // exclusively from their own store or an explicitly authorized share.
 const credentials = localCredentials;
-const authorizeScheduledTask = accountStore ? (actor, input) => accessControl.authorizeTask(
-  actor, input,
-  interactionProfileStore.get(input.interactionProfileId || DEFAULT_SCHEDULED_INTERACTION_PROFILE_ID),
-  input.id ? `scheduler:${input.id}` : "scheduler:new"
-) : null;
+const mailService = createMailService({ credentials, store: workbenchState });
+const authorizeScheduledTask = accountStore ? async (actor, input) => {
+  let target = input.target;
+  await executionResources.legacyDrain?.authorizeAdmission({ principal: actor,
+    target: target || (input.nodeId ? { nodeId: input.nodeId } : undefined) });
+  if (target?.resourceBindingId) {
+    target = await executionResources.resolveTarget({ principal: actor, target }, { admission: true });
+    await adcConnection.validateDelegation({ principal: actor, target });
+  }
+  return accessControl.authorizeTask(actor, { ...input, ...(target ? { target } : {}) },
+    interactionProfileStore.get(input.interactionProfileId || DEFAULT_SCHEDULED_INTERACTION_PROFILE_ID),
+    input.id ? `scheduler:${input.id}` : "scheduler:new");
+} : null;
 const revokeTaskGrant = async (task) => {
   const principal = task?.executionPrincipal;
   if (accountStore && principal) {
@@ -1060,6 +1104,7 @@ const assetEngine = new AssetInputEngine({
       yield* (modelSharing && borrowedModelShare(request.model)
         ? modelSharing : accountModelEngine || configuredEngine).streamTurn(request);
     } }, runs,
+    authorizePluginTool: (pluginId, run) => marketplace?.assertRuntimePlugin(pluginId, run),
     resolvePluginTool: (pluginId, name) => runtimePlugins.getToolDefinitions()
       .find((tool) => tool.pluginId === pluginId && tool.name === name)
   }),
@@ -1075,7 +1120,7 @@ const assetEngine = new AssetInputEngine({
   } : null
 });
 const engine = sharedRuntime ? sharedRuntime.wrapEngine(assetEngine) : assetEngine;
-const importModelProfile = engineMode === "openai"
+const importDynamicModelProfile = engineMode === "openai"
   ? ({ profile: input, credential }) => {
       const id = String(input?.id || "").trim();
       const credentialRef = `model.${id}`;
@@ -1103,6 +1148,15 @@ const importModelProfile = engineMode === "openai"
       };
     }
   : null;
+const importModelProfile = async ({ profile, credential, principal }) => {
+  if (String(profile?.id || "").startsWith("extension.")) {
+    if (!accountModelCatalog || credential !== undefined) throw Object.assign(
+      new Error("extension_model_settings_invalid"), { code: "extension_model_settings_invalid", statusCode: 409 });
+    return accountModelCatalog.update(profile, principal);
+  }
+  if (!importDynamicModelProfile) throw Object.assign(new Error("model_import_unavailable"), { statusCode: 501 });
+  return importDynamicModelProfile({ profile, credential });
+};
 const deleteModelProfile = engineMode === "openai"
   ? (profileId) => {
       const removed = modelProfileStore.delete(profileId);
@@ -1256,10 +1310,11 @@ const withSandboxLifecycleGrant = sandboxTools
       const actor = await authorizeSandboxActor(runContext);
       const userId = String(actor.userId || actor.user?.id || "");
       const spaceId = String(actor.spaceId || actor.space?.id || runtimeSpaceId);
-      const policy = SANDBOX_TERMINAL_POLICY;
+      const profileId = runContext.fileAccess ? `internal.sandbox-file-${runContext.fileAccess}` : SANDBOX_TERMINAL_PROFILE_ID;
+      const policy = SANDBOX_FILE_POLICIES[profileId] || SANDBOX_TERMINAL_POLICY;
       const principal = await accountStore.issueGrant(userId, policy, {
         spaceId,
-        profileId: SANDBOX_TERMINAL_PROFILE_ID,
+        profileId,
         ttlMs: 5 * 60_000,
         scopes: ["run.execute", "resource.execute"]
       });
@@ -1337,10 +1392,16 @@ const analysisTools = new AnalysisToolBroker({
   allowResourceExecution: enabledFlag(process.env.ZION_ACCOUNT_ALLOW_RESOURCE_EXECUTION),
   projection: observabilityProjection
 });
-const pluginHostService = createPluginHostService({
-  baseUrl: pluginServiceUrl,
-  nodeBroker
+const pluginDevelopment = createPluginDevelopmentService({
+  store: workbenchState,
+  artifactStore: marketplace?.artifactStore,
+  marketplace,
+  adcAdapter: () => adcExtensionHost,
+  authorizeAdcSource: (principal) => accessControl?.reauthorize(principal, "resource.execute"),
+  localMode: !accessControl,
+  platformNodeIds: parseList(process.env.ZION_PLATFORM_NODE_IDS || "node:cloud-runtime")
 });
+const pluginHostService = createPluginHostService({ marketplace, development: pluginDevelopment });
 const terminalManagementService = createTerminalManagementService({
   baseUrl: localToolsUrl,
   nodeBroker,
@@ -1487,19 +1548,7 @@ function createToolsManagementPluginService({
   interactionProfiles
 }) {
   return Object.freeze({
-    listTools: () => listTools(),
-    getProfile(profileId) {
-      return interactionProfiles.get(String(profileId || ""));
-    },
-    patchProfile(profileId, patch = {}) {
-      return interactionProfiles.patch(String(profileId || ""), patch);
-    }
-  });
-}
-function createMailManagementPluginService({
-  interactionProfiles
-}) {
-  return Object.freeze({
+    listTools: (meta = {}) => listTools(meta.principal),
     getProfile(profileId) {
       return interactionProfiles.get(String(profileId || ""));
     },
@@ -1519,6 +1568,11 @@ const skillExecution = new SkillExecutionService({
   bundles: skillBundles,
   tools: () => tools,
   resolveTarget: async (args, context) => {
+    if (adcBindingId(args.node_id)) {
+      const { binding, call } = await adcExtensionHost.context(args.node_id, context);
+      return { nodeId: args.node_id, root: args.workspace_root || binding.rootPath,
+        adcTarget: call.target, binding };
+    }
     if (args.node_id === "managed:account") {
       if (!extensionExecution) throw Object.assign(new Error("Account workspace is unavailable"), { statusCode: 503 });
       const config = await extensionExecution.resolveConfig({ nodeId: "managed:account" }, context.principal);
@@ -1588,10 +1642,12 @@ const runModelRequestSubscription = observeRunModelRequests({
 const agentRunnerService = createAgentRunnerPluginService({
   getExecutor: () => executor,
   interactionProfiles: interactionProfileStore,
-  resolveModel
+  resolveModel,
+  cancelAdc: call => adcTools.cancel(call)
 });
 let projectAutomationService = null;
 const runtimePlugins = new RuntimePluginService({
+  accountPlugins: marketplace,
   pluginRoots: [
     {
       path: externalPluginRoot,
@@ -1636,7 +1692,7 @@ const runtimePlugins = new RuntimePluginService({
     },
     "dev.tools": {
       toolService: createToolsManagementPluginService({
-        listTools: () => capabilityTools(),
+        listTools: principal => capabilityTools(principal),
         interactionProfiles: interactionProfileStore
       })
     },
@@ -1644,10 +1700,13 @@ const runtimePlugins = new RuntimePluginService({
     "dev.goal": { runStore: runs },
     "dev.context-compression": {
       runStore: runs,
-      modelLimits: (model) => {
-        const selected = listModelProfiles().find((item) => item.id === model?.profileId || item.model === model?.modelId);
+      modelLimits: async (model, principal) => {
+        const selected = (await listAccountModelProfiles(principal))
+          .find((item) => item.id === model?.profileId || (!model?.profileId && item.model === model?.modelId));
         return { ...(selected?.limits || selected?.metadata?.limits || {}),
-          defaultOutputTokens: selected?.maxOutputTokens };
+          defaultOutputTokens: selected?.limits?.maxOutputTokens
+            ? Math.min(selected.maxOutputTokens || selected.limits.maxOutputTokens, selected.limits.maxOutputTokens)
+            : selected?.maxOutputTokens };
       },
       modelService: createPluginModelService({
         engine, resolveModel: resolveAccountModel,
@@ -1673,7 +1732,7 @@ const runtimePlugins = new RuntimePluginService({
     },
     "dev.mail": {
       mailService: createMailManagementPluginService({
-        interactionProfiles: interactionProfileStore
+        interactionProfiles: interactionProfileStore, mailService, getBroker: () => runtimeTools
       })
     },
     "dev.identity": {
@@ -1784,9 +1843,13 @@ const extensionExecution = marketplace ? new ExtensionExecutionService({
   },
   hostBridge: new ExtensionHostBridge({
     tools: () => tools,
-    hasNativeHost: (nodeId) => !!nodeBroker?.nodes.get(nodeId)?.registration.capabilities
-      .some((capability) => capability.name === EXTENSION_HOST_TOOL),
+    authorizeModelHost: (nodeId, principal, options) => adcExtensionHost.authorizeModelHost(nodeId, principal, options),
+    hasNativeHost: (nodeId, principal) => adcBindingId(nodeId)
+      ? adcExtensionHost.has(nodeId, principal)
+      : !!nodeBroker?.nodes.get(nodeId)?.registration.capabilities
+        .some((capability) => capability.name === EXTENSION_HOST_TOOL),
     resolveResourceEpoch: async (binding, context) => {
+      if (adcBindingId(binding.config.nodeId)) return adcExtensionHost.epoch(binding, context);
       if (!managedNodeTools?.isManagedNode(binding.config.nodeId, context.principal)) {
         return nodeBroker?.nodes.get(binding.config.nodeId)?.registration.instanceId;
       }
@@ -1814,6 +1877,10 @@ const extensionExecution = marketplace ? new ExtensionExecutionService({
     }
   }),
   allowNode: async (nodeId, principal) => {
+    if (adcBindingId(nodeId)) {
+      await adcExtensionHost.context(nodeId, { principal });
+      return true;
+    }
     if (parseList(process.env.ZION_PLATFORM_NODE_IDS || "node:cloud-runtime").includes(nodeId)) return false;
     if (managedNodeTools?.isManagedNode(nodeId, principal)) return true;
     if (!nodeBroker?.snapshot().nodes.some((node) => node.nodeId === nodeId)) return false;
@@ -1841,10 +1908,88 @@ if (extensionExecution) extensionExecution.publishEvents = (...args) => extensio
 startupCleanup.push(() => extensionOutbox?.close());
 startupCleanup.push(() => extensionExecution?.bridge.close());
 const pluginTools = withExtensionTools(runtimePlugins, extensionExecution);
+const adcConnection = createAdcConnectionService({
+  stateStore: workbenchState,
+  serviceUrl: process.env.ZIOON_ADC_SERVICE_URL || process.env.ZIOON_ADC_ORIGIN || "https://adc.zioon.tech"
+});
+startupCleanup.push(() => adcConnection.dispose());
+const executionResourceStore = new ExecutionResourceStore(postgresPool);
+const legacyDrain = new LegacyResourceDrain({
+  pool: postgresPool, broker: nodeBroker, runs,
+  inventory: async (context, mapping) => {
+    const inventory = await terminalManagementService.listInventory({ runContext: { ...context,
+      target: { nodeId: mapping.node_id, resourceId: mapping.resource_id } } });
+    const development = await workbenchState.readKV(`runtime.plugins.development.private.${
+      createHash("sha256").update(context.principal.user.id).digest("hex")}`);
+    // Legacy hosts/watchers have no complete public lifecycle inventory. Keep
+    // that limitation explicit until a trial supplies the missing device proof.
+    return { verified: false, sessions: inventory.sessions.length,
+      extensions: [...(extensionExecution?.bridge.bindings.values() || [])]
+        .filter(v => v.binding.config.nodeId === mapping.node_id).length,
+      development: (development?.value?.entries || []).filter(v => v.nodeId === mapping.node_id).length };
+  }
+});
+if (nodeBroker) nodeBroker.authorizeMigrationInvocation = (call, selected) => legacyDrain.authorizeInvocation(call, selected);
+const executionResources = new ExecutionResourceRouter({
+  store: executionResourceStore, connection: adcConnection, delegated: analysisTools, legacyDrain,
+  enabled: enabledFlag(process.env.ZIOON_ADC_EXECUTION_RESOURCES),
+  authorize: async (request, binding) => {
+    if (!accountStore) throw Object.assign(new Error("ADC resources require account mode"), { statusCode: 403 });
+    if (request.principal?.kind === "account") await accessControl.reauthorize(request.principal, "runtime.read");
+    else {
+      const grant = await accessControl.accounts.validateGrant(request.principal, request.policy);
+      if (!grant.scopes.includes("resource.execute")) throw Object.assign(new Error("resource_execution_denied"), { statusCode: 403 });
+      await accessControl.authorizeRunExecution(request);
+    }
+    const blocked = String(process.env.ZIOON_ADC_PLATFORM_NODE_IDS || "").split(",").filter(Boolean);
+    if (blocked.includes(binding.providerNodeId)) throw Object.assign(new Error("platform_node_execution_denied"), { statusCode: 403 });
+    if (request.principal?.kind === "service")
+      await adcConnection.validateDelegation(request);
+  }
+});
+const adcInvocations = new AdcInvocationStore(postgresPool);
+const adcConsumption = new AdcConsumptionService({ invocations: adcInvocations, connection: adcConnection,
+  originSpaceId: runtimeSpaceId });
+adcConsumption.start();
+startupCleanup.push(() => adcConsumption.dispose());
+const adcTools = new AdcToolProvider({ router: executionResources, connection: adcConnection,
+  invocations: adcInvocations, consumption: adcConsumption,
+  persistResult: (invocation, result) => withAdcBroker(invocation, broker => broker.persistExternalResult(invocation, result)),
+  readResult: invocation => withAdcBroker(invocation, broker => broker.readExternalResult(invocation)) });
+executionResources.adcTools = adcTools;
+const deviceComponentRelease = createDeviceComponentRelease(
+  fileURLToPath(new URL("../generated/device-component/", import.meta.url)));
+const adcExtensionHost = new AdcExtensionHostAdapter({
+  router: executionResources, connection: adcConnection, invocations: adcInvocations,
+  consumption: adcConsumption,
+  providerId: process.env.ZIOON_ADC_PROVIDER_ID || (await deviceComponentRelease.descriptor())?.providerId || "zioon"
+});
+if (extensionExecution) extensionExecution.bridge.adcAdapter = adcExtensionHost;
+skillExecution.adcAdapter = adcExtensionHost;
+const executionResourceService = new ExecutionResourceService({
+  store: executionResourceStore, router: executionResources, connection: adcConnection,
+  monitor: createAdcResourceMonitor({ pool: postgresPool, connection: adcConnection,
+    legacyInventory: (context, resource) => legacyDrain.inspect(context, resource) }),
+  authorize: (context) => accessControl.reauthorize(context.principal, "runtime.read")
+});
+const executionResourceHttpHandler = createExecutionResourceHttpHandler({ service: executionResourceService });
+const adcWorkspaceService = createAdcWorkspaceService({
+  connection: adcConnection, router: executionResources, store: executionResourceStore,
+  enabled: enabledFlag(process.env.ZIOON_ADC_WORKSPACE),
+  canReadDeviceSummary: call => canReadPersonalAdcDeviceSummary(accountStore, call),
+  authorize: async call => {
+    if (!accountStore) throw Object.assign(new Error("ADC Workspace requires account mode"), { statusCode: 403 });
+    await accessControl.reauthorize(call.principal, "runtime.read");
+  }
+});
+terminalManagementService.setAdcWorkspace(adcWorkspaceService);
+const adcWorkspaceHttpHandler = createAdcWorkspaceHttpHandler({ service: adcWorkspaceService });
 const runtimeToolOptions = {
-  localTools: analysisTools,
+  localTools: executionResources,
+  mailService,
   pluginTools,
   receipts: runs,
+  onResultPersisted: invocation => adcConsumption.complete(invocation),
   mcpEnabled,
   delegatedToolNames: ["node", "sandbox"].includes(toolMode)
     ? LOCAL_TOOLS_TOOL_DEFINITIONS.map((tool) => tool.name)
@@ -1856,16 +2001,38 @@ const runtimeToolOptions = {
     await pluginTools.authorizeInvocation?.(authorized);
     if (!pluginTools.hasTool(authorized.toolCall?.name)
       && !RUNTIME_NATIVE_TOOL_DEFINITIONS.some((tool) => tool.name === authorized.toolCall?.name)) {
-      await analysisTools.authorizeInvocation(authorized);
+      if (authorized.target?.resourceBindingId) {
+        await executionResources.resolveTarget(authorized);
+        if (!enabledFlag(process.env.ZION_ACCOUNT_ALLOW_RESOURCE_EXECUTION)) {
+          throw Object.assign(new Error("resource_execution_denied"), { statusCode: 403 });
+        }
+      } else await analysisTools.authorizeInvocation(authorized);
     }
     return authorized;
   }
 };
 const runtimeTools = new RuntimeToolBroker(runtimeToolOptions);
 const contentToolBrokers = new WeakMap();
+const withAdcBroker = async (invocation, operation) => {
+  const origin = invocation.principal?.contentScope?.originSpaceId;
+  if (!origin || origin === runtimeSpaceId) return operation(runtimeTools);
+  const lease = await spaceBroker.acquireRuntime(origin);
+  try {
+    await lease.app.readContentRun(invocation);
+    let broker = contentToolBrokers.get(lease.app.runStore);
+    if (!broker) {
+      broker = new RuntimeToolBroker({ ...runtimeToolOptions, receipts: lease.app.runStore });
+      contentToolBrokers.set(lease.app.runStore, broker);
+    }
+    return await operation(broker);
+  } finally { lease.release(); }
+};
+const adcExecutionController = createAdcExecutionController({ provider: adcTools, withBroker: withAdcBroker });
 const accountTools = {
   get supportedToolNames() { return runtimeTools.supportedToolNames; },
   getToolDefinitions: () => runtimeTools.getToolDefinitions(),
+  authorizeForReplay: invocation => withAdcBroker(invocation, broker => broker.authorizeForReplay(invocation)),
+  persistExternalResult: (invocation, result) => withAdcBroker(invocation, broker => broker.persistExternalResult(invocation, result)),
   async listTools(request) {
     if (!request.principal?.contentScope || request.principal.spaceId === runtimeSpaceId) {
       return runtimeTools.listTools(request);
@@ -1894,14 +2061,15 @@ const knownToolDefinitions = new Map(
     ...RUNTIME_NATIVE_TOOL_DEFINITIONS
   ].map((tool) => [tool.name, tool])
 );
-capabilityTools = () => {
+capabilityTools = async principal => {
+  const disabled = new Set(await marketplace?.disabledRuntimePluginIds({ principal }) || []);
   const delegatedDefinitions = analysisTools.getToolDefinitions();
   const definitions = new Map([
     ...knownToolDefinitions,
     ...delegatedDefinitions.map((tool) => [tool.name, tool]),
     ...RUNTIME_NATIVE_TOOL_DEFINITIONS.map((tool) => [tool.name, tool])
   ]);
-  return (tools.supportedToolNames || []).map((name) =>
+  return (tools.supportedToolNames || []).filter(name => !disabled.has(definitions.get(name)?.pluginId)).map((name) =>
     ({
       ...(definitions.get(name) || {
         name,
@@ -2095,7 +2263,9 @@ executor = createAgentExecutor({
         try { model = await lease.app.prepareContentModel(request, context); }
         finally { lease.release(); }
       }
-      return { ...bindings, controllers: [...(bindings.controllers || []), ...listRunControllers(request)],
+      return { ...bindings, controllers: [...(bindings.controllers || []), ...listRunControllers(request),
+        ...(request.target?.provider === "adc" && (!request.principal?.contentScope || request.principal.spaceId === runtimeSpaceId)
+          ? [adcExecutionController] : [])],
         metadata: { ...bindings.metadata, ...model.metadata } };
     } catch (error) { await bindings.dispose?.(); throw error; }
   },
@@ -2121,6 +2291,8 @@ const schedulerWorker = schedulerWorkerEnabled
   ? new RuntimeSchedulerWorker({
       executor,
       scheduler,
+      canExecuteTask: task => marketplace
+        ? marketplace.runtimePluginEnabled("dev.scheduler", { principal: task.executionPrincipal }) : true,
       sessions: sharedSpaces ? new Proxy(runs, { get(target, key) {
         if (key === "createSession") return async (record, context) => {
           await accessControl.authorizeRunExecution({ principal: context.principal, policy: record.policy,
@@ -2132,7 +2304,9 @@ const schedulerWorker = schedulerWorkerEnabled
         };
         return typeof target[key] === "function" ? target[key].bind(target) : target[key];
       } }) : runs,
-      tools,
+      tools: accountTools,
+      resources: executionResources,
+      adcTools,
       resolveRequest: (request) => modelSelection.resolveRequest(request, request.principal),
       availableTools: () => tools.supportedToolNames,
       pollIntervalMs: schedulerPollIntervalMs,
@@ -2143,6 +2317,7 @@ const schedulerWorker = schedulerWorkerEnabled
       }
     })
   : null;
+if (marketplace) scheduler.disabledAccountIds = () => marketplace.disabledRuntimePluginUsers("dev.scheduler");
 const legacyMigration = legacyStateMigrationEnabled && !accountStore
   ? await migrateLegacyLocalToolsState({
       baseUrl: localToolsUrl,
@@ -2165,6 +2340,15 @@ if (legacyMigration.ok) {
   }
 }
 const serviceHttpHandlers = [
+  createAdcConnectionHttpHandler({ connection: adcConnection, accessControl }),
+  createMailHttpHandler({ service: mailService, afterSave: config => {
+    const profile = interactionProfileStore.get("interactive.default");
+    if (profile) interactionProfileStore.patch(profile.id, buildMailProfilePatch(profile, {
+      recipients: config.recipients, defaultRecipient: config.defaultRecipient, notifyAlways: config.notifyAlways
+    }));
+  } }),
+  executionResourceHttpHandler,
+  adcWorkspaceHttpHandler,
   createWebhookHttpHandler({ store: webhooks, accessControl, trustedOrigins: extensionTrustedOrigins }),
   ...(marketplace ? [createMarketplaceHttpHandler({
     service: marketplace, jobs: extensionOutbox,
@@ -2173,6 +2357,17 @@ const serviceHttpHandlers = [
       const devices = (await accessControl.store.listDevices()).filter((d) => d.kind === "resource" && !d.revokedAt);
       const platformNodes = parseList(process.env.ZION_PLATFORM_NODE_IDS || "node:cloud-runtime");
       return [
+        ...await Promise.all((enabledFlag(process.env.ZIOON_ADC_EXECUTION_RESOURCES)
+          ? await executionResourceStore.list(principal) : []).filter(binding => binding.state === "active")
+          .map(async binding => {
+            let readiness;
+            try { readiness = await adcExtensionHost.readiness(`adc:${binding.id}`, principal); }
+            catch (error) { readiness = { status: "connection_required", reason: error.code || "adc_connection_unavailable" }; }
+            const component = readiness.status === "component_required" ? await deviceComponentRelease.descriptor() : null;
+            return { nodeId: `adc:${binding.id}`, label: binding.label || binding.providerNodeId,
+              kind: "device", ...readiness, workspaceRoot: binding.rootPath,
+              ...(component?.providerId === adcExtensionHost.providerId ? { component } : {}) };
+          })),
         ...(managedNodeTools ? [{ nodeId: "managed:account", label: "账户工作区", kind: "managed",
           workspaceRoot: "/workspace", status: managedNodeTools.managedTarget(principal) ? "available" : "unprovisioned" }] : []),
         ...(nodeBroker?.snapshot().nodes || []).filter((node) => !platformNodes.includes(node.nodeId)
@@ -2212,13 +2407,7 @@ const serviceHttpHandlers = [
     profiles: listModelProfiles,
     credentials
   }),
-  createPluginDevelopmentHttpHandler({
-    store: workbenchState,
-    artifactStore: marketplace?.artifactStore,
-    marketplace,
-    localMode: !accessControl,
-    platformNodeIds: parseList(process.env.ZION_PLATFORM_NODE_IDS || "node:cloud-runtime")
-  }),
+  createPluginDevelopmentHttpHandler({ service: pluginDevelopment }),
   createWorkbenchStateHttpHandler({
     store: workbenchState,
     spaces: sharedSpaces,
@@ -2239,6 +2428,7 @@ const serviceHttpHandlers = [
     availableModels: listAccountModelProfiles,
     availableNodes: () => nodeBroker?.snapshot().nodes || [],
     authorizeTask: authorizeScheduledTask,
+    authorizeMutation: principal => marketplace?.assertRuntimePlugin("dev.scheduler", { principal }),
     onTaskChanged: revokeTaskGrant,
     maxRequestBytes: schedulerMaxRequestBytes
   }),
@@ -2250,7 +2440,8 @@ const serviceHttpHandlers = [
     : [])
 ];
 const workbenchStaticHandler = workbenchDist
-  ? await createWorkbenchStaticHttpHandler({ root: workbenchDist })
+  ? await createWorkbenchStaticHttpHandler({ root: workbenchDist,
+      connectOrigins: [process.env.ZIOON_ADC_SERVICE_URL || process.env.ZIOON_ADC_ORIGIN || "https://adc.zioon.tech"] })
   : null;
 const canonicalWorkbenchHostHandler = accountStore && !oidcProvider?.secureCookies
   ? (request, response, url) => {
@@ -2280,7 +2471,9 @@ const runtimeHealth = createRuntimeHealthProvider({
   projectAutomationService
 });
 const platformAdmin = accessControl && !platformContext
-  ? await new PlatformAdminService({ pool: postgresPool, health: runtimeHealth }).initialize() : null;
+  ? await new PlatformAdminService({ pool: postgresPool, health: runtimeHealth,
+    directory: await createAdminDirectoryClient(), serviceHealth: createAdminServiceHealth(),
+    cloudMonitorUrl: process.env.ZIOON_ADMIN_CLOUD_MONITOR_URL || "" }).initialize() : null;
 const runtime = createRuntimeServer({
   executor,
   runs,
@@ -2369,6 +2562,7 @@ const runtime = createRuntimeServer({
         try { await lease.app.abortSharedRun(runId); } finally { lease.release(); }
       }
     })] : []),
+    deviceComponentRelease.handleHttp,
     ...(canonicalWorkbenchHostHandler ? [canonicalWorkbenchHostHandler] : []),
     ...(workbenchStaticHandler ? [workbenchStaticHandler] : [])
   ],
@@ -2399,6 +2593,23 @@ const runtime = createRuntimeServer({
         }
       );
     }
+  },
+  resolveExecutionResource: async (request) => {
+    if (request.principal?.contentScope && request.principal.spaceId !== runtimeSpaceId) {
+      const lease = await spaceBroker.acquireRuntime(request.principal.spaceId);
+      try { return await lease.app.resolveContentExecutionResource(request); }
+      finally { lease.release(); }
+    }
+    return executionResources.admit(request);
+  },
+  waitingTerminalOutbox: async (run) => {
+    if (run.target?.provider === "adc") {
+      if (run.principal?.contentScope && run.principal.spaceId !== runtimeSpaceId) {
+        const lease = await spaceBroker.acquireRuntime(run.principal.spaceId);
+        try { await lease.app.cancelContentAdcRun(run); } finally { lease.release(); }
+      } else await adcTools.cancel({ ...run, runId: run.id });
+    }
+    return [];
   },
   runPostProcessors: request => runtimeSpace?.kind === "team" || request?.principal?.contentScope ? [] : runtimePlugins.getRunPostProcessors(),
   runControllers: listRunControllers,
@@ -2472,6 +2683,7 @@ const runtime = createRuntimeServer({
     runtimePluginFailures: pluginSnapshot.failures.length,
     observability: observabilityService.configuration(),
     externalizedRuntimePlugins: externalizedRuntimePluginIds,
+    externalizedBuiltinSync: process.env.ZION_RUNTIME_EXTERNALIZED_BUILTIN_SYNC !== "0",
     schedulerWorker: !!schedulerWorker,
     schedulerAvailableTools: schedulerWorker?.availableTools || [],
     projectAutomationWorker: projectAutomationRuntimeEnabled,
@@ -2504,7 +2716,7 @@ extensionOutbox?.start();
 schedulerWorker?.start();
 const storageMaintenance = storageMaintenanceEnabled
   ? startStorageMaintenance({
-      stores: [runs, workbenchState, receiptMaintenance],
+      stores: [runs, workbenchState, receiptMaintenance, scheduler],
       batchRows: storageMaintenanceBatchRows,
       intervalMs: storageMaintenanceIntervalMs,
       logger(level, message) {
@@ -2536,6 +2748,7 @@ async function shutdown() {
     () => nodeStateStore?.close(), () => runtimePlugins.stop(),
     () => observabilityProjection.stop(), () => scheduler.close(),
     () => runModelRequestSubscription.dispose(), () => workbenchState.close(),
+    () => adcConsumption.dispose(), () => adcConnection.dispose(),
     () => runs.close(), () => accessStore?.close(), () => oidcProvider?.close()
   ]) {
     try { await cleanup(); } catch (error) { failures.push(error); }
@@ -2563,7 +2776,8 @@ return {
     await sharing.documentAccess(principal.userId || principal.user?.id, contentSpaceId(principal),
       principal.contentScope.documentId, "edit", client);
     return id === SANDBOX_TERMINAL_PROFILE_ID
-      ? { id, policy: SANDBOX_TERMINAL_POLICY } : interactionProfileStore.get(id);
+      ? { id, policy: SANDBOX_TERMINAL_POLICY }
+      : SANDBOX_FILE_POLICIES[id] ? { id, policy: SANDBOX_FILE_POLICIES[id] } : interactionProfileStore.get(id);
   },
   async listContentTools(request) {
     if (request.principal?.spaceId !== runtimeSpaceId || !request.principal.contentScope) {
@@ -2595,7 +2809,20 @@ return {
     await accessControl.authorizeRunExecution(request);
     const bindings = extensionBindings ? await extensionBindings.prepare(request, context) : {};
     return { ...bindings, contexts: [...runtimePlugins.getContextProviders(), ...(bindings.contexts || [])],
-      controllers: [...listRunControllers(request), ...(bindings.controllers || [])] };
+      controllers: [...listRunControllers(request), ...(bindings.controllers || []),
+        ...(request.target?.provider === "adc" ? [adcExecutionController] : [])] };
+  },
+  async resolveContentExecutionResource(request) {
+    if (request.principal?.spaceId !== runtimeSpaceId || !request.principal.contentScope)
+      throw Object.assign(new Error("content_resource_denied"), { statusCode: 403 });
+    await accessControl.authorizeRunExecution(request);
+    return executionResources.admit(request);
+  },
+  async cancelContentAdcRun(run) {
+    if (run.principal?.spaceId !== runtimeSpaceId || !run.principal.contentScope)
+      throw Object.assign(new Error("content_resource_denied"), { statusCode: 403 });
+    await accessControl.authorizeRunExecution(run);
+    await adcTools.cancel({ ...run, runId: run.id });
   },
   listDocumentPresence: documentId => collaboration.listDocumentPresence(documentId),
   listDocumentVisitors: (documentId, options) => collaboration.listDocumentVisitors(documentId, options),

@@ -1,15 +1,72 @@
-import { workbenchStorage as localStorage } from "../../src/runtime/workbench-space.ts";
+import { workbenchStorage as localStorage, currentWorkbenchSpace } from "../../src/runtime/workbench-space.ts";
 /* global CSS, atob */
-import { EditorState, Prec, StateEffect } from "@codemirror/state";
-import { drawSelection, EditorView, highlightActiveLine, highlightActiveLineGutter, keymap, lineNumbers, rectangularSelection } from "@codemirror/view";
-import { defaultKeymap } from "@codemirror/commands";
-import { foldGutter, HighlightStyle, syntaxHighlighting } from "@codemirror/language";
-import { json } from "@codemirror/lang-json";
-import { markdown } from "@codemirror/lang-markdown";
-import { languages } from "@codemirror/language-data";
-import { highlightSelectionMatches, search, searchKeymap } from "@codemirror/search";
-import { tags as cmTags } from "@lezer/highlight";
-import { getEditorCore } from "./editor-core.js";
+import { adcRelativePath, createAdcFileProvider } from "../../src/runtime/adc-file-provider.mjs";
+import { readTerminalServiceBaseUrl } from "../dev.terminal-manager/terminal-service.js";
+import { workbenchAdcWorkspace, openAdcWorkspace } from "../../src/runtime/workbench-adc-workspace.mjs";
+import { workbenchAdcConnection } from "../../src/runtime/workbench-adc-connection.mjs";
+import { adcFileReferencePath, resolveAdcFileBinding } from "../../src/runtime/adc-file-source-identity.mjs";
+import { filePreviews, invalidateFilePreviews, openFilePreview } from "./file-preview.js";
+import { createSandboxFileProvider, sandboxFileApi } from "../../src/runtime/sandbox-file-provider.mjs";
+import { fileReferencePath, fileReferenceSource, sandboxFileReference } from "../../packages/runtime-client/src/file-reference.mjs";
+import { createPreviewReader, filePreviewFormat, readPreviewFile, previewStream } from "../../src/runtime/file-preview-source.mjs";
+import { terminalPreviewCommand } from "./terminal-preview-commands.mjs";
+import { parseTerminalReference } from "../../packages/node-protocol/src/resource-references.mjs";
+export { createFilesCodeEditor, createFilesCodeViewer, createFilesMarkdownPreview, isMarkdownTab, shouldShowMarkdownPreview } from "./file-content.js";
+const adcProviders = new Map();
+const sandboxProviders = new Map();
+let sandboxDiscovery;
+async function ensureSandboxFileSource(source = "", reference) {
+  const scope = JSON.stringify(currentWorkbenchSpace());
+  const known = window.zion?.state?.get?.("sandbox.files.workspace");
+  let metadata = known?.scope === scope ? known : null;
+  if (!metadata) {
+    if (!sandboxDiscovery || sandboxDiscovery.scope !== scope) {
+      const promise = sandboxFileApi("workspace").then(value => {
+        if (scope !== JSON.stringify(currentWorkbenchSpace())) throw new Error("账户或工作区已切换。");
+        if (!fileReferenceSource(sandboxFileReference(value, "/workspace"))) throw new Error("云工作区来源返回无效。");
+        const entry = { ...value, scope };
+        window.zion?.state?.set?.("sandbox.files.workspace", entry);
+        return entry;
+      }).finally(() => { if (sandboxDiscovery?.promise === promise) sandboxDiscovery = null; });
+      sandboxDiscovery = { scope, promise };
+    }
+    metadata = await sandboxDiscovery.promise;
+  }
+  const identity = fileReferenceSource(sandboxFileReference(metadata, "/workspace"));
+  if ((source && source !== identity) || (reference && (reference.accountId !== metadata.accountId
+    || reference.workspaceId !== metadata.workspaceId))) throw new Error("文件原账户或工作区已变化，请从原工作区打开。");
+  if (!sandboxProviders.has(identity) || sandboxProviders.get(identity).scope !== scope) {
+    sandboxProviders.get(identity)?.provider.dispose();
+    sandboxProviders.set(identity, { scope, provider: createSandboxFileProvider(metadata, {
+      assert() { if (scope !== JSON.stringify(currentWorkbenchSpace())) throw new Error("账户或工作区已切换。"); }
+    }) });
+  }
+  return identity;
+}
+const adcFileViews = new Set();
+let syncingAdcFiles = false;
+
+function syncAdcFileProviders() {
+  if (syncingAdcFiles) return;
+  syncingAdcFiles = true;
+  try {
+    const available = new Set((window.zion?.state?.get?.("adc.workspaces") || []).map(s => s.id));
+    const used = new Set();
+    for (const view of adcFileViews) {
+      const id = adcSessionForSource(view());
+      if (id) used.add(id);
+    }
+    invalidateFilePreviews(available);
+    for (const record of filePreviews.values()) {
+      if (record.node.provider === "adc" && !record.connectionClosed) used.add(record.node.workspaceSessionId);
+    }
+    for (const [id, entry] of adcProviders) {
+      if (!available.has(id) || !used.has(id)) {
+        entry.provider.dispose(); adcProviders.delete(id);
+      }
+    }
+  } finally { syncingAdcFiles = false; }
+}
 
 export const FILES_VIEW_ID = "dev.tools.files";
 
@@ -17,6 +74,7 @@ const I18N_NS = "dev.tools";
 const LS_EXPANDED = "zion.devTools.files.expanded";
 const LS_SORT = "zion.devTools.files.sort";
 const LS_SOURCE = "zion.devTools.files.source";
+const LS_ADC_FOLDERS = "zion.devTools.files.adcFolders.";
 const LS_TREE_CACHE_PREFIX = "zion.devTools.files.treeCache.";
 const MAX_TEXT_PREVIEW_BYTES = 1024 * 1024;
 const MAX_IMAGE_PREVIEW_BYTES = 20 * 1024 * 1024;
@@ -28,7 +86,6 @@ const PREFETCH_MAX_DIRS_PER_BATCH = 8;
 const PREFETCH_MAX_CONCURRENCY = 2;
 const PREFETCH_DEPTH = 1;
 const TREE_CACHE_MAX_DIRS = 120;
-const PREVIEW_AUX_WIDTH = 760;
 const TERMINAL_LIST_PAGE_SIZE = 120;
 const terminalHomeCache = new Map();
 
@@ -72,6 +129,18 @@ const IGNORE_NAMES = new Set([
 
 export function registerFilesPanel(ctx) {
   const disposables = [];
+  const initialWorkspaces = window.zion?.state?.get?.("adc.workspaces");
+  void ensureSandboxFileSource().catch(() => {});
+  disposables.push(window.zion.commands.registerCommand("tools.files.listSources", async () => {
+    await ensureSandboxFileSource().catch(() => {});
+    return buildSourceOptions();
+  }));
+  disposables.push(window.zion.state.onDidChange("adc.workspaces", syncAdcFileProviders));
+  disposables.push(window.zion.events.on("dev.tools.filePreview/changed", syncAdcFileProviders));
+  void Promise.resolve().then(() => workbenchAdcWorkspace().api("/v1/adc-workspaces")).then(value => {
+    if (window.zion?.state?.get?.("adc.workspaces") === initialWorkspaces)
+      window.zion?.state?.set?.("adc.workspaces", value.sessions || []);
+  }).catch(() => {});
 
   const openCommand = window.zion.commands.registerCommand("tools.openFiles", () => {
     try { window.zion.auxiliaryBar?.setWidth?.(Math.max(360, window.zion.state?.get?.("ui.auxiliaryBar.width") || 0)); } catch {}
@@ -93,8 +162,16 @@ export function registerFilesPanel(ctx) {
     if (!rawPath) return false;
     try { window.zion.auxiliaryBar?.setWidth?.(Math.max(360, window.zion.state?.get?.("ui.auxiliaryBar.width") || 0)); } catch {}
     try { window.zion.auxiliaryBar?.activateView?.(FILES_VIEW_ID); } catch {}
-    const resolved = await ensureDirectorySourceForPath(rawPath, sourceId);
+    const resolved = await ensureDirectorySourceForPath(rawPath, sourceId, payload);
     if (!resolved) return false;
+    const metadata = adcMetadataForSource(resolved);
+    if (metadata) {
+      adcRelativePath(metadata.rootPath, rawPath);
+      const folders = loadAdcFolders(metadata);
+      if (!folders.includes(rawPath)) {
+        localStorage.setItem(adcFoldersKey(metadata), JSON.stringify([...folders, rawPath]));
+      }
+    }
     saveSourceId(resolved);
     try { window.zion.events?.emit?.("dev.tools.files/sourceChanged", { sourceId: resolved }); } catch {}
     return resolved;
@@ -116,18 +193,21 @@ export function registerFilesPanel(ctx) {
   disposables.push(openSourceCommand);
 
   const revealPathCommand = window.zion.commands.registerCommand("tools.files.revealPath", async (payload = {}) => {
-    const path = typeof payload === "string" ? payload : payload?.path;
+    const path = normalizeRevealPath(typeof payload === "string" ? payload : payload?.path);
+    if (!path) return false;
     const sourceId = typeof payload === "object" ? payload?.sourceId : "";
     const open = typeof payload === "object" ? payload?.open !== false : true;
     try { window.zion.auxiliaryBar?.setWidth?.(Math.max(360, window.zion.state?.get?.("ui.auxiliaryBar.width") || 0)); } catch {}
     try { window.zion.auxiliaryBar?.activateView?.(FILES_VIEW_ID); } catch {}
     try { window.zion.events?.emit?.("dev.tools.files/revealStatus", { message: t("files.revealPreparing", "Preparing project and locating file...") }); } catch {}
-    try { window.showToast?.(t("files.revealPreparing", "Preparing project and locating file...")); } catch {}
-    const resolved = await ensureRevealSourceForPath(path, sourceId);
+    const resolved = await ensureRevealSourceForPath(path, sourceId, payload);
+    const metadata = adcMetadataForSource(resolved);
+    if (metadata) adcRelativePath(metadata.rootPath, path);
     saveSourceId(resolved);
     const revealPayload = { path, sourceId: resolved, open };
     pendingRevealCommandPayload = revealPayload;
     try { window.zion.events?.emit?.("dev.tools.files/revealPath", revealPayload); } catch {}
+    return true;
   });
   disposables.push(revealPathCommand);
 
@@ -150,6 +230,10 @@ export function registerFilesPanel(ctx) {
       for (const d of disposables.splice(0)) {
         try { d?.dispose?.(); } catch {}
       }
+      for (const entry of adcProviders.values()) entry.provider.dispose();
+      adcProviders.clear();
+      for (const entry of sandboxProviders.values()) entry.provider.dispose();
+      sandboxProviders.clear();
     }
   };
   try { ctx?.subscriptions?.push?.(disposable); } catch {}
@@ -166,6 +250,7 @@ function createFilesPanel(container) {
   const dirCache = new Map();
   const dirPageState = new Map();
   const loadingKeys = new Set();
+  const directoryLoads = new Map();
   const loadingMoreKeys = new Set();
   const loadingRenderTimers = new Map();
   const prefetchingKeys = new Set();
@@ -173,8 +258,6 @@ function createFilesPanel(container) {
   const prefetchQueue = [];
   const failedKeys = new Map();
   const pageFailedKeys = new Map();
-  const editorCore = getEditorCore(FILES_VIEW_ID);
-  const openFileTabs = editorCore.tabs;
   const disposables = [];
 
   let roots = [];
@@ -189,23 +272,17 @@ function createFilesPanel(container) {
   let prefetchSeq = 0;
   let prefetchTimer = 0;
   let activePrefetchCount = 0;
-  let activeFileTabId = editorCore.getActiveTabId();
-  let previewCodeView = null;
-  let previewMemoryEditorItemId = "";
-  let previewMemoryEditorSaveTimer = 0;
-  let previewMemoryEditorDirty = false;
-  let previewObjectUrl = "";
-  let explorerWidth = editorCore.getExplorerWidth();
   let lastTerminalSessionIds = terminalSessionIdsSignature();
   let lastActiveTerminalSessionId = getActiveTerminalSessionId();
   let revealStatus = "";
   let hydratedFromTreeCache = false;
+  disposables.push(window.zion.state.onDidChange("sandbox.files.workspace", () => scheduleRender()));
   let saveTreeCacheTimer = 0;
   let refreshExpandedTimer = 0;
-  let previewScrollCleanup = null;
-  let suppressEditorCoreRender = 0;
   let contextMenuEl = null;
   let pendingReveal = null;
+  const adcView = () => sourceId;
+  adcFileViews.add(adcView);
 
   const scheduleRender = () => {
     if (disposed) return;
@@ -217,6 +294,9 @@ function createFilesPanel(container) {
   };
 
   try { disposables.push(window.zion.state.onDidChange("fs.allowed", () => refreshRoots({ keepCache: true }))); } catch {}
+  try { disposables.push(window.zion.state.onDidChange("adc.workspaces", () => refreshRoots({ keepCache: false }))); } catch {}
+  try { disposables.push(window.zion.state.onDidChange("adc.directories", scheduleRender)); } catch {}
+  try { disposables.push(window.zion.state.onDidChange("adc.fileBindingAliases", scheduleRender)); } catch {}
   try { disposables.push(window.zion.state.onDidChange("terminal.sessions", () => handleTerminalSessionsChanged())); } catch {}
   try { disposables.push(window.zion.state.onDidChange("terminal.activeSessionId", () => {
     const nextActive = getActiveTerminalSessionId();
@@ -239,7 +319,7 @@ function createFilesPanel(container) {
     const rawPath = String(payload?.path || "").trim();
     if (!rawPath) return;
     pendingRevealCommandPayload = null;
-    const nextSource = await ensureRevealSourceForPath(rawPath, payload?.sourceId || "");
+    const nextSource = resolveSourceId(payload?.sourceId || sourceId);
     revealStatus = t("files.revealLoading", "Loading project and locating file...");
     pendingReveal = {
       path: stripLineSuffix(rawPath),
@@ -255,17 +335,6 @@ function createFilesPanel(container) {
     scheduleRender();
   })); } catch {}
   try { disposables.push(window.zion.events.on("i18n/changed", scheduleRender)); } catch {}
-  disposables.push(editorCore.subscribe((payload) => {
-    activeFileTabId = editorCore.getActiveTabId();
-    explorerWidth = editorCore.getExplorerWidth();
-    if (suppressEditorCoreRender > 0) return;
-    if (shouldRefreshPreviewOnly(payload?.reason)) {
-      if (openFileTabs.size) renderPreviewOnly();
-      else scheduleRender();
-      return;
-    }
-    scheduleRender();
-  }));
 
   setTimeout(() => {
     if (disposed || !pendingRevealCommandPayload) return;
@@ -280,6 +349,8 @@ function createFilesPanel(container) {
     dispose() {
 
       disposed = true;
+      adcFileViews.delete(adcView);
+      syncAdcFileProviders();
       if (renderTimer) window.cancelAnimationFrame(renderTimer);
       for (const timer of loadingRenderTimers.values()) window.clearTimeout(timer);
       loadingRenderTimers.clear();
@@ -296,7 +367,6 @@ function createFilesPanel(container) {
       dirPageState.clear();
       loadingMoreKeys.clear();
       pageFailedKeys.clear();
-      disposePreviewResources();
       for (const d of disposables.splice(0)) {
         try { d?.dispose?.(); } catch {}
       }
@@ -309,7 +379,8 @@ function createFilesPanel(container) {
     const background = !!opts.background && roots.length > 0;
     rootsLoading = !background;
     rootsError = "";
-    sourceId = resolveSourceId(sourceId);
+    sourceId = resolveFilesPanelSource(sourceId);
+    syncAdcFileProviders();
     if (!opts.preserveSource) saveSourceId(sourceId);
     if (!opts.keepCache && !background) {
       dirCache.clear();
@@ -321,8 +392,22 @@ function createFilesPanel(container) {
     }
     if (!background) scheduleRender();
     try {
+      if (sourceId.startsWith("sandbox:")) {
+        await ensureSandboxFileSource(sourceId);
+        if (seq !== refreshSeq || disposed) return;
+      }
+      if (sourceId.startsWith("adc-binding:")) {
+        await ensureAdcFileSource(sourceId);
+        if (seq !== refreshSeq || disposed) return;
+      }
       const provider = getProvider(sourceId);
-      const nextRoots = await provider.listRoots();
+      const metadata = adcMetadataForSource(sourceId);
+      let paths = metadata ? loadAdcFolders(metadata) : [];
+      // Reveal may target a sibling of an explicitly added folder. Show the
+      // authorized root for this operation without changing saved folders.
+      if (pendingReveal && paths.length && !paths.some(path =>
+        pendingReveal.path === path || pendingReveal.path.startsWith(`${path.replace(/\/$/, "")}/`))) paths = [];
+      const nextRoots = await provider.listRoots({ paths });
       if (seq !== refreshSeq || disposed) return;
       roots = nextRoots;
       if (selectedKey && !roots.some((item) => isNodeWithinRootKey(selectedKey, item))) {
@@ -331,7 +416,6 @@ function createFilesPanel(container) {
       saveTreeCacheSoon();
       scheduleDirectoryPrefetch(roots, PREFETCH_DEPTH);
       refreshExpandedDirectoriesSoon();
-      processPendingReveal();
     } catch (e) {
       if (seq !== refreshSeq || disposed) return;
       if (!background) roots = [];
@@ -340,6 +424,7 @@ function createFilesPanel(container) {
       if (seq === refreshSeq && !disposed) {
         rootsLoading = false;
         scheduleRender();
+        if (pendingReveal && !rootsError) void processPendingReveal();
       }
     }
   }
@@ -437,36 +522,16 @@ function createFilesPanel(container) {
 
   function render() {
     const previousScrollTop = root.querySelector(".zion-files-scroll")?.scrollTop || 0;
-    saveActivePreviewScrollState();
-    const hasLocalPreview = openFileTabs.size > 0 && !window.zion?.inspector?.open;
 
     const body = document.createElement("div");
     body.className = "zion-files-scroll";
     const mount = () => {
-      const existingWorkspace = root.querySelector(".zion-files-workspace");
-      const existingExplorer = existingWorkspace?.querySelector(".zion-files-explorer");
-      const existingPreview = existingWorkspace?.querySelector(".zion-files-preview-pane");
-      if (existingWorkspace && existingExplorer && existingPreview && hasLocalPreview) {
-
-        existingWorkspace.classList.add("has-preview");
-        existingExplorer.style.flexBasis = `${explorerWidth}px`;
-        existingExplorer.replaceChildren(renderSourceBar(), body);
-        return;
-      }
       const workspace = document.createElement("div");
-      workspace.className = `zion-files-workspace${hasLocalPreview ? " has-preview" : ""}`;
+      workspace.className = "zion-files-workspace";
       const explorer = document.createElement("div");
       explorer.className = "zion-files-explorer";
-      if (hasLocalPreview) explorer.style.flexBasis = `${explorerWidth}px`;
-      explorer.appendChild(renderSourceBar());
-      explorer.appendChild(body);
+      explorer.append(renderSourceBar(), body);
       workspace.appendChild(explorer);
-
-      disposePreviewResources();
-      if (hasLocalPreview) {
-        workspace.appendChild(renderResizeHandle(workspace, explorer));
-        workspace.appendChild(renderPreviewPane());
-      }
       root.replaceChildren(workspace);
     };
     const restoreScroll = () => {
@@ -519,503 +584,19 @@ function createFilesPanel(container) {
     restoreScroll();
   }
 
-  function renderPreviewPane() {
-    const pane = document.createElement("div");
-    pane.className = "zion-files-preview-pane";
-
-    const tabs = document.createElement("div");
-    tabs.className = "zion-files-preview-tabs";
-    for (const tab of openFileTabs.values()) {
-      const item = document.createElement("button");
-      item.type = "button";
-      item.className = `zion-files-preview-tab${tab.id === activeFileTabId ? " is-active" : ""}${tab.file?.kind === "loading" ? " is-loading" : ""}`;
-      item.title = tab.displayPath || tab.title;
-      item.dataset.tabId = tab.id;
-      item.onclick = () => {
-
-        if (tab.id === activeFileTabId) {
-
-          return;
-        }
-        saveActivePreviewScrollState();
-        activeFileTabId = runWithoutEditorCoreRender(() => editorCore.setActiveTab(tab.id));
-
-        renderPreviewOnly();
-      };
-      item.onauxclick = (event) => {
-        if (event.button !== 1) return;
-        event.preventDefault();
-        closeFileTab(tab.id);
-      };
-      const icon = createPanelIcon(tab.kind === "memory" ? "database" : iconForFile(tab.title), "zion-files-preview-tab-icon");
-      const label = document.createElement("span");
-      label.className = "zion-files-preview-tab-label";
-      label.textContent = tab.title;
-      const close = createPanelIcon("close", "zion-files-preview-tab-close");
-      close.title = t("files.close", "Close");
-      close.onclick = (event) => {
-        event.preventDefault();
-        event.stopPropagation();
-        closeFileTab(tab.id);
-      };
-      item.appendChild(icon);
-      item.appendChild(label);
-      item.appendChild(close);
-      tabs.appendChild(item);
-    }
-    pane.appendChild(tabs);
-
-    const content = document.createElement("div");
-    content.className = "zion-files-preview-content";
-    const tab = openFileTabs.get(activeFileTabId) || openFileTabs.values().next().value;
-    if (tab) {
-      activeFileTabId = tab.id;
-      pane.dataset.activeTabId = tab.id;
-      pane.appendChild(renderPreviewHeader(tab));
-      renderFileTabContent(content, tab);
-    } else {
-      content.appendChild(renderEmptyState(t("files.noPreview", "No file open"), "", []));
-    }
-    pane.appendChild(content);
-    if (tab) {
-      attachPreviewScrollTracking(tab.id, pane);
-      restorePreviewScrollState(tab.id, pane);
-    }
-    scrollActiveFileTabIntoView();
-    return pane;
-  }
-
-  function renderResizeHandle(workspace, explorer) {
-    const handle = document.createElement("div");
-    handle.className = "zion-files-split-resizer";
-    handle.setAttribute("role", "separator");
-    handle.setAttribute("aria-orientation", "vertical");
-    handle.title = t("files.resizeExplorer", "Resize Explorer");
-    handle.onpointerdown = (event) => {
-      event.preventDefault();
-      const pointerId = event.pointerId;
-      try { handle.setPointerCapture(pointerId); } catch {}
-      root.classList.add("is-resizing-files");
-      const move = (moveEvent) => {
-        const rect = workspace.getBoundingClientRect();
-        const max = Math.max(220, rect.width - 260);
-        const next = Math.max(180, Math.min(max, moveEvent.clientX - rect.left));
-        explorerWidth = editorCore.setExplorerWidth(next, { silent: true });
-        explorer.style.flexBasis = `${explorerWidth}px`;
-      };
-      const stop = () => {
-        root.classList.remove("is-resizing-files");
-        editorCore.notify("resize");
-        try { handle.releasePointerCapture(pointerId); } catch {}
-        window.removeEventListener("pointermove", move);
-        window.removeEventListener("pointerup", stop);
-        window.removeEventListener("pointercancel", stop);
-      };
-      window.addEventListener("pointermove", move);
-      window.addEventListener("pointerup", stop);
-      window.addEventListener("pointercancel", stop);
-    };
-    return handle;
-  }
-
-  function renderPreviewHeader(tab) {
-    tab = resolveEditorTab(tab);
-    const header = document.createElement("div");
-    header.className = "zion-files-preview-header";
-    const icon = createPanelIcon(tab.kind === "memory" ? "database" : iconForFile(tab.title), "zion-files-preview-header-icon");
-    const title = renderBreadcrumb(tab.displayPath || tab.path || tab.title);
-    const meta = document.createElement("div");
-    meta.className = "zion-files-preview-meta";
-    const parts = [];
-    if (tab.kind === "memory") parts.push("Memory");
-    if (typeof tab.size === "number") parts.push(formatBytes(tab.size));
-    if (tab.language && tab.language !== "text") parts.push(tab.language);
-    meta.textContent = parts.join(" · ");
-    header.appendChild(icon);
-    header.appendChild(title);
-    if (meta.textContent) header.appendChild(meta);
-    if (isMarkdownTab(tab)) header.appendChild(renderMarkdownPreviewToggle(tab));
-    return header;
-  }
-
-  function renderMarkdownPreviewToggle(tab) {
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = `zion-files-preview-mode-button${shouldShowMarkdownPreview(tab) ? " is-active" : ""}`;
-    button.title = shouldShowMarkdownPreview(tab) ? t("files.disableMarkdownPreview", "Disable Markdown preview") : t("files.previewMarkdown", "Preview Markdown");
-    const icon = createPanelIcon("eye", "");
-    button.appendChild(icon);
-    button.onclick = () => {
-      saveActivePreviewScrollState(tab.id);
-      runWithoutEditorCoreRender(() => editorCore.updateTab(tab.id, { markdownPreview: !shouldShowMarkdownPreview(tab) }, { reason: "markdown-preview" }));
-      renderPreviewOnly();
-    };
-    return button;
-  }
-
-  function renderBreadcrumb(path) {
-    const wrap = document.createElement("div");
-    wrap.className = "zion-files-preview-breadcrumb";
-    wrap.title = path;
-    const parts = String(path || "").split(/[\\/]+/).filter(Boolean);
-    const visible = parts.length ? parts.slice(-4) : [String(path || "")];
-    if (parts.length > visible.length) {
-      const ellipsis = document.createElement("span");
-      ellipsis.className = "zion-files-preview-breadcrumb-segment is-muted";
-      ellipsis.textContent = "...";
-      wrap.appendChild(ellipsis);
-      wrap.appendChild(renderBreadcrumbSeparator());
-    }
-    visible.forEach((part, index) => {
-      const seg = document.createElement("span");
-      seg.className = `zion-files-preview-breadcrumb-segment${index === visible.length - 1 ? " is-current" : ""}`;
-      seg.textContent = part;
-      wrap.appendChild(seg);
-      if (index < visible.length - 1) wrap.appendChild(renderBreadcrumbSeparator());
-    });
-    return wrap;
-  }
-
-  function renderBreadcrumbSeparator() {
-    const sep = createPanelIcon("chevron-right", "zion-files-preview-breadcrumb-separator");
-    return sep;
-  }
-
-  function renderPreviewOnly() {
-    const tab = openFileTabs.get(activeFileTabId) || openFileTabs.values().next().value;
-    if (window.zion?.inspector?.open) {
-      releasePreviewAuxWidth();
-      if (tab) {
-        window.zion.inspector.open({
-          id: `files:${tab.id}`,
-          ownerId: FILES_VIEW_ID,
-          title: tab.title,
-          path: tab.path,
-          displayPath: tab.displayPath,
-          language: tab.language,
-          file: tab.file
-        });
-      } else {
-        window.zion.inspector.clearOwner?.(FILES_VIEW_ID);
-      }
-      disposePreviewResources();
-      root.querySelector(".zion-files-preview-pane")?.remove();
-      root.querySelector(".zion-files-split-resizer")?.remove();
-      root.querySelector(".zion-files-workspace")?.classList.remove("has-preview");
-      return;
-    }
-    const existing = root.querySelector(".zion-files-preview-pane");
-
-    if (!existing) {
-      showPreviewPaneIncremental();
-      return;
-    }
-    saveActivePreviewScrollState();
-    disposePreviewResources();
-
-    existing.replaceWith(renderPreviewPane());
-  }
-
-  function shouldRefreshPreviewOnly(reason) {
-    return ["active", "open", "update", "close", "markdown-preview"].includes(String(reason || ""));
-  }
-
-  function runWithoutEditorCoreRender(fn) {
-    suppressEditorCoreRender += 1;
-    try {
-      return typeof fn === "function" ? fn() : undefined;
-    } finally {
-      suppressEditorCoreRender = Math.max(0, suppressEditorCoreRender - 1);
-      activeFileTabId = editorCore.getActiveTabId();
-      explorerWidth = editorCore.getExplorerWidth();
-    }
-  }
-
-  function requestPreviewAuxWidth() {
-    try { window.zion.auxiliaryBar?.requestTemporaryWidth?.(FILES_VIEW_ID, PREVIEW_AUX_WIDTH); } catch {}
-  }
-
-  function releasePreviewAuxWidth() {
-    try { window.zion.auxiliaryBar?.releaseTemporaryWidth?.(FILES_VIEW_ID); } catch {}
-  }
-
-  function scrollActiveFileTabIntoView() {
-    const tabId = activeFileTabId;
-    if (!tabId) return;
-    requestAnimationFrame(() => {
-      if (disposed) return;
-      const activeTab = root.querySelector(`.zion-files-preview-tab[data-tab-id="${cssEscape(tabId)}"]`);
-      try { activeTab?.scrollIntoView?.({ block: "nearest", inline: "nearest" }); } catch {}
-    });
-  }
-
-  function showPreviewPaneIncremental() {
-    const workspace = root.querySelector(".zion-files-workspace");
-    const explorer = root.querySelector(".zion-files-explorer");
-    if (!workspace || !explorer) {
-      scheduleRender();
-      return;
-    }
-    workspace.classList.add("has-preview");
-    explorer.style.flexBasis = `${explorerWidth}px`;
-    saveActivePreviewScrollState();
-    disposePreviewResources();
-    workspace.appendChild(renderResizeHandle(workspace, explorer));
-    workspace.appendChild(renderPreviewPane());
-  }
-
-  function saveActivePreviewScrollState(tabId = "") {
-    const pane = root.querySelector(".zion-files-preview-pane");
-    const id = tabId || pane?.dataset.activeTabId || activeFileTabId;
-    if (!id || !pane) return;
-    if (pane.querySelector(".zion-files-preview-empty")) return;
-    const scrollEl = getPreviewScrollElement(pane);
-    if (!scrollEl) return;
-
-    editorCore.setPreviewScroll?.(id, {
-      top: scrollEl.scrollTop || 0,
-      left: scrollEl.scrollLeft || 0
-    });
-  }
-
-  function restorePreviewScrollState(tabId, pane) {
-    const state = editorCore.getPreviewScroll?.(tabId);
-    if (!state) return;
-    restorePreviewScrollStateSoon(tabId, pane, state, 0);
-    restorePreviewScrollStateSoon(tabId, pane, state, 1);
-    restorePreviewScrollStateSoon(tabId, pane, state, 4);
-    for (const img of Array.from(pane.querySelectorAll("img"))) {
-      if (!img.complete) {
-        img.addEventListener("load", () => restorePreviewScrollStateSoon(tabId, pane, state, 0), { once: true });
-        img.addEventListener("error", () => restorePreviewScrollStateSoon(tabId, pane, state, 0), { once: true });
-      }
-    }
-  }
-
-  function restorePreviewScrollStateSoon(tabId, pane, state, frames) {
-    let leftFrames = Math.max(0, Number(frames || 0));
-    const apply = () => {
-      if (disposed || !pane.isConnected) return;
-      if (pane.dataset.activeTabId !== tabId) return;
-      if (leftFrames > 0) {
-        leftFrames -= 1;
-        requestAnimationFrame(apply);
-        return;
-      }
-      const scrollEl = getPreviewScrollElement(pane);
-      if (!scrollEl) return;
-
-      scrollEl.scrollTop = state.top || 0;
-      scrollEl.scrollLeft = state.left || 0;
-    };
-    requestAnimationFrame(apply);
-  }
-
-  function attachPreviewScrollTracking(tabId, pane) {
-    if (previewScrollCleanup) {
-      try { previewScrollCleanup(); } catch {}
-      previewScrollCleanup = null;
-    }
-    requestAnimationFrame(() => {
-      if (disposed || !pane.isConnected || pane.dataset.activeTabId !== tabId) return;
-      const scrollEl = getPreviewScrollElement(pane);
-      if (!scrollEl) return;
-
-      let ticking = false;
-      const save = () => {
-        ticking = false;
-        if (disposed || !pane.isConnected || pane.dataset.activeTabId !== tabId) return;
-        editorCore.setPreviewScroll?.(tabId, {
-          top: scrollEl.scrollTop || 0,
-          left: scrollEl.scrollLeft || 0
-        });
-      };
-      const onScroll = () => {
-        if (ticking) return;
-        ticking = true;
-        requestAnimationFrame(save);
-      };
-      scrollEl.addEventListener("scroll", onScroll, { passive: true });
-      previewScrollCleanup = () => {
-        save();
-        scrollEl.removeEventListener("scroll", onScroll);
-      };
-    });
-  }
-
-  function getPreviewScrollElement(pane) {
-    if (previewCodeView?.scrollDOM && pane.contains(previewCodeView.dom)) return previewCodeView.scrollDOM;
-    const candidates = [
-      pane.querySelector(".zion-files-markdown-preview"),
-      pane.querySelector(".zion-files-preview-image-stage"),
-      pane.querySelector(".zion-files-preview-code-host .cm-scroller"),
-      pane.querySelector(".zion-files-preview-code-host"),
-      pane.querySelector(".zion-files-preview-content")
-    ].filter(Boolean);
-    return candidates.find((el) => el.scrollHeight > el.clientHeight || el.scrollWidth > el.clientWidth) || candidates[0] || null;
-  }
-
-  function renderFileTabContent(parent, tab) {
-    tab = resolveEditorTab(tab);
-    if (tab.file?.kind === "loading") {
-      parent.appendChild(renderPreviewMessage(t("files.opening", "Opening file...")));
-      return;
-    }
-    if (tab.file?.kind === "error") {
-      parent.appendChild(renderPreviewMessage(tab.file.message || t("files.openFailed", "Failed to open file")));
-      return;
-    }
-    if (tab.file?.kind === "image" && tab.file.blob instanceof Blob) {
-      previewObjectUrl = URL.createObjectURL(tab.file.blob);
-      const stage = document.createElement("div");
-      stage.className = "zion-files-preview-image-stage";
-      const img = document.createElement("img");
-      img.className = "zion-files-preview-image";
-      img.src = previewObjectUrl;
-      img.alt = tab.title;
-      stage.appendChild(img);
-      parent.appendChild(stage);
-      return;
-    }
-    if (tab.file?.kind === "pdf" && tab.file.blob instanceof Blob) {
-      previewObjectUrl = URL.createObjectURL(tab.file.blob);
-      const stage = document.createElement("div");
-      stage.className = "zion-files-preview-pdf-stage";
-      const frame = document.createElement("iframe");
-      frame.className = "zion-files-preview-pdf-frame";
-      frame.src = previewObjectUrl;
-      frame.title = tab.title || "PDF preview";
-      stage.appendChild(frame);
-      parent.appendChild(stage);
-      return;
-    }
-    if (tab.file?.kind === "text") {
-        if (tab.file.truncated) parent.appendChild(renderTruncatedPreviewNotice(tab.file));
-      if (shouldShowMarkdownPreview(tab)) {
-        createFilesMarkdownPreview(parent, String(tab.file.content || ""));
-        return;
-      }
-      const codeHost = document.createElement("div");
-      codeHost.className = "zion-files-preview-code-host";
-      parent.appendChild(codeHost);
-      previewCodeView = createFilesCodeViewer(codeHost, String(tab.file.content || ""), tab);
-      return;
-    }
-    if (tab.file?.kind === "memory-text") {
-      if (shouldShowMarkdownPreview(tab)) {
-        createFilesMarkdownPreview(parent, String(tab.file.content || ""));
-        return;
-      }
-      const codeHost = document.createElement("div");
-      codeHost.className = "zion-files-preview-code-host";
-      parent.appendChild(codeHost);
-      previewMemoryEditorItemId = tab.memoryId || "";
-      previewCodeView = createFilesCodeEditor(codeHost, String(tab.file.content || ""), tab, (value) => {
-        previewMemoryEditorDirty = true;
-        if (previewMemoryEditorSaveTimer) window.clearTimeout(previewMemoryEditorSaveTimer);
-        previewMemoryEditorSaveTimer = window.setTimeout(() => {
-          previewMemoryEditorSaveTimer = 0;
-          previewMemoryEditorDirty = false;
-          try { window.zion?.memory?.updateMemory?.(previewMemoryEditorItemId, { content: value }, { silent: true }); } catch {}
-        }, 250);
-      });
-      codeHost.addEventListener("focusout", () => flushPreviewMemoryEditor());
-      return;
-    }
-    const empty = document.createElement("div");
-    empty.className = "zion-files-preview-empty";
-    empty.textContent = t("files.binaryUnsupported", "Binary preview is not supported yet");
-    parent.appendChild(empty);
-  }
-
-    function renderTruncatedPreviewNotice(file) {
-      const notice = document.createElement("div");
-      notice.className = "zion-files-preview-truncated";
-      notice.textContent = t("files.previewTruncated", "Large file: showing the first {size} KB as read-only.", {
-        size: Math.max(1, Math.round(Number(file?.loadedBytes || 0) / 1024))
-      });
-      return notice;
-    }
-
-  function renderPreviewMessage(message) {
-    const el = document.createElement("div");
-    el.className = "zion-files-preview-empty";
-    el.textContent = message;
-    return el;
-  }
-
-  function closeFileTab(tabId) {
-    if (tabId === activeFileTabId) saveActivePreviewScrollState(tabId);
-    const tab = openFileTabs.get(tabId);
-    if (tab) disposeFileTabResources(tab);
-    editorCore.deletePreviewScroll?.(tabId);
-    runWithoutEditorCoreRender(() => editorCore.closeTab(tabId));
-    activeFileTabId = editorCore.getActiveTabId();
-    if (openFileTabs.size) renderPreviewOnly();
-    else {
-      releasePreviewAuxWidth();
-      window.zion?.inspector?.clearOwner?.(FILES_VIEW_ID);
-      scheduleRender();
-    }
-  }
-
-  function disposePreviewResources() {
-
-    if (previewScrollCleanup) {
-      try { previewScrollCleanup(); } catch {}
-      previewScrollCleanup = null;
-    }
-    flushPreviewMemoryEditor();
-    try { previewCodeView?.destroy?.(); } catch {}
-    previewCodeView = null;
-    try { if (previewObjectUrl) URL.revokeObjectURL(previewObjectUrl); } catch {}
-    previewObjectUrl = "";
-  }
-
-  function flushPreviewMemoryEditor() {
-    if (previewMemoryEditorSaveTimer) {
-      window.clearTimeout(previewMemoryEditorSaveTimer);
-      previewMemoryEditorSaveTimer = 0;
-    }
-    if (previewMemoryEditorDirty && previewCodeView && previewMemoryEditorItemId) {
-      try { window.zion?.memory?.updateMemory?.(previewMemoryEditorItemId, { content: previewCodeView.state.doc.toString() }); } catch {}
-    }
-    previewMemoryEditorItemId = "";
-    previewMemoryEditorDirty = false;
-  }
-
-  function resolveEditorTab(tab) {
-    if (tab?.kind !== "memory") return tab;
-    const item = window.zion?.memory?.getMemory?.(tab.memoryId) || null;
-    if (!item) return { ...tab, file: { kind: "error", message: "Memory not found" } };
-    return {
-      ...tab,
-      title: basenameFromPath(item.path || item.title || "memory.md"),
-      path: item.path || item.title || "memory.md",
-      displayPath: item.path || item.title || "memory.md",
-      language: languageFromFilename(item.path || "memory.md"),
-      size: typeof item.content === "string" ? item.content.length : 0,
-      memory: item,
-      file: { kind: "memory-text", content: item.content || "" }
-    };
-  }
-
-  function disposeFileTabResources(tab) {
-    try { if (tab?.objectUrl) URL.revokeObjectURL(tab.objectUrl); } catch {}
-  }
-
   function renderSourceBar() {
     const header = document.createElement("div");
     header.className = "zion-files-source-bar";
     const source = document.createElement("select");
     source.className = "zion-files-source-select";
     source.title = t("files.source", "Source");
+    const selectedSource = resolveFilesPanelSource(sourceId);
     for (const option of buildSourceOptions()) {
       const opt = document.createElement("option");
       opt.value = option.id;
       opt.textContent = option.label;
       opt.title = option.title || option.label;
-      opt.selected = option.id === sourceId;
+      opt.selected = option.id === selectedSource || option.sourceIds?.includes(selectedSource);
       source.appendChild(opt);
     }
     source.onchange = () => {
@@ -1162,6 +743,7 @@ function createFilesPanel(container) {
         popover.appendChild(menuItem(t("files.download", "Download"), () => { details.open = false; downloadFile(node); }));
       } else {
         popover.appendChild(menuItem(t("files.refreshFolder", "Refresh Folder"), () => { details.open = false; refreshDirectory(node); }));
+        if (node.provider === "adc") popover.appendChild(menuItem("上传文件…", () => { details.open = false; uploadAdcFile(node); }));
       }
       popover.appendChild(menuItem(t("files.copyPath", "Copy Path"), () => { details.open = false; copyPath(node); }));
       details.appendChild(popover);
@@ -1178,6 +760,7 @@ function createFilesPanel(container) {
       popover.appendChild(menuItem(t("files.download", "Download"), () => { closeContextMenu(); downloadFile(node); }));
     } else {
       popover.appendChild(menuItem(t("files.refreshFolder", "Refresh Folder"), () => { closeContextMenu(); refreshDirectory(node); }));
+      if (node.provider === "adc") popover.appendChild(menuItem("上传文件…", () => { closeContextMenu(); uploadAdcFile(node); }));
     }
       popover.appendChild(menuItem(t("files.openInFolder", "Open in Folder"), () => { closeContextMenu(); revealNodeInFolder(node); }));
     popover.appendChild(menuItem(t("files.copyPath", "Copy Path"), () => { closeContextMenu(); copyPath(node); }));
@@ -1299,8 +882,17 @@ function createFilesPanel(container) {
     await ensureDirectoryLoaded(node, { incremental: true });
   }
 
-  async function ensureDirectoryLoaded(node, opts = {}) {
-    if (node.kind !== "directory" || dirCache.has(node.key) || loadingKeys.has(node.key)) return;
+  function ensureDirectoryLoaded(node, opts = {}) {
+    if (node.kind !== "directory" || dirCache.has(node.key)) return Promise.resolve();
+    if (directoryLoads.has(node.key)) return directoryLoads.get(node.key);
+    const work = loadDirectory(node, opts).finally(() => {
+      if (directoryLoads.get(node.key) === work) directoryLoads.delete(node.key);
+    });
+    directoryLoads.set(node.key, work);
+    return work;
+  }
+
+  async function loadDirectory(node, opts) {
     loadingKeys.add(node.key);
     failedKeys.delete(node.key);
     pageFailedKeys.delete(node.key);
@@ -1700,143 +1292,38 @@ function createFilesPanel(container) {
     await ensureDirectoryLoaded(node, { incremental: true });
   }
 
-  async function openFile(node, details) {    try { details.open = false; } catch {}
+  function uploadAdcFile(directory) {
+    const input = document.createElement("input");
+    input.type = "file";
+    input.onchange = async () => {
+      const file = input.files?.[0];
+      if (!file) return;
+      try {
+        await getProvider(directory.sourceId).writeFile({
+          ...directory, name: file.name, path: `${directory.path.replace(/\/$/, "")}/${file.name}`
+        }, file, { createOnly: true, onProgress: (bytes, total) => {
+          revealStatus = `正在上传 ${file.name}：${Math.round(bytes * 100 / Math.max(1, total))}%`;
+          scheduleRender();
+        } });
+        revealStatus = `${file.name} 上传完成`;
+        await refreshDirectory(directory);
+      } catch (error) { revealStatus = `上传未完成。${error.message}`; }
+      scheduleRender();
+    };
+    input.click();
+  }
+
+  async function openFile(node, details) {
+    if (details) details.open = false;
     selectedKey = node.key;
     syncActiveRows();
-
     if (node.provider === "local" && !node.handle) {
-
       window.showToast?.(t("files.refreshingTree", "Refreshing file tree..."));
       refreshExpandedDirectoriesSoon();
       return;
     }
-    const tabId = `file:${stableFileTabId(node)}`;
-    const existing = openFileTabs.get(tabId);
-    if (existing) {
-      saveActivePreviewScrollState();
-      const nextSignature = fileNodeVersionSignature(node);
-      const shouldRefresh = !!nextSignature && !!existing.sourceSignature && nextSignature !== existing.sourceSignature;
-
-      if (shouldRefresh) return refreshExistingOpenFileTab(node, tabId, nextSignature);
-      if (existing.id === activeFileTabId) return refreshExistingOpenFileTab(node, tabId, nextSignature || existing.sourceSignature || "");
-      activeFileTabId = runWithoutEditorCoreRender(() => editorCore.setActiveTab(tabId));
-
-      renderPreviewOnly();
-      return;
-    }
-
-    const token = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
-    const baseTab = {
-      id: tabId,
-      title: node.name,
-      path: node.path || node.displayPath || "",
-      displayPath: node.displayPath || node.path || node.name,
-      language: languageFromFilename(node.name),
-      size: typeof node.size === "number" ? node.size : undefined,
-      sourceSignature: fileNodeVersionSignature(node),
-      file: { kind: "loading" },
-      token
-    };
-    const hadPreview = !!root.querySelector(".zion-files-preview-pane") || openFileTabs.size > 0;
-
-    saveActivePreviewScrollState();
-    if (!hadPreview && !window.zion?.inspector?.open) requestPreviewAuxWidth();
-    runWithoutEditorCoreRender(() => editorCore.openTab(baseTab));
-    activeFileTabId = editorCore.getActiveTabId();
-    if (window.zion?.inspector?.open || hadPreview) renderPreviewOnly();
-    else showPreviewPaneIncremental();
-
-    try {
-      const provider = getProvider(node.sourceId || sourceId);
-
-      const file = await provider.readFile(node);
-
-      const current = openFileTabs.get(tabId);
-      if (!current || current.token !== token) {
-
-        return;
-      }
-      const tab = {
-        ...current,
-        size: typeof file?.size === "number" ? file.size : current.size,
-        sourceSignature: fileNodeVersionSignature(node, file),
-        file
-      };
-      runWithoutEditorCoreRender(() => editorCore.openTab(tab));
-      activeFileTabId = editorCore.getActiveTabId();
-
-      renderPreviewOnly();
-    } catch (e) {
-      const message = e?.message || String(e || t("files.openFailed", "Failed to open file"));
-
-      const current = openFileTabs.get(tabId);
-      if (current && current.token === token) {
-        runWithoutEditorCoreRender(() => editorCore.openTab({ ...current, file: { kind: "error", message } }));
-        activeFileTabId = editorCore.getActiveTabId();
-        renderPreviewOnly();
-      }
-      window.showToast?.(message);
-    }
-  }
-
-  async function refreshExistingOpenFileTab(node, tabId, sourceSignature) {
-    const token = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
-    const before = openFileTabs.get(tabId);
-
-    runWithoutEditorCoreRender(() => editorCore.updateTab(tabId, { token }, { reason: "refresh-existing" }));
-    activeFileTabId = runWithoutEditorCoreRender(() => editorCore.setActiveTab(tabId));
-    try {
-      const provider = getProvider(node.sourceId || sourceId);
-
-      const file = await provider.readFile(node);
-
-      const current = openFileTabs.get(tabId);
-      if (!current || current.token !== token) {
-
-        return;
-      }
-      const nextSignature = fileNodeVersionSignature(node, file) || sourceSignature;
-      const sameFile = samePreviewFile(current.file, file);
-      const sameSignature = !nextSignature || current.sourceSignature === nextSignature;
-
-      if (sameFile && sameSignature) {
-
-        return;
-      }
-      const next = {
-        ...current,
-        title: node.name || current.title,
-        path: node.path || node.displayPath || current.path || "",
-        displayPath: node.displayPath || node.path || current.displayPath || node.name,
-        language: languageFromFilename(node.name || current.title),
-        size: typeof file?.size === "number" ? file.size : current.size,
-        sourceSignature: nextSignature,
-        file
-      };
-      runWithoutEditorCoreRender(() => editorCore.openTab(next, { reason: "refresh-existing" }));
-      activeFileTabId = editorCore.getActiveTabId();
-
-      renderPreviewOnly();
-    } catch (e) {
-      const message = e?.message || String(e || t("files.openFailed", "Failed to open file"));
-
-      window.showToast?.(message);
-    }
-  }
-
-  function fileNodeVersionSignature(node, file = null) {
-    const size = typeof file?.size === "number" ? file.size : typeof node?.size === "number" ? node.size : "";
-    const modified = typeof file?.lastModified === "number" ? file.lastModified : typeof node?.modified === "number" ? node.modified : "";
-    if (size === "" && modified === "") return "";
-    return `${size}:${modified}`;
-  }
-
-  function samePreviewFile(a, b) {
-    if (!a || !b || a.kind !== b.kind) return false;
-    if (a.kind === "text" || a.kind === "memory-text") return String(a.content || "") === String(b.content || "");
-    if (a.kind === "binary") return Number(a.size || 0) === Number(b.size || 0);
-    if (a.kind === "image" || a.kind === "pdf") return Number(a.blob?.size || 0) === Number(b.blob?.size || 0);
-    return JSON.stringify(a) === JSON.stringify(b);
+    try { await openFileInInspector(node); }
+    catch (error) { window.showToast?.(error.message); }
   }
 
   async function downloadFile(node, details) {
@@ -1862,12 +1349,25 @@ function createFilesPanel(container) {
 
   async function processPendingReveal() {
     const reveal = pendingReveal;
+    try { await performPendingReveal(); }
+    catch (error) {
+      if (pendingReveal !== reveal || disposed) return;
+      pendingReveal = null;
+      revealStatus = "";
+      window.zion.notification?.show?.(error.message || "目录定位失败，请重试。", { type: "error" });
+      scheduleRender();
+    }
+  }
+
+  async function performPendingReveal() {
+    const reveal = pendingReveal;
     if (!reveal?.path || disposed || rootsLoading) return;
     const target = normalizeRevealPath(reveal.path);
     if (!target) return;
     for (const rootNode of roots) {
       const node = await findNodeForReveal(rootNode, target);
-      if (!node || pendingReveal !== reveal || disposed) continue;
+      if (pendingReveal !== reveal || disposed) return;
+      if (!node) continue;
       pendingReveal = null;
       revealStatus = "";
       selectedKey = node.key;
@@ -1879,7 +1379,8 @@ function createFilesPanel(container) {
       return;
     }
     revealStatus = "";
-    window.showToast?.(t("files.revealNotFound", "File not found in current explorer source"));
+    pendingReveal = null;
+    window.zion.notification?.show?.(t("files.revealNotFound", "File not found in current explorer source"), { type: "error" });
     scheduleRender();
   }
 
@@ -1890,6 +1391,7 @@ function createFilesPanel(container) {
     expanded.add(node.key);
     saveExpanded(expanded);
     await ensureDirectoryLoaded(node, { incremental: false });
+    if (failedKeys.has(node.key)) throw new Error(failedKeys.get(node.key));
     let guard = 0;
     while (!disposed && guard < 200) {
       const children = sortNodes(dirCache.get(node.key) || [], sortBy);
@@ -1921,17 +1423,9 @@ function createFilesPanel(container) {
         path,
         sourceId: node?.sourceId || sourceId
       };
-      try { console.info("[files.openInFolder] click", { node, payload }); } catch {}
-      try {
-        const ret = window.zion.commands?.executeCommand?.("fs.openInFolder", payload);
-        Promise.resolve(ret).then((result) => {
-          try { console.info("[files.openInFolder] result", result); } catch {}
-        }).catch((err) => {
-          try { console.error("[files.openInFolder] failed", err); } catch {}
-        });
-      } catch (err) {
-        try { console.error("[files.openInFolder] failed", err); } catch {}
-      }
+      void Promise.resolve().then(() => window.zion.commands.executeCommand("tools.files.revealPath", {
+        ...payload, open: false
+      })).catch(error => window.zion.notification?.show?.(error.message || "目录打开失败。", { type: "error" }));
     }
 
   function nodeMatchesReveal(node, target) {
@@ -1990,14 +1484,193 @@ function createFilesPanel(container) {
 
 }
 
+function adcSessionForSource(source) {
+  const terminal = source.startsWith("terminal:")
+    ? getTerminalSessions().find(s => s.id === getSourceConcreteSessionId(source)) : null;
+  const binding = source.startsWith("adc-binding:")
+    ? resolveAdcFileBinding(source.slice("adc-binding:".length), window.zion?.state?.get?.("adc.fileBindingAliases")) : null;
+  const candidates = binding ? (window.zion?.state?.get?.("adc.workspaces") || []).filter(workspace =>
+    workspace.resourceBindingId === binding && (!workspace.expiresAt || Number(workspace.expiresAt) > Date.now())) : [];
+  const id = binding ? (candidates.find(workspace => workspace.terminal !== true) || candidates[0])?.id
+    : source.startsWith("adc:") ? source.slice(4) : terminal?.provider === "adc" ? terminal.workspaceSessionId : null;
+  return id;
+}
+
+function adcMetadataForSource(source) {
+  const id = adcSessionForSource(source);
+  return (window.zion?.state?.get?.("adc.workspaces") || []).find(workspace => workspace.id === id);
+}
+
+function adcFoldersKey(metadata) {
+  const binding = resolveAdcFileBinding(metadata.resourceBindingId, window.zion?.state?.get?.("adc.fileBindingAliases"));
+  return `${LS_ADC_FOLDERS}${encodeURIComponent(JSON.stringify([binding, metadata.rootPath]))}`;
+}
+
+function loadAdcFolders(metadata) {
+  try {
+    const saved = JSON.parse(localStorage.getItem(adcFoldersKey(metadata)) || "[]");
+    if (!Array.isArray(saved)) return [];
+    return [...new Set(saved.filter(path => {
+      if (typeof path !== "string") return false;
+      try { adcRelativePath(metadata.rootPath, path); return true; } catch { return false; }
+    }))];
+  } catch { return []; }
+}
+
+export async function ensureAdcFileSource(source, node = {}) {
+  const id = adcSessionForSource(source);
+  const metadata = (window.zion?.state?.get?.("adc.workspaces") || []).find(workspace => workspace.id === id);
+  const terminal = source.startsWith("terminal:")
+    ? getTerminalSessions().find(session => session.id === getSourceConcreteSessionId(source)) : null;
+  const originalBinding = source.startsWith("adc-binding:") ? source.slice("adc-binding:".length)
+    : metadata?.resourceBindingId || node.resourceBindingId || node.executionContext?.adcWorkspace?.resourceBindingId
+      || (terminal?.provider === "adc" ? terminal.resourceBindingId : "");
+  const binding = resolveAdcFileBinding(originalBinding, window.zion?.state?.get?.("adc.fileBindingAliases"));
+  if (!binding) {
+    if (source.startsWith("adc:")) throw new Error("ADC 文件工作区已失效，请从原设备目录重新打开。");
+    return source;
+  }
+  if (metadata && metadata.terminal !== true && (!metadata.expiresAt || Number(metadata.expiresAt) > Date.now()))
+    return `adc:${metadata.id}`;
+  const filesWorkspace = (window.zion?.state?.get?.("adc.workspaces") || []).find(workspace =>
+    workspace.resourceBindingId === binding && workspace.terminal === false
+    && (!workspace.expiresAt || Number(workspace.expiresAt) > Date.now()));
+  if (filesWorkspace) return `adc:${filesWorkspace.id}`;
+  let opened;
+  try { opened = await openAdcWorkspace(binding, { terminal: false, mode: "read-only" }); }
+  catch (error) {
+    if (error.code !== "adc_connection_generation_changed") throw error;
+    const current = await workbenchAdcConnection().recoverFileResource(binding);
+    opened = await openAdcWorkspace(current.id, { terminal: false, mode: "read-only" });
+    const state = window.zion.state;
+    state.set("adc.fileBindingAliases", [
+      ...(state.get("adc.fileBindingAliases") || []).filter(alias => alias.from !== binding),
+      { from: binding, to: current.id, generation: opened.metadata.generation }
+    ]);
+  }
+  return `adc:${opened.metadata.id}`;
+}
+
+function matchesFileReference(workspace, reference) {
+  return workspace?.rootPath === reference.rootPath
+    && workspace.target?.providerNodeId === reference.providerNodeId && workspace.target?.rootId === reference.rootId;
+}
+
+async function resolveFilePreviewNode(node) {
+  if (node.provider === "sandbox" || node.sourceId?.startsWith("sandbox:") || node.fileReference?.provider === "sandbox") {
+    const sourceId = await ensureSandboxFileSource(node.sourceId, node.fileReference);
+    return { ...getProvider(sourceId).node(node.path, node), sourceId };
+  }
+  const sourceId = await ensureAdcFileSource(node.sourceId || "", node);
+  node = { ...node, sourceId };
+  const id = adcSessionForSource(node.sourceId || "");
+  if (id) {
+    const metadata = window.zion?.state?.get?.("adc.workspaces")?.find(workspace => workspace.id === id);
+    if (!metadata) throw new Error("ADC 工作区已失效，请重新打开。");
+    if (node.fileReference && !matchesFileReference(metadata, node.fileReference))
+      throw new Error("文件原设备或目录已变化，无法从当前连接打开。");
+    const raw = adcFileReferencePath(node.fileReference) || stripLineSuffix(String(node.path || node.displayPath || ""));
+    const path = raw.startsWith("/") ? raw : `${metadata.rootPath.replace(/\/$/, "")}/${raw}`;
+    node = { ...node, provider: "adc", sourceId: `adc:${id}`, workspaceSessionId: id,
+      resourceBindingId: metadata.resourceBindingId, generation: metadata.generation,
+      target: metadata.target,
+      path, displayPath: path, name: node.name || basenameFromPath(path) };
+  }
+  return node;
+}
+
+export async function openFileInInspector(node, options = {}) {
+  const deps = {
+    providerFor: getProvider, openWorkspace: openAdcWorkspace,
+    assert: () => workbenchAdcWorkspace().assert(), languageFromFilename
+  };
+  if (node.fileReference) {
+    const id = adcSessionForSource(node.sourceId);
+    const workspace = (window.zion.state.get("adc.workspaces") || []).find(current =>
+      current.id === id && matchesFileReference(current, node.fileReference));
+    // Publish loading before acquiring the independent file connection.
+    return openFilePreview({ ...node, generation: workspace?.generation }, deps, {
+      ...options, resolveNode: resolveFilePreviewNode
+    });
+  }
+  return openFilePreview(await resolveFilePreviewNode(node), deps, options);
+}
+
+export async function openPathInInspector(path, sourceHint = "", options = {}) {
+  const fileReference = options.fileReference;
+  if (fileReference) {
+    const confirmedPath = fileReferencePath(fileReference);
+    if (!confirmedPath) throw new Error("文件的设备来源无效，请从原设备目录打开。");
+    return openFileInInspector({ provider: fileReference.provider, sourceId: fileReferenceSource(fileReference),
+      resourceBindingId: fileReference.resourceBindingId, path: confirmedPath, displayPath: confirmedPath,
+      kind: "file", name: basenameFromPath(confirmedPath), fileReference }, options);
+  }
+  path = normalizeRevealPath(path);
+  const node = { kind: "file", name: basenameFromPath(path), path, displayPath: path };
+  if (sourceHint.startsWith("sandbox:"))
+    return openFilePreview({ ...node, path: path.startsWith("/") ? path : `/workspace/${path}`, provider: "sandbox", sourceId: sourceHint }, {
+      providerFor: getProvider, assert: () => {}, languageFromFilename
+    }, { ...options, resolveNode: resolveFilePreviewNode });
+  if (options.readFile) return openFileInInspector({ ...node, sourceId: "local", provider: "local" }, options);
+  if (/^(?:adc:|adc-binding:)/.test(sourceHint) || adcSessionForSource(sourceHint))
+    return openFileInInspector({ ...node, sourceId: sourceHint, provider: "adc" }, options);
+  if (!sourceHint || sourceHint === "local") {
+    // A path can open in the browser only when a real picked handle exists.
+    for (const root of await getProvider("local").listRoots()) {
+      const rootPath = normalizeRevealPath(root.displayPath || root.name);
+      if (path === rootPath && root.kind === "file") return openFileInInspector({ ...node, ...root, path }, options);
+      if (root.kind !== "directory" || !path.startsWith(`${rootPath}/`)) continue;
+      const parts = path.slice(rootPath.length + 1).split("/");
+      if (parts.some(part => !part || part === "." || part === "..")) continue;
+      let handle = root.handle;
+      try {
+        for (const part of parts.slice(0, -1)) handle = await handle.getDirectoryHandle(part);
+        handle = await handle.getFileHandle(parts.at(-1));
+      } catch (error) {
+        if (["NotFoundError", "TypeMismatchError"].includes(error.name)) continue;
+        throw error;
+      }
+      return openFileInInspector({ ...node, provider: "local", sourceId: "local", handle }, options);
+    }
+  }
+  throw new Error("文件位置未确认，请从原设备目录打开，或让模型重新读取此文件。");
+}
+
 export function getProvider(sourceId) {
-  const source = resolveSourceId(sourceId);
+  const source = resolveSourceId(sourceId), id = adcSessionForSource(source);
+  if (source.startsWith("sandbox:")) {
+    const entry = sandboxProviders.get(source);
+    if (!entry || entry.scope !== JSON.stringify(currentWorkbenchSpace())) throw new Error("云工作区文件来源尚未确认，请重新打开。");
+    return entry.provider;
+  }
+  if (source.startsWith("adc-binding:") && !id) throw new Error("ADC 文件工作区尚未连接，请重新打开文件。");
+  if (id) {
+    const metadata = window.zion?.state?.get?.("adc.workspaces")?.find(w => w.id === id);
+    if (!metadata) throw new Error("ADC 工作区已失效，请重新打开。");
+    const browser = workbenchAdcWorkspace(), existing = adcProviders.get(id);
+    if (!existing || existing.browser !== browser) {
+      existing?.provider.dispose();
+      adcProviders.set(id, { browser, provider: createAdcFileProvider(metadata, source, { browser }) });
+    }
+    return adcProviders.get(id).provider;
+  }
   if (source.startsWith("terminal:")) return createTerminalProvider(source);
   return createLocalProvider();
 }
 
 function createLocalProvider() {
   return {
+    async openPreview(node) {
+      if (!node?.handle || !await ensurePermission(node.handle, "read")) throw new Error("文件读取权限不可用。");
+      const file = await node.handle.getFile();
+      const version = `${file.lastModified}:${file.size}`;
+      const reader = createPreviewReader({ size: file.size, version, blob: file }, async (offset, length) => {
+        const current = await node.handle.getFile();
+        if (`${current.lastModified}:${current.size}` !== version) throw new Error("文件已变化，请重新打开。");
+        return new Uint8Array(await current.slice(offset, offset + length).arrayBuffer());
+      });
+      return readPreviewFile(node.name, reader);
+    },
     async listRoots() {
       const entries = await Promise.resolve(window.zion.commands?.executeCommand?.("fs.getEntries"));
       return normalizeRootEntries(Array.isArray(entries) ? entries : []);
@@ -2067,6 +1740,31 @@ function createTerminalProvider(sourceId) {
   const sessionId = String(session?.id || requestedSessionId || "").trim();
 
   return {
+    async openPreview(node) {
+      const reference = parseTerminalReference(sessionId);
+      if (reference?.nodeId.startsWith("managed:")) {
+        const input = { path: node.path, session_id: sessionId, node_id: reference.nodeId, stream: "1" };
+        const stat = await sandboxFileApi("stat", input);
+        const scope = JSON.stringify(currentWorkbenchSpace());
+        const reader = createPreviewReader({ ...stat, version: stat.stream_version }, async (offset, length, { version, signal }) => {
+          const part = await sandboxFileApi("bytes", { ...input, file_reference: stat.fileReference,
+            byte_offset: offset, byte_limit: length, version }, { signal });
+          return { data: Uint8Array.from(atob(part.data || ""), ch => ch.charCodeAt(0)), version: part.stream_version };
+        }, { assert() { if (scope !== JSON.stringify(currentWorkbenchSpace())) throw new Error("账户或工作区已切换。"); } });
+        return readPreviewFile(node.name, reader);
+      }
+      const meta = await runTerminalJson(sessionId, terminalPreviewCommand(node.path, 0, 0));
+      if (!meta?.ok) throw new Error(meta?.error || "无法读取文件。");
+      const scope = JSON.stringify(currentWorkbenchSpace());
+      const reader = createPreviewReader(meta, async (offset, length, { version }) => {
+        const part = await runTerminalJson(sessionId, terminalPreviewCommand(node.path, offset, length, version));
+        if (!part?.ok) throw new Error(part?.error || "文件读取失败。");
+        return { data: Uint8Array.from(atob(part.base64 || ""), ch => ch.charCodeAt(0)), version: part.version };
+      }, { maxChunk: TERMINAL_READ_CHUNK_BYTES, assert() {
+        if (scope !== JSON.stringify(currentWorkbenchSpace())) throw new Error("账户或工作区已切换。");
+      } });
+      return readPreviewFile(node.name, reader);
+    },
     async listRoots() {
       if (!sessionId) return [];
       const cwd = await getTerminalCwd(sessionId, session);
@@ -2365,6 +2063,9 @@ function saveSourceId(value) {
 function resolveSourceId(value) {
   const raw = String(value || "local");
   if (raw === "local") return "local";
+  if (raw.startsWith("sandbox:")) return raw;
+  if (raw.startsWith("adc-binding:")) return raw;
+  if (raw.startsWith("adc:")) return raw;
   if (raw === "terminal:active") return "terminal:active";
   if (raw.startsWith("terminal:")) {
     const id = raw.slice("terminal:".length);
@@ -2380,99 +2081,39 @@ function inferSourceFromPath(path) {
   return "local";
 }
 
-export async function ensureRevealSourceForPath(path, sourceHint = "") {
+export async function ensureRevealSourceForPath(path, sourceHint = "", resource = {}) {
   const rawPath = normalizeRevealPath(path);
-  const fallback = resolveSourceId(sourceHint || inferSourceFromPath(rawPath));
-  if (!rawPath || !isTerminalPath(rawPath)) return fallback;
-
-  const sessions = await getTerminalSessionsFresh();
-  const hintSession = getTerminalSessionFromSource(sourceHint || fallback, sessions);
-  const matched = findBestTerminalSessionForPath(rawPath, sessions, hintSession);
-  if (matched?.id) {    return `terminal:${matched.id}`;
-  }
-
-  const created = await createTerminalProjectForPath(rawPath, hintSession);
-  if (created?.id) {    return `terminal:${created.id}`;
-  }  return fallback;
+  if (resource.fileReference?.provider === "sandbox" || sourceHint.startsWith("sandbox:"))
+    return ensureSandboxFileSource(sourceHint || fileReferenceSource(resource.fileReference), resource.fileReference);
+  if (sourceHint.startsWith("adc:") || sourceHint.startsWith("adc-binding:") || adcSessionForSource(sourceHint))
+    return ensureAdcFileSource(sourceHint, resource);
+  if (!sourceHint || sourceHint === "local") return "local";
+  throw new Error("文件位置未确认，请从原设备目录打开。");
 }
 
-export async function ensureDirectorySourceForPath(path, sourceHint = "") {
-  const rawPath = normalizeRevealPath(path);
-  const fallback = resolveSourceId(sourceHint || inferSourceFromPath(rawPath));
-  if (!rawPath || !isTerminalPath(rawPath)) return fallback;
-  const sessions = await getTerminalSessionsFresh();
-  const hintSession = getTerminalSessionFromSource(sourceHint || fallback, sessions);
-  const exact = findExactTerminalSessionForPath(rawPath, sessions, hintSession);
-  if (exact?.id) return `terminal:${exact.id}`;
-  const created = await createTerminalProjectForDirectory(rawPath, hintSession);
-  if (created?.id) return `terminal:${created.id}`;
-  return "";
+export async function ensureDirectorySourceForPath(path, sourceHint = "", resource = {}) {
+  return ensureRevealSourceForPath(path, sourceHint, resource);
 }
 
 export async function detectPathKindForContext(path, sourceHint = "") {
   const rawPath = normalizeRevealPath(path);
-  if (!rawPath) return { kind: "unknown", sourceId: resolveSourceId(sourceHint || "local") };
-  if (!isTerminalPath(rawPath)) return { kind: "unknown", sourceId: resolveSourceId(sourceHint || "local") };
-  const fallback = resolveSourceId(sourceHint || inferSourceFromPath(rawPath));
-  const sessions = await getTerminalSessionsFresh();
-  const session = selectTerminalSessionForPathKind(rawPath, sessions, sourceHint, fallback);
-  const fallbackSourceId = isLikelyLocalMachinePath(rawPath) ? "local" : fallback;
-  if (!session?.id) return { kind: rawPath.endsWith("/") ? "directory" : "unknown", sourceId: fallbackSourceId };
-  const sessionId = String(session.id);
-  const marker = "__ZION_PATH_KIND__";
-  const command = `p=${shellQuote(rawPath)}; case "$p" in "~") p="$HOME" ;; "~/"*) p="$HOME/\${p#??}" ;; esac; if [ -d "$p" ]; then printf '${marker}:directory\n'; elif [ -f "$p" ]; then printf '${marker}:file\n'; elif [ -e "$p" ]; then printf '${marker}:other\n'; else printf '${marker}:missing\n'; fi`;
-  try {
-    const rec = await window.zion.commands?.executeCommand?.("terminal.executeCommand", {
-      session_id: sessionId,
-      command,
-      timeout: 8000,
-      silent: true
-    });
-    const output = getTerminalOutput(rec);
-    const match = String(output || "").match(/__ZION_PATH_KIND__:(directory|file|other|missing)/);
-    return {
-      kind: match?.[1] || "unknown",
-      sourceId: `terminal:${sessionId}`
-    };
-  } catch {
-    return { kind: "unknown", sourceId: `terminal:${sessionId}` };
+  if (sourceHint.startsWith("sandbox:")) {
+    await ensureSandboxFileSource(sourceHint);
+    try { return { kind: (await getProvider(sourceHint).statFile({ path: rawPath })).kind, sourceId: sourceHint }; }
+    catch { return { kind: "unknown", sourceId: sourceHint }; }
   }
-}
-
-function selectTerminalSessionForPathKind(path, sessions = getTerminalSessions(), sourceHint = "", fallback = "terminal:active") {
-  const candidates = getUsableTerminalSessionsForPath(path, sessions);
-  const hintSession = getTerminalSessionFromSource(sourceHint || fallback, candidates);
-  const activeSession = getTerminalSessionFromSource("terminal:active", candidates);
-  const localSessions = candidates.filter(isLocalTerminalSession);
-  if (isLikelyLocalMachinePath(path)) {
-    const localHint = isLocalTerminalSession(hintSession) ? hintSession : null;
-    return findBestTerminalSessionForPath(path, localSessions, localHint)
-      || localHint
-      || (isLocalTerminalSession(activeSession) ? activeSession : null)
-      || localSessions[0]
-      || null;
+  sourceHint = await ensureAdcFileSource(sourceHint);
+  const adcId = adcSessionForSource(sourceHint || "");
+  if (adcId) {
+    const metadata = window.zion?.state?.get?.("adc.workspaces")?.find(workspace => workspace.id === adcId);
+    if (!metadata) return { kind: "unknown", sourceId: `adc:${adcId}` };
+    const absolutePath = rawPath.startsWith("/") ? rawPath : `${metadata.rootPath.replace(/\/$/, "")}/${rawPath}`;
+    try {
+      const stat = await getProvider(`adc:${adcId}`).statFile({ path: absolutePath });
+      return { kind: stat.kind || (absolutePath === metadata.rootPath ? "directory" : "file"), sourceId: `adc:${adcId}` };
+    } catch { return { kind: "unknown", sourceId: `adc:${adcId}` }; }
   }
-  return findBestTerminalSessionForPath(path, candidates, hintSession)
-    || hintSession
-    || activeSession
-    || localSessions[0]
-    || null;
-}
-
-function isLikelyLocalMachinePath(path) {
-  const raw = normalizeRevealPath(path);
-  return isLiteralTildePath(raw) || /^\/(?:Users|Volumes|Applications|Library|System|private|tmp|var|opt)(?:\/|$)/.test(raw);
-}
-
-function isRemoteTerminalSession(session) {
-  if (!session?.id) return false;
-  const type = String(session?.type || "local").trim().toLowerCase();
-  const host = String(session?.ssh_host || session?.host || session?.hostname || session?.remote_host || "").trim();
-  return type === "ssh" || !!host;
-}
-
-function isLocalTerminalSession(session) {
-  return !!session?.id && !isRemoteTerminalSession(session);
+  return { kind: "unknown", sourceId: sourceHint || "local" };
 }
 
 function isTerminalPath(path) {
@@ -2545,6 +2186,7 @@ function pickBestSessionByCwd(path, sessions) {
 }
 
 function isSameTerminalDevice(a, b) {
+  if ((a?.nodeId || b?.nodeId) && a?.nodeId !== b?.nodeId) return false;
   if (!a || !b) return false;
   const typeA = String(a?.type || "local").trim() || "local";
   const typeB = String(b?.type || "local").trim() || "local";
@@ -2610,7 +2252,7 @@ function stripLineSuffix(path) {
 }
 
 function normalizeRevealPath(path) {
-  let raw = stripLineSuffix(path).replace(/\\/g, "/").replace(/[),.;]+$/, "").trim();
+  let raw = stripLineSuffix(path).replace(/\\/g, "/").trim();
   if (!raw) return "";
   raw = raw.replace(/\/+/g, "/");
   if (raw.length > 1) raw = raw.replace(/\/+$/, "");
@@ -2640,29 +2282,83 @@ function terminalSessionIdsSignature() {
 }
 
 function buildSourceOptions() {
-  const options = [{ id: "local", label: t("files.sourceLocal", "Local Grants"), title: t("files.sourceLocal", "Local Grants") }];
-  const sessions = getTerminalSessions();
-  const activeId = getActiveTerminalSessionId();
-  const activeSession = sessions.find((session) => String(session?.id || "") === activeId) || null;
-  if (sessions.length) {
-    options.push({
-      id: "terminal:active",
-      label: activeSession
-        ? t("files.sourceActiveTerminalProject", "Active: {project}", { project: getTerminalProjectLabel(activeSession) })
-        : t("files.sourceActiveTerminal", "Terminal: Active"),
-      title: activeSession ? getTerminalSessionTitle(activeSession) : t("files.sourceActiveTerminal", "Terminal: Active")
-    });
+  const options = [{ id: "local", label: t("files.sourceLocal", "Files on this computer") }];
+  const state = window.zion?.state;
+  const cloud = state?.get?.("sandbox.files.workspace");
+  if (cloud?.scope === JSON.stringify(currentWorkbenchSpace())) {
+    options.push({ id: fileReferenceSource(sandboxFileReference(cloud, "/workspace")), label: "云工作区", title: "/workspace" });
   }
+  const aliases = state?.get?.("adc.fileBindingAliases") || [];
+  const directories = state?.get?.("adc.directories") || [];
+  const workspaces = state?.get?.("adc.workspaces") || [];
+  const groups = new Map();
+  const addAdcDirectory = workspace => {
+    if (!workspace.resourceBindingId || !workspace.rootPath
+      || (workspace.expiresAt && Number(workspace.expiresAt) <= Date.now())) return;
+    const binding = resolveAdcFileBinding(workspace.resourceBindingId, aliases);
+    const key = JSON.stringify([binding, workspace.rootPath]);
+    if (groups.has(key)) return;
+    const directory = directories.find(directory =>
+      resolveAdcFileBinding(directory.resourceBindingId, aliases) === binding && directory.rootPath === workspace.rootPath);
+    const device = (state?.get?.("adc.connection")?.devices || []).find(device =>
+      device.nodeId === workspace.target?.providerNodeId);
+    const machine = directory?.nodeLabel || device?.label || t("files.sourceDevice", "Device");
+    const name = directory?.name || basenameFromPath(workspace.rootPath) || workspace.label;
+    groups.set(key, { id: `adc-binding:${binding}`, label: `${machine} · ${name}`, title: workspace.rootPath });
+  };
+  for (const directory of directories) addAdcDirectory(directory);
+  for (const workspace of workspaces) addAdcDirectory(workspace);
+  const sessions = getTerminalSessions();
+  const legacyDirectories = new Map();
   for (const session of sessions) {
     const id = String(session?.id || "").trim();
     if (!id) continue;
-    options.push({
+    if (session.provider === "adc") {
+      addAdcDirectory(session);
+      continue;
+    }
+    if (String(session.nodeId || "").startsWith("managed:")) continue;
+    const path = normalizeRevealPath(session.cwd || session.initial_cwd || "");
+    const key = JSON.stringify([session.type || "local", session.nodeId || session.machineId || "",
+      session.ssh_host || session.host || "", session.ssh_user || session.user || "",
+      session.ssh_port || session.port || "22", path]);
+    if (legacyDirectories.has(key)) {
+      legacyDirectories.get(key).sourceIds.push(`terminal:${id}`);
+      continue;
+    }
+    legacyDirectories.set(key, {
       id: `terminal:${id}`,
       label: getTerminalSourceLabel(session),
-      title: getTerminalSessionTitle(session)
+      title: path,
+      sourceIds: [`terminal:${id}`]
     });
   }
+  options.push(...groups.values(), ...legacyDirectories.values());
+  // Matching names on one device remain distinct, with their full directory
+  // visible in the picker rather than multiple identical project labels.
+  const labelCounts = new Map();
+  for (const option of options) labelCounts.set(option.label, (labelCounts.get(option.label) || 0) + 1);
+  for (const option of options) {
+    if (option.title && labelCounts.get(option.label) > 1)
+      option.label = `${option.label} · ${option.title}`;
+  }
   return options;
+}
+
+function resolveFilesPanelSource(value) {
+  let source = resolveSourceId(value);
+  if (source === "terminal:active") {
+    const active = getActiveTerminalSessionId();
+    source = active ? `terminal:${active}` : "local";
+  }
+  const workspaces = window.zion?.state?.get?.("adc.workspaces") || [];
+  const workspace = source.startsWith("adc:") ? workspaces.find(workspace => workspace.id === source.slice(4)) : null;
+  const terminal = source.startsWith("terminal:")
+    ? getTerminalSessions().find(session => `terminal:${session.id}` === source) : null;
+  const binding = source.startsWith("adc-binding:") ? source.slice(12)
+    : workspace?.resourceBindingId || (terminal?.provider === "adc" ? terminal.resourceBindingId
+      || workspaces.find(workspace => workspace.id === terminal.workspaceSessionId)?.resourceBindingId : "");
+  return binding ? `adc-binding:${resolveAdcFileBinding(binding, window.zion?.state?.get?.("adc.fileBindingAliases"))}` : source;
 }
 
 function getTerminalSessions() {
@@ -2877,13 +2573,7 @@ async function resolveTerminalHomePath(sessionId, path) {
 }
 
 function getLocalToolsBaseUrl() {
-  const stateValue = window.zion?.state?.get?.("localTools.baseUrl");
-  if (typeof stateValue === "string" && stateValue.trim()) return stateValue.trim();
-  try {
-    const stored = localStorage.getItem("zion.localTools.baseUrl") || localStorage.getItem("zion.localSearch.baseUrl") || "";
-    if (stored) return stored.trim();
-  } catch {}
-  return "http://127.0.0.1:8765";
+  return readTerminalServiceBaseUrl();
 }
 
 function isHtmlFileName(value) {
@@ -2898,6 +2588,15 @@ function isNodeWithinRootKey(key, root) {
   const value = String(key || "");
   if (!value) return false;
   if (value === root.key || value.startsWith(`${root.key}/`)) return true;
+  if (root.provider === "adc") {
+    const prefix = `adc-file:${encodeURIComponent(root.workspaceSessionId || "")}:`;
+    if (!value.startsWith(prefix)) return false;
+    try {
+      const path = decodeURIComponent(value.slice(prefix.length));
+      const rootPath = String(root.relativePath || "");
+      return !rootPath || path === rootPath || path.startsWith(`${rootPath}/`);
+    } catch { return false; }
+  }
   if (root.provider === "terminal") {
     const prefix = `terminal:${encodeURIComponent(root.sessionId || "")}:`;
     if (!value.startsWith(prefix)) return false;
@@ -3116,7 +2815,7 @@ export function languageFromFilename(name) {
     jsx: "javascript",
     ts: "typescript",
     tsx: "typescript",
-    json: "json",
+    json: "json", jsonl: "json", ndjson: "json",
     md: "markdown",
     markdown: "markdown",
     py: "python",
@@ -3134,618 +2833,6 @@ export function languageFromFilename(name) {
     sql: "sql"
   };
   return map[ext] || "text";
-}
-
-const filesCodeHighlightStyle = HighlightStyle.define([
-  { tag: [cmTags.keyword, cmTags.operatorKeyword], color: "#569cd6" },
-  { tag: [cmTags.string, cmTags.special(cmTags.string)], color: "#ce9178" },
-  { tag: [cmTags.number, cmTags.bool, cmTags.null], color: "#b5cea8" },
-  { tag: [cmTags.comment, cmTags.lineComment, cmTags.blockComment], color: "#6a9955", fontStyle: "italic" },
-  { tag: [cmTags.function(cmTags.variableName), cmTags.definition(cmTags.function(cmTags.variableName))], color: "#dcdcaa" },
-  { tag: [cmTags.propertyName, cmTags.attributeName], color: "#9cdcfe" },
-  { tag: [cmTags.typeName, cmTags.className], color: "#4ec9b0" },
-  { tag: [cmTags.tagName, cmTags.angleBracket], color: "#569cd6" },
-  { tag: [cmTags.heading, cmTags.heading1, cmTags.heading2, cmTags.heading3, cmTags.heading4, cmTags.heading5, cmTags.heading6], color: "#4ec9b0", fontWeight: "600" },
-  { tag: [cmTags.emphasis], fontStyle: "italic", color: "#d7ba7d" },
-  { tag: [cmTags.strong], fontWeight: "700", color: "#d7ba7d" },
-  { tag: [cmTags.link, cmTags.url], color: "#3794ff", textDecoration: "underline" },
-  { tag: [cmTags.monospace], color: "#ce9178" },
-  { tag: [cmTags.quote], color: "#608b4e", fontStyle: "italic" },
-  { tag: [cmTags.list], color: "#c586c0" },
-  { tag: [cmTags.contentSeparator, cmTags.processingInstruction, cmTags.escape], color: "#808080" },
-  { tag: [cmTags.punctuation, cmTags.separator], color: "#d4d4d4" }
-]);
-
-const filesCodeViewerTheme = EditorView.theme({
-  "&": {
-    height: "100%",
-    backgroundColor: "var(--files-preview-bg, var(--bg))",
-    color: "var(--fg)",
-    position: "relative"
-  },
-  ".cm-scroller": {
-    overflow: "auto",
-    fontFamily: "var(--font-mono)"
-  },
-  ".cm-content, .cm-gutters": {
-    fontFamily: "var(--font-mono)",
-    fontSize: "12px",
-    lineHeight: "1.55"
-  },
-  ".cm-content": {
-    padding: "6px 0 18px",
-    minWidth: "max-content"
-  },
-  ".cm-line": {
-    padding: "0 12px",
-    whiteSpace: "pre"
-  },
-  ".cm-gutters": {
-    backgroundColor: "var(--editor-gutter-bg)",
-    borderRight: "1px solid var(--editor-gutter-border)",
-    color: "var(--editor-gutter-fg)"
-  },
-  ".cm-activeLine, .cm-activeLineGutter": {
-    backgroundColor: "var(--editor-gutter-active-bg)"
-  },
-  ".cm-cursor": {
-    borderLeftColor: "var(--caret-color)"
-  },
-  ".cm-panels": {
-    backgroundColor: "var(--panel)",
-    borderColor: "var(--border)",
-    color: "var(--fg)"
-  },
-  ".cm-panels.cm-panels-top": {
-    position: "absolute",
-    top: "8px",
-    right: "14px",
-    left: "auto",
-    zIndex: "20",
-    maxWidth: "calc(100% - 28px)",
-    border: "1px solid var(--border)",
-    borderRadius: "3px",
-    boxShadow: "0 4px 16px rgba(0, 0, 0, 0.35)",
-    overflow: "hidden"
-  },
-  ".cm-search": {
-    display: "flex",
-    alignItems: "center",
-    gap: "3px",
-    minWidth: "408px",
-    padding: "4px",
-    fontFamily: "var(--font-ui)",
-    fontSize: "12px",
-    lineHeight: "1",
-    backgroundColor: "var(--panel)",
-    userSelect: "none"
-  },
-  ".cm-search input.cm-textfield": {
-    width: "220px",
-    height: "26px",
-    padding: "2px 8px",
-    border: "1px solid var(--border)",
-    borderRadius: "2px",
-    backgroundColor: "var(--bg)",
-    color: "var(--fg)",
-    outline: "none"
-  },
-  ".cm-search input.cm-textfield:focus": {
-    borderColor: "var(--accent)"
-  },
-  ".cm-search label": {
-    display: "inline-flex",
-    alignItems: "center",
-    justifyContent: "center",
-    position: "relative",
-    flex: "0 0 24px",
-    width: "24px",
-    height: "24px",
-    minWidth: "24px",
-    padding: "0",
-    border: "1px solid transparent",
-    borderRadius: "2px",
-    color: "var(--fg)",
-    overflow: "hidden",
-    fontSize: "0",
-    lineHeight: "0",
-    textIndent: "-999px",
-    cursor: "pointer"
-  },
-  ".cm-search label:hover": {
-    backgroundColor: "color-mix(in srgb, var(--fg) 8%, transparent)"
-  },
-  ".cm-search label:has(input:checked)": {
-    backgroundColor: "color-mix(in srgb, var(--accent) 16%, transparent)",
-    borderColor: "var(--accent)",
-    color: "var(--fg)"
-  },
-  ".cm-search input[type=checkbox]": {
-    position: "absolute",
-    opacity: "0",
-    pointerEvents: "none"
-  },
-  ".cm-search label:nth-of-type(1)::after": {
-    content: '"Aa"',
-    position: "absolute",
-    inset: "0",
-    display: "grid",
-    placeItems: "center",
-    fontSize: "11px",
-    fontWeight: "600",
-    lineHeight: "24px",
-    textIndent: "0"
-  },
-  ".cm-search label:nth-of-type(2)::after": {
-    content: '".*"',
-    position: "absolute",
-    inset: "0",
-    display: "grid",
-    placeItems: "center",
-    fontSize: "12px",
-    fontWeight: "600",
-    lineHeight: "24px",
-    textIndent: "0"
-  },
-  ".cm-search label:nth-of-type(3)::after": {
-    content: '"ab"',
-    position: "absolute",
-    inset: "0",
-    display: "grid",
-    placeItems: "center",
-    fontSize: "11px",
-    lineHeight: "24px",
-    textDecoration: "underline",
-    textIndent: "0"
-  },
-  ".cm-search button": {
-    position: "relative",
-    flex: "0 0 24px",
-    width: "24px",
-    minWidth: "24px",
-    height: "24px",
-    padding: "0",
-    border: "1px solid transparent",
-    borderRadius: "2px",
-    backgroundColor: "transparent",
-    color: "var(--fg)",
-    overflow: "hidden",
-    fontSize: "0",
-    lineHeight: "0",
-    textIndent: "-999px"
-  },
-  ".cm-search button:hover": {
-    backgroundColor: "color-mix(in srgb, var(--fg) 8%, transparent)"
-  },
-  ".cm-search button::before": {
-    position: "absolute",
-    inset: "0",
-    display: "grid",
-    placeItems: "center",
-    fontSize: "14px",
-    lineHeight: "24px",
-    textIndent: "0"
-  },
-  ".cm-search button[name=next]::before": {
-    content: '"↓"'
-  },
-  ".cm-search button[name=prev]::before": {
-    content: '"↑"'
-  },
-  ".cm-search button[name=select]::before": {
-    content: '"all"',
-    fontSize: "10px",
-    fontWeight: "600"
-  },
-  ".cm-search button[name=close]": {
-    marginLeft: "2px",
-    padding: "0"
-  },
-  ".cm-search button[name=close]::before": {
-    content: '"×"',
-    fontSize: "16px",
-    lineHeight: "20px"
-  },
-  ".cm-searchMatch": {
-    backgroundColor: "var(--search-match-bg)"
-  },
-  ".cm-searchMatch-selected": {
-    backgroundColor: "var(--search-current-bg)"
-  },
-  "&.cm-focused": {
-    outline: "none"
-  }
-});
-
-const filesReadOnlyGuard = EditorState.transactionFilter.of((tr) => tr.docChanged ? [] : tr);
-const filesSelectionTheme = Prec.highest(EditorView.theme({
-  ".cm-selectionLayer .cm-selectionBackground, .cm-selectionBackground": {
-    backgroundColor: "var(--selection-bg) !important"
-  },
-  "&.cm-focused .cm-selectionLayer .cm-selectionBackground, &.cm-focused .cm-selectionBackground": {
-    backgroundColor: "var(--selection-bg) !important"
-  },
-  ".cm-content ::selection": {
-    backgroundColor: "var(--selection-bg) !important",
-    color: "inherit"
-  }
-}));
-const filesFindWidgetTheme = Prec.highest(EditorView.theme({
-  ".cm-panels.cm-panels-top": {
-    background: "var(--panel) !important",
-    border: "1px solid var(--border) !important",
-    boxShadow: "0 4px 16px rgba(0, 0, 0, 0.35) !important"
-  },
-  ".cm-search": {
-    background: "var(--panel) !important",
-    color: "var(--fg) !important"
-  },
-  ".cm-search input.cm-textfield": {
-    appearance: "none",
-    WebkitAppearance: "none",
-    background: "var(--bg) !important",
-    border: "1px solid var(--border) !important",
-    color: "var(--fg) !important",
-    boxShadow: "none !important"
-  },
-  ".cm-search input.cm-textfield:focus": {
-    borderColor: "var(--accent) !important"
-  },
-  ".cm-search label, .cm-search button, .cm-search .cm-button": {
-    appearance: "none",
-    WebkitAppearance: "none",
-    background: "transparent !important",
-    backgroundImage: "none !important",
-    border: "1px solid transparent !important",
-    boxShadow: "none !important",
-    color: "var(--fg) !important"
-  },
-  ".cm-search label:hover, .cm-search button:hover, .cm-search .cm-button:hover": {
-    background: "color-mix(in srgb, var(--fg) 8%, transparent) !important",
-    color: "var(--fg) !important"
-  },
-  ".cm-search label:has(input:checked)": {
-    background: "color-mix(in srgb, var(--accent) 18%, transparent) !important",
-    borderColor: "var(--accent) !important",
-    color: "var(--fg) !important"
-  },
-  ".cm-search button:disabled, .cm-search .cm-button:disabled": {
-    background: "transparent !important",
-    color: "var(--files-muted-fg) !important",
-    opacity: "1 !important"
-  },
-  ".cm-search button:disabled:hover, .cm-search .cm-button:disabled:hover": {
-    background: "transparent !important",
-    color: "var(--files-muted-fg) !important"
-  },
-  ".cm-search label::after, .cm-search button::before": {
-    color: "inherit !important"
-  }
-}));
-
-export function createFilesCodeViewer(parent, content, meta) {
-  return createFilesCodeView(parent, content, meta, { readOnly: true });
-}
-
-export function createFilesCodeEditor(parent, content, meta, onChange) {
-  return createFilesCodeView(parent, content, meta, { readOnly: false, onChange });
-}
-
-export function isMarkdownTab(tab) {
-  const name = String(tab?.path || tab?.displayPath || tab?.title || "").toLowerCase();
-  return tab?.language === "markdown" || /\.md(?:own)?$|\.markdown$/.test(name);
-}
-
-export function shouldShowMarkdownPreview(tab) {
-  return isMarkdownTab(tab) && tab?.markdownPreview !== false;
-}
-
-export function createFilesMarkdownPreview(parent, content) {
-
-  const wrap = document.createElement("div");
-  wrap.className = "zion-files-markdown-preview";
-  wrap.innerHTML = renderMarkdownHtml(content);
-  parent.appendChild(wrap);
-  return wrap;
-}
-
-function renderMarkdownHtml(markdown) {
-  const lines = String(markdown || "").replace(/\r\n/g, "\n").split("\n");
-  const html = [];
-  let paragraph = [];
-  let list = [];
-  let listType = "";
-  let inCode = false;
-  let code = [];
-
-  const flushParagraph = () => {
-    if (!paragraph.length) return;
-    html.push(`<p>${renderInlineMarkdown(paragraph.join(" "))}</p>`);
-    paragraph = [];
-  };
-  const flushList = () => {
-    if (!list.length) return;
-    const tag = listType === "ol" ? "ol" : "ul";
-    html.push(`<${tag}>${list.map((item) => `<li>${renderListItemContent(item)}</li>`).join("")}</${tag}>`);
-    list = [];
-    listType = "";
-  };
-  const flushBlocks = () => {
-    flushParagraph();
-    flushList();
-  };
-
-  for (let i = 0; i < lines.length; i += 1) {
-    const line = lines[i];
-    const fence = line.match(/^```/);
-    if (fence && !inCode) {
-      flushBlocks();
-      inCode = true;
-      code = [];
-      continue;
-    }
-    if (fence && inCode) {
-      html.push(`<pre><code>${escapeHtml(code.join("\n"))}</code></pre>`);
-      inCode = false;
-      code = [];
-      continue;
-    }
-    if (inCode) {
-      code.push(line);
-      continue;
-    }
-    if (!line.trim()) {
-      flushBlocks();
-      continue;
-    }
-    if (/^\s*---+\s*$/.test(line)) {
-      flushBlocks();
-      html.push("<hr>");
-      continue;
-    }
-    const quote = line.match(/^\s*>\s?(.*)$/);
-    if (quote) {
-      flushBlocks();
-      const quoted = [quote[1]];
-      while (i + 1 < lines.length) {
-        const nextQuote = lines[i + 1].match(/^\s*>\s?(.*)$/);
-        if (!nextQuote) break;
-        quoted.push(nextQuote[1]);
-        i += 1;
-      }
-      html.push(renderMarkdownBlockquote(quoted));
-      continue;
-    }
-    const standardImage = line.match(/^\s*!\[([^\]]*)\]\(([^)]+)\)\s*$/);
-    if (standardImage) {
-      flushBlocks();
-      html.push(renderMarkdownImage(standardImage[1], standardImage[2]));
-      continue;
-    }
-    const quickImage = line.match(/^\s*!\s*(?:`([^`]+)`|(https?:\/\/\S+))\s*$/i);
-    if (quickImage) {
-      flushBlocks();
-      const src = quickImage[1] || quickImage[2] || "";
-      html.push(renderMarkdownImage("", src));
-      continue;
-    }
-    if (looksLikeTableHeader(line, lines[i + 1])) {
-      flushBlocks();
-      const headers = splitMarkdownTableRow(line);
-      const align = splitMarkdownTableRow(lines[i + 1]).map(parseTableAlign);
-      const rows = [];
-      i += 2;
-      while (i < lines.length && splitMarkdownTableRow(lines[i]).length) {
-        rows.push(splitMarkdownTableRow(lines[i]));
-        i += 1;
-      }
-      i -= 1;
-      html.push(renderMarkdownTable(headers, align, rows));
-      continue;
-    }
-    const heading = line.match(/^(#{1,6})\s+(.+)$/);
-    if (heading) {
-      flushBlocks();
-      const level = heading[1].length;
-      html.push(`<h${level}>${renderInlineMarkdown(heading[2])}</h${level}>`);
-      continue;
-    }
-    const unorderedItem = line.match(/^\s*[-*]\s+(.+)$/);
-    if (unorderedItem) {
-      flushParagraph();
-      if (listType && listType !== "ul") flushList();
-      listType = "ul";
-      list.push(renderTaskListItem(unorderedItem[1]));
-      continue;
-    }
-    const orderedItem = line.match(/^\s*\d+[.)]\s+(.+)$/);
-    if (orderedItem) {
-      flushParagraph();
-      if (listType && listType !== "ol") flushList();
-      listType = "ol";
-      list.push(orderedItem[1]);
-      continue;
-    }
-    flushList();
-    paragraph.push(line.trim());
-  }
-  if (inCode) html.push(`<pre><code>${escapeHtml(code.join("\n"))}</code></pre>`);
-  flushBlocks();
-  return html.join("");
-}
-
-function renderListItemContent(item) {
-  if (item && typeof item === "object" && item.html) return item.html;
-  return renderInlineMarkdown(item);
-}
-
-function renderMarkdownBlockquote(lines) {
-  const content = (Array.isArray(lines) ? lines : [])
-    .map((line) => String(line || "").trim())
-    .filter(Boolean)
-    .map((line) => `<p>${renderInlineMarkdown(line)}</p>`)
-    .join("");
-  return `<blockquote>${content}</blockquote>`;
-}
-
-function renderMarkdownImage(alt, src) {
-  const safeSrc = sanitizeMarkdownSrc(src);
-  if (!safeSrc) return `<p>${renderInlineMarkdown(String(src || ""))}</p>`;
-  return `<figure><img src="${safeSrc}" alt="${escapeHtml(alt || "")}" loading="lazy"></figure>`;
-}
-
-function renderTaskListItem(text) {
-  const task = String(text || "").match(/^\[([ xX])\]\s+(.+)$/);
-  if (!task) return text;
-  const checked = task[1].toLowerCase() === "x" ? " checked" : "";
-  return { html: `<span class="zion-files-markdown-task"><input type="checkbox" disabled${checked}> ${renderInlineMarkdown(task[2])}</span>` };
-}
-
-function looksLikeTableHeader(line, nextLine) {
-  const headers = splitMarkdownTableRow(line);
-  if (headers.length < 2) return false;
-  return isTableSeparatorRow(nextLine, headers.length);
-}
-
-function splitMarkdownTableRow(line) {
-  const raw = String(line || "").trim();
-  if (!raw.includes("|")) return [];
-  return raw
-    .replace(/^\|/, "")
-    .replace(/\|$/, "")
-    .split("|")
-    .map((cell) => cell.trim());
-}
-
-function isTableSeparatorRow(line, expectedCells) {
-  const cells = splitMarkdownTableRow(line);
-  if (cells.length < 2 || cells.length !== expectedCells) return false;
-  return cells.every((cell) => /^:?-+:?$/.test(cell));
-}
-
-function parseTableAlign(cell) {
-  const value = String(cell || "").trim();
-  if (value.startsWith(":") && value.endsWith(":")) return "center";
-  if (value.endsWith(":")) return "right";
-  if (value.startsWith(":")) return "left";
-  return "";
-}
-
-function renderMarkdownTable(headers, align, rows) {
-  const alignAttr = (index) => align[index] ? ` style="text-align:${align[index]}"` : "";
-  const head = headers.map((cell, index) => `<th${alignAttr(index)}>${renderInlineMarkdown(cell)}</th>`).join("");
-  const body = rows.map((row) => {
-    const cells = headers.map((_, index) => `<td${alignAttr(index)}>${renderInlineMarkdown(row[index] || "")}</td>`).join("");
-    return `<tr>${cells}</tr>`;
-  }).join("");
-  return `<div class="zion-files-markdown-table-wrap"><table><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div>`;
-}
-
-function renderInlineMarkdown(text) {
-  return escapeHtml(text)
-    .replace(/!\[([^\]]*)\]\(([^)]+)\)/g, (_match, alt, src) => renderMarkdownImage(alt, src))
-    .replace(/\[([^\]]+)\]\(([^)]+)\)/g, (_match, label, href) => `<a href="${sanitizeMarkdownHref(href)}">${label}</a>`)
-    .replace(/`([^`]+)`/g, "<code>$1</code>")
-    .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
-    .replace(/~~([^~]+)~~/g, "<del>$1</del>")
-    .replace(/\*([^*]+)\*/g, "<em>$1</em>");
-}
-
-function sanitizeMarkdownHref(href) {
-  const value = String(href || "").trim();
-  if (/^(https?:|mailto:|#|\/|\.\/|\.\.\/)/i.test(value)) return value;
-  return "#";
-}
-
-function sanitizeMarkdownSrc(src) {
-  const value = String(src || "").trim();
-  if (/^(https?:|data:image\/|blob:|app:\/\/|\/|\.\/|\.\.\/)/i.test(value)) return value;
-  return "";
-}
-
-function escapeHtml(value) {
-  return String(value ?? "")
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;")
-    .replaceAll("'", "&#39;");
-}
-
-function createFilesCodeView(parent, content, meta, opts = {}) {
-  const readOnly = opts.readOnly !== false;
-
-  const view = new EditorView({
-    parent,
-    state: EditorState.create({
-      doc: content,
-      extensions: [
-        filesCodeViewerTheme,
-        syntaxHighlighting(filesCodeHighlightStyle),
-        filesSelectionTheme,
-        lineNumbers(),
-        foldGutter(),
-        highlightActiveLine(),
-        highlightActiveLineGutter(),
-        drawSelection(),
-        rectangularSelection(),
-        EditorState.allowMultipleSelections.of(true),
-        search({ top: true }),
-        highlightSelectionMatches(),
-        filesFindWidgetTheme,
-        readOnly ? EditorState.readOnly.of(true) : null,
-        readOnly ? filesReadOnlyGuard : null,
-        !readOnly && typeof opts.onChange === "function" ? EditorView.updateListener.of((update) => {
-          if (update.docChanged) opts.onChange(update.state.doc.toString(), update);
-        }) : null,
-        EditorView.contentAttributes.of({
-          "aria-readonly": readOnly ? "true" : "false",
-          spellcheck: "false",
-          autocapitalize: "off",
-          autocomplete: "off"
-        }),
-        Prec.highest(keymap.of([...searchKeymap, ...defaultKeymap])),
-        initialLanguageExtension(meta)
-      ].filter(Boolean)
-    })
-  });
-  loadLanguageExtension(meta).then((extension) => {
-    if (!extension) return;
-    try { view.dispatch({ effects: StateEffect.appendConfig.of(extension) }); } catch {}
-  }).catch(() => {});
-  return view;
-}
-
-function initialLanguageExtension(meta) {
-  const language = String(meta?.language || "").toLowerCase();
-  if (language === "json") return json();
-  if (language === "markdown") return markdown();
-  return null;
-}
-
-async function loadLanguageExtension(meta) {
-  const language = String(meta?.language || "").toLowerCase();
-  if (!language || language === "text" || language === "json" || language === "markdown") return null;
-  const filename = String(meta?.title || meta?.path || meta?.displayPath || "");
-  const support = languages.find((item) => {
-    try {
-      if (Array.isArray(item.alias) && item.alias.some((alias) => String(alias).toLowerCase() === language)) return true;
-      if (Array.isArray(item.extensions) && item.extensions.includes(extensionOf(filename))) return true;
-      return String(item.name || "").toLowerCase() === language;
-    } catch {
-      return false;
-    }
-  });
-  return support ? await support.load() : null;
-}
-
-export function stableFileTabId(node) {
-  const raw = `${node.provider || "file"}:${node.sessionId || node.entryId || ""}:${node.path || node.displayPath || node.name || ""}`;
-  let hash = 0;
-  for (let i = 0; i < raw.length; i++) {
-    hash = ((hash << 5) - hash + raw.charCodeAt(i)) | 0;
-  }
-  return `${Math.abs(hash).toString(36)}-${encodeURIComponent(node.name || "file")}`;
 }
 
 export function iconForFile(name) {

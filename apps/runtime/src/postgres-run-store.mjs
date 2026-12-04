@@ -2,16 +2,16 @@ import { createHash } from "node:crypto";
 import { promisify } from "node:util";
 import { gunzip, gzip } from "node:zlib";
 import { snapshotContextMessages } from "./conversation-input.mjs";
-import { archiveHistoricalEvents, eventArchiveReadSql, hydrateEventRows } from "./run-event-archives.mjs";
-import { encodeReceiptBody, hydrateReceiptRows, receiptReadSql, storeReceiptBody } from "./receipt-bodies.mjs";
+import { eventArchiveReadSql, hydrateEventRows } from "./run-event-archives.mjs";
+import { encodeReceiptBody, hydrateReceiptRows, receiptReadSql, insertReceiptBody } from "./receipt-bodies.mjs";
 
 const SESSION_MESSAGE_COMMAND_STALE_MS = 15 * 60_000;
-const DEFAULT_MODEL_REQUEST_DETAIL_MAX_BYTES = 8 * 1024 * 1024;
-const DEFAULT_MODEL_REQUEST_DETAIL_MAX_ROWS = 2_000;
-const DEFAULT_MODEL_REQUEST_DETAIL_MAX_STORED_BYTES = 256 * 1024 * 1024;
-const DEFAULT_MODEL_REQUEST_DETAIL_RETENTION_MS = 30 * 24 * 60 * 60_000;
-const DEFAULT_MODEL_REQUEST_DETAIL_GLOBAL_MAX_BYTES = 512 * 1024 * 1024;
-const DEFAULT_MODEL_REQUEST_DETAIL_GLOBAL_MAX_ROWS = 20_000;
+const DEFAULT_MODEL_REQUEST_DETAIL_MAX_BYTES = 0;
+const DEFAULT_MODEL_REQUEST_DETAIL_MAX_ROWS = 200;
+const DEFAULT_MODEL_REQUEST_DETAIL_MAX_STORED_BYTES = 16 * 1024 * 1024;
+const DEFAULT_MODEL_REQUEST_DETAIL_RETENTION_MS = 24 * 60 * 60_000;
+const DEFAULT_MODEL_REQUEST_DETAIL_GLOBAL_MAX_BYTES = 64 * 1024 * 1024;
+const DEFAULT_MODEL_REQUEST_DETAIL_GLOBAL_MAX_ROWS = 2_000;
 const gzipAsync = promisify(gzip);
 const gunzipAsync = promisify(gunzip);
 const conversationInputSelect = `SELECT c.*,
@@ -71,7 +71,7 @@ function toolName(value) {
   return String(fn.name || tool.name || "").trim();
 }
 
-function summarizeModelRequestEvent(event, { detailAvailable = false } = {}) {
+export function summarizeModelRequestEvent(event, { detailAvailable = false } = {}) {
   const data = event?.data && typeof event.data === "object" ? event.data : {};
   const requestPayload = data.payload && typeof data.payload === "object"
     ? data.payload
@@ -205,25 +205,24 @@ export class PostgresRunStore {
       const checkpoints = await client.query(`WITH eligible AS (
         SELECT c.space_id,c.run_id,c.sequence FROM runtime_run_checkpoints c
         JOIN runtime_runs r ON r.space_id=c.space_id AND r.id=c.run_id
-        WHERE c.space_id=$1 AND r.status = 'completed'
-          AND r.updated_at<$2
-          AND NOT EXISTS (SELECT 1 FROM runtime_run_completion_tasks t
-            WHERE t.space_id=c.space_id AND t.run_id=c.run_id AND t.status<>'completed')
-        ORDER BY c.created_at LIMIT $3 FOR UPDATE OF c SKIP LOCKED
+        WHERE EXISTS (SELECT 1 FROM runtime_run_checkpoints newer
+            WHERE newer.space_id=c.space_id AND newer.run_id=c.run_id AND newer.sequence>c.sequence)
+          OR (r.status = 'completed' AND r.updated_at<$1
+            AND NOT EXISTS (SELECT 1 FROM runtime_run_completion_tasks t
+              WHERE t.space_id=c.space_id AND t.run_id=c.run_id AND t.status<>'completed'))
+        ORDER BY c.created_at LIMIT $2 FOR UPDATE OF c SKIP LOCKED
       ) DELETE FROM runtime_run_checkpoints c USING eligible e
         WHERE c.space_id=e.space_id AND c.run_id=e.run_id AND c.sequence=e.sequence`,
-      [this.spaceId, this.now() - 7 * 24 * 60 * 60_000, limit]);
+      [this.now() - 7 * 24 * 60 * 60_000, limit]);
       phase = "model-details";
       const details = await this.maintainModelDetails(client, limit);
       phase = "message-segments";
       const inputs = await this.migrateGlobalMessageSegments(client, 1);
-      phase = "event-archives";
-      const transientEvents = await archiveHistoricalEvents(client, {
-        cutoff: this.now() - 7 * 24 * 60 * 60_000, cursor: this.eventArchiveCursor, maxRows: limit,
-        onCandidate: cursor => { this.eventArchiveCursor = cursor; },
-        probeLimits: this.eventArchiveProbeLimits ||= new Map()
-      });
-      this.eventArchiveCursor = transientEvents.cursor;
+      // Stream deltas are transient. Legacy fragments were retired after
+      // preserving final output and consolidating incomplete historical text.
+      const transientEvents = {
+        complete: true, rewrittenRows: 0, rawBytes: 0, compressedBytes: 0
+      };
       return {
         complete: checkpoints.rowCount < limit && details.complete && inputs.complete && transientEvents.complete,
         checkpoints: { complete: checkpoints.rowCount < limit, deletedRows: checkpoints.rowCount },
@@ -1609,20 +1608,24 @@ export class PostgresRunStore {
     const inserted = await this.transaction(async client => {
       const write = await client.query(
       `INSERT INTO runtime_tool_invocation_receipts
-       (space_id, invocation_id, run_id, tool_name, request_hash, result_json, completed_at, result_skip_reason)
-       VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8)
+        (space_id, invocation_id, run_id, tool_name, request_hash, result_json, completed_at, result_skip_reason, result_ref)
+        VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9)
        ON CONFLICT (space_id, invocation_id) DO NOTHING
        RETURNING invocation_id`,
       [
         this.spaceId, String(invocationId), String(runId), String(toolName),
         String(requestHash), JSON.stringify(encoded.body ? encoded.header : encoded.value), Number(completedAt),
-        encoded.skipReason || null
+        encoded.skipReason || null, encoded.body?.ref || null
       ]
       );
-      if (write.rowCount && encoded.body) await storeReceiptBody(client, "runtime_tool_invocation_receipts",
-        this.spaceId, String(invocationId), result, encoded);
+      if (write.rowCount) await insertReceiptBody(client, this.spaceId, encoded);
       return write;
     });
+    if (inserted.rowCount) return {
+      invocationId: String(invocationId), runId: String(runId), toolName: String(toolName),
+      requestHash: String(requestHash), result: encoded.value,
+      completedAt: Number(completedAt), duplicate: false
+    };
     const receipt = await this.getToolReceipt(invocationId);
     if (!receipt) throw new Error(`Tool receipt was not persisted: ${invocationId}`);
     return { ...receipt, duplicate: inserted.rowCount === 0 };

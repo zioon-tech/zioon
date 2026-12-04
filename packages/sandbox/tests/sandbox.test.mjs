@@ -55,6 +55,10 @@ function fixture(options = {}) {
               throw new Error("stream aborted");
             }
             if (options.execGate) await options.execGate;
+            if (options.stdout !== undefined) {
+              args.onStdout(options.stdout);
+              return { exitCode: 0, stdout: options.stdout, stderr: "" };
+            }
             return { exitCode: 0, stdout: "done", stderr: "" };
           }
         },
@@ -106,6 +110,24 @@ test("managed command transport accepts ten-minute deadlines and rejects larger 
   assert.equal((await f.provider.exec(handle, scope, { command: "true", timeoutMs: 600_000 })).exitCode, 0);
   assert.equal(f.calls.execs, 1);
   await assert.rejects(f.provider.exec(handle, scope, { command: "true", timeoutMs: 600_001 }), /command timeout/);
+  assert.equal(f.calls.execs, 1);
+});
+
+test("binary file transport preserves a full four-megabyte base64 page", async () => {
+  const bytes = Buffer.alloc(4 * 1024 * 1024, 0xff);
+  const stdout = JSON.stringify({ data: bytes.toString("base64"), bytes: bytes.length });
+  const f = fixture({ stdout });
+  const handle = await f.provider.create(scope, "create:binary-page");
+  const result = await f.provider.exec(handle, scope, {
+    command: "read-binary-page", maxOutputBytes: 8 * 1024 * 1024
+  });
+  const payload = JSON.parse(result.stdout);
+  assert.deepEqual(Buffer.from(payload.data, "base64"), bytes);
+  assert.equal(payload.bytes, bytes.length);
+  assert.equal(f.calls.execs, 1);
+  await assert.rejects(f.provider.exec(handle, scope, {
+    command: "oversized-budget", maxOutputBytes: 8 * 1024 * 1024 + 1
+  }), /output limit/);
   assert.equal(f.calls.execs, 1);
 });
 

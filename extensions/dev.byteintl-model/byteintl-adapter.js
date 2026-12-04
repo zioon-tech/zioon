@@ -1,6 +1,7 @@
 import { Buffer } from "node:buffer";
 import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
+import { once } from "node:events";
 import { URL } from "node:url";
 
 const DEFAULT_HOST = "127.0.0.1";
@@ -149,6 +150,44 @@ async function readResponseText(response, maxBytes) {
   return Buffer.concat(chunks).toString("utf8");
 }
 
+async function* readRedactedResponseChunks(response, maxBytes, secrets) {
+  const values = [...new Set(secrets.flatMap(secret =>
+    [secret, encodeURIComponent(secret), JSON.stringify(secret).slice(1, -1)]))].filter(Boolean);
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  let pending = "", size = 0;
+  const consume = final => {
+    let boundary = pending.length;
+    if (!final) for (const secret of values) {
+      for (let n = Math.min(secret.length - 1, pending.length); n > 0; n--) {
+        if (pending.endsWith(secret.slice(0, n))) {
+          boundary = Math.min(boundary, pending.length - n); break;
+        }
+      }
+    }
+    for (const secret of values) {
+      let at = pending.indexOf(secret);
+      while (at >= 0 && at < boundary) {
+        if (at + secret.length > boundary) boundary = at;
+        at = pending.indexOf(secret, at + secret.length);
+      }
+    }
+    let safe = pending.slice(0, boundary);
+    pending = pending.slice(boundary);
+    for (const secret of values) safe = safe.replaceAll(secret, "[REDACTED]");
+    return safe;
+  };
+  for await (const raw of response.body) {
+    const bytes = Buffer.from(raw);
+    if ((size += bytes.length) > maxBytes) throw new Error("ByteIntl response exceeds the configured size limit");
+    pending += decoder.decode(bytes, { stream: true });
+    const safe = consume(false);
+    if (safe) yield safe;
+  }
+  pending += decoder.decode();
+  const safe = consume(true);
+  if (safe) yield safe;
+}
+
 function textParts(content) {
   if (typeof content !== "string") return content;
   return [{ type: "text", text: content }];
@@ -167,6 +206,44 @@ function normalizeMessage(message) {
   };
 }
 
+function normalizeGeminiToolSchema(schema) {
+  if (!schema || typeof schema !== "object" || Array.isArray(schema)) {
+    return schema;
+  }
+  const normalized = { ...schema };
+  // Visit schema positions only: enum/default/example objects are user data.
+  for (const keyword of ["properties", "patternProperties", "$defs", "definitions", "dependentSchemas"]) {
+    const entries = schema[keyword];
+    if (entries && typeof entries === "object" && !Array.isArray(entries)) {
+      normalized[keyword] = Object.fromEntries(
+        Object.entries(entries).map(([name, value]) => [name, normalizeGeminiToolSchema(value)])
+      );
+    }
+  }
+  for (const keyword of ["items", "additionalProperties", "contains", "not", "if", "then", "else", "propertyNames"]) {
+    if (schema[keyword] !== undefined) {
+      normalized[keyword] = Array.isArray(schema[keyword])
+        ? schema[keyword].map(normalizeGeminiToolSchema)
+        : normalizeGeminiToolSchema(schema[keyword]);
+    }
+  }
+  for (const keyword of ["anyOf", "oneOf", "allOf", "prefixItems"]) {
+    if (Array.isArray(schema[keyword])) {
+      normalized[keyword] = schema[keyword].map(normalizeGeminiToolSchema);
+    }
+  }
+  if (Array.isArray(schema.type) && schema.type.length > 0) {
+    delete normalized.type;
+    // Existing anyOf remains a constraint within each type alternative.
+    const existingAnyOf = normalized.anyOf;
+    normalized.anyOf = schema.type.map(type => ({
+      type,
+      ...(existingAnyOf ? { anyOf: existingAnyOf } : {})
+    }));
+  }
+  return normalized;
+}
+
 export function buildByteIntlRequestPayload(input, config) {
   if (!input || typeof input !== "object" || Array.isArray(input)) {
     const error = new Error("Request body must be a JSON object");
@@ -182,9 +259,23 @@ export function buildByteIntlRequestPayload(input, config) {
     ...input,
     model: config.model,
     messages: input.messages.map(normalizeMessage),
-    stream: false
+    stream: input.stream === true
   };
-  delete payload.stream_options;
+  // Gemini's compatibility endpoint does not accept stream_options. GPT keeps
+  // streaming usage options; explicit non-streaming requests omit them.
+  if (!payload.stream || /^gemini-/i.test(config.model)) delete payload.stream_options;
+  if (/^gemini-/i.test(config.model) && Array.isArray(input.tools)) {
+    payload.tools = input.tools.map(tool => {
+      if (tool?.type !== "function" || !tool.function?.parameters) return tool;
+      return {
+        ...tool,
+        function: {
+          ...tool.function,
+          parameters: normalizeGeminiToolSchema(tool.function.parameters)
+        }
+      };
+    });
+  }
   if (!Number.isFinite(Number(payload.max_tokens))) {
     payload.max_tokens = config.defaultMaxTokens;
   }
@@ -287,7 +378,7 @@ export function createByteIntlAdapter({
       const upstream = await fetchImpl(upstreamUrl, {
         method: "POST",
         headers: {
-          accept: "application/json",
+          accept: payload.stream ? "text/event-stream" : "application/json",
           "content-type": "application/json",
           "x-tt-logid": logId
         },
@@ -295,11 +386,26 @@ export function createByteIntlAdapter({
         redirect: "error",
         signal: controller.signal
       });
+      const upstreamLogId = upstream.headers.get("x-tt-logid");
+      if (payload.stream && upstream.ok
+        && upstream.headers.get("content-type")?.toLowerCase().startsWith("text/event-stream")) {
+        response.writeHead(upstream.status, {
+          "content-type": "text/event-stream; charset=utf-8",
+          "cache-control": "no-store",
+          ...(upstreamLogId ? { "x-tt-logid": upstreamLogId } : {})
+        });
+        response.flushHeaders();
+        for await (const chunk of readRedactedResponseChunks(upstream, config.maxResponseBytes, [apiKey])) {
+          controller.signal.throwIfAborted();
+          if (!response.write(chunk)) await once(response, "drain", { signal: controller.signal });
+        }
+        response.end();
+        return;
+      }
       const body = redacted(
         await readResponseText(upstream, config.maxResponseBytes),
         [apiKey]
       );
-      const upstreamLogId = upstream.headers.get("x-tt-logid");
       response.writeHead(upstream.status, {
         "content-type":
           upstream.headers.get("content-type")
@@ -310,7 +416,8 @@ export function createByteIntlAdapter({
       });
       response.end(body);
     } catch (error) {
-      if (response.writableEnded) return;
+      if (response.writableEnded || response.destroyed) return;
+      if (response.headersSent) { response.destroy(); return; }
       const status = Number(error?.statusCode)
         || (timedOut ? 504 : error?.name === "AbortError" ? 499 : 502);
       const message = status < 500

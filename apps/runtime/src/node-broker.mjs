@@ -1,4 +1,5 @@
 import { clearTimeout, setTimeout } from "node:timers";
+import { posix } from "node:path";
 import { RECEIPT_CACHE_MAX_BYTES } from "./receipt-bodies.mjs";
 import {
   DEVICE_PROTOCOL_VERSION,
@@ -20,13 +21,42 @@ import {
 } from "./node-service-routing.mjs";
 
 const INTERNAL_CAPABILITY_PREFIX = "zion.internal.";
+const SINGLE_FILE_TOOLS = new Set(["read", "write", "edit"]);
 const MAX_TIMER_DELAY_MS = 2_147_000_000;
+const INTERACTIVE_READ_PREFIX = "device-read:";
 const INTERACTIVE_DEVICE_READ_RECEIPT = {
   ok: false,
   content: "Device read completed. Its response is no longer retained.",
   failureCode: "device_read_result_not_retained",
   retryable: false
 };
+
+function absoluteFilePath(value) {
+  return typeof value === "string" && value.length <= 4096 && value.startsWith("/")
+    && !/[\\\0\r\n]/.test(value) ? posix.normalize(value) : "";
+}
+
+function receivedFileLocation(result, pending, nodeId, instanceId) {
+  const call = pending.command.invocation.toolCall;
+  const resourceId = pending.resource?.resourceId;
+  if (!pending.command.invocation.principal || !result.ok || result.error || !SINGLE_FILE_TOOLS.has(call.name)
+    || !resourceId || pending.instanceId !== instanceId) return null;
+  let path = absoluteFilePath(call.arguments?.path);
+  if (!path) {
+    try { path = absoluteFilePath(JSON.parse(result.content)?.path); } catch { /* no resolved path */ }
+  }
+  return path ? { nodeId, instanceId, resourceId, path } : null;
+}
+
+// Only receipts persisted by this broker may restore broker-owned metadata.
+// Incoming device results always use the wire normalizer below.
+function normalizeStoredResult(value) {
+  const result = normalizeToolResult(value);
+  const file = value.legacyFileLocation;
+  if (result.ok && !result.error && file?.nodeId && file.instanceId && file.resourceId
+    && absoluteFilePath(file.path) === file.path) result.legacyFileLocation = file;
+  return result;
+}
 
 function successfulServiceResponse(result) {
   if (!result.ok || result.error || result.artifactIds?.length) return false;
@@ -227,7 +257,7 @@ export class NodeBroker {
     for (const receipt of restored?.receipts || []) {
       this.rememberReceipt(
         String(receipt.invocationId),
-        normalizeToolResult(receipt.result),
+        normalizeStoredResult(receipt.result),
         { durable: true }
       );
     }
@@ -289,7 +319,7 @@ export class NodeBroker {
                 result,
                 completedAt: observedAt
               })), receipt => {
-                this.rememberReceipt(pending.invocationId, normalizeToolResult(receipt.result), { durable: true });
+                this.rememberReceipt(pending.invocationId, normalizeStoredResult(receipt.result), { durable: true });
                 if (!receipt.duplicate) this.durableReceiptCount += 1;
                 return receipt;
               }));
@@ -365,12 +395,21 @@ export class NodeBroker {
 
   completeInvocation(nodeId, instanceId, invocationId, input) {
     this.requireConnection(nodeId, instanceId);
-    return mapMaybePromise(this.findReceipt(invocationId), (existing) => {
+    // A live invocation has already checked durable replay before dispatch.
+    // Its INSERT still arbitrates competing writers; don't read it again here.
+    const receipt = this.receipts.get(invocationId)
+      || (this.pending.has(invocationId) ? null : this.findReceipt(invocationId));
+    return mapMaybePromise(receipt, (existing) => {
       if (existing) {
         return { accepted: true, duplicate: true, result: existing };
       }
 
       const pending = this.pending.get(invocationId);
+      if (!pending && invocationId.startsWith(INTERACTIVE_READ_PREFIX)) {
+        // Successful UI reads have no durable identity. Late delivery after
+        // eviction/restart only needs an ACK, and must never dispatch a tool.
+        return { accepted: true, duplicate: true, result: INTERACTIVE_DEVICE_READ_RECEIPT };
+      }
       if (!pending || pending.nodeId !== nodeId) {
         throw statusError(404, `Invocation not found: ${invocationId}`);
       }
@@ -392,24 +431,25 @@ export class NodeBroker {
           error: String(error?.message || error)
         };
       }
+      const location = receivedFileLocation(result, pending, nodeId, instanceId);
+      if (location) result.legacyFileLocation = location;
       const finish = (receipt = null) => {
-        const persistedResult = receipt && (receipt.duplicate || !compactReceipt)
-          ? normalizeToolResult(receipt.result)
-          : result;
+        const persistedResult = receipt ? normalizeStoredResult(receipt.result) : result;
         const duplicate = receipt?.duplicate === true;
         if (receipt && !duplicate) this.durableReceiptCount += 1;
         pending.cancellation.dispose();
         pending.lease.dispose();
         this.pending.delete(invocationId);
-        this.rememberReceipt(invocationId, persistedResult, { durable: !!receipt });
+        this.rememberReceipt(invocationId, persistedResult, {
+          durable: !!receipt, ephemeral: pending.ephemeralRead && !receipt
+        });
         pending.resolve(persistedResult);
         return { accepted: true, duplicate, result: persistedResult };
       };
-      const compactReceipt = pending.compactInteractiveRead && successfulServiceResponse(result);
+      if (pending.ephemeralRead && successfulServiceResponse(result)) return finish();
       if (!this.stateStore?.saveReceipt) return finish();
       const writing = this.trackReceiptWrite(this.stateStore.saveReceipt({
-        invocationId, nodeId,
-        result: compactReceipt ? INTERACTIVE_DEVICE_READ_RECEIPT : result,
+        invocationId, nodeId, result,
         completedAt: this.now()
       }));
       if (!writing || typeof writing.then !== "function") return finish(writing);
@@ -487,13 +527,21 @@ export class NodeBroker {
   }
 
   invokeInteractiveRead(invocation, signal) {
-    return this.invoke(invocation, signal, { interactiveRead: true });
+    if (!isInteractiveDeviceRead(invocation)) return this.invoke(invocation, signal);
+    const invocationId = invocation.invocationId.startsWith(INTERACTIVE_READ_PREFIX)
+      ? invocation.invocationId : `${INTERACTIVE_READ_PREFIX}${invocation.invocationId}`;
+    return this.invoke({ ...invocation, invocationId }, signal, { interactiveRead: true });
   }
 
   async invoke(invocation, signal, { interactiveRead = false } = {}) {
     if (this.closed) throw new Error("Node Broker is closed");
     signal.throwIfCancelled();
-    let receipt = this.findReceipt(invocation.invocationId);
+    const ephemeralRead = invocation.invocationId.startsWith(INTERACTIVE_READ_PREFIX);
+    if (ephemeralRead && (!interactiveRead || !isInteractiveDeviceRead(invocation))) {
+      throw statusError(400, "Device read identities are reserved for interactive reads");
+    }
+    let receipt = ephemeralRead
+      ? this.receipts.get(invocation.invocationId) : this.findReceipt(invocation.invocationId);
     if (receipt && typeof receipt.then === "function") receipt = await receipt;
     if (receipt) return receipt;
     const duplicate = this.pending.get(invocation.invocationId);
@@ -562,6 +610,7 @@ export class NodeBroker {
       );
     }
     if (this.authorizeTarget) await this.authorizeExecutionTarget(invocation, target);
+    await this.authorizeMigrationInvocation?.(invocation, target);
     signal.throwIfCancelled();
     const policy = this.policyForTarget(invocation.policy, target, invocation.projectId);
     const nativeSessionId = reference.terminal?.sessionId || reference.sessionId;
@@ -613,10 +662,11 @@ export class NodeBroker {
     const pending = {
       invocationId: invocation.invocationId,
       nodeId: target.node.registration.nodeId,
+      instanceId: target.node.registration.instanceId,
       node: target.node,
       resource: target.resource,
       execution,
-      compactInteractiveRead: interactiveRead && isInteractiveDeviceRead(invocation),
+      ephemeralRead,
       referenceBound: !!reference.terminal || !!explicit.instanceId,
       state: "queued",
       command,
@@ -874,7 +924,7 @@ export class NodeBroker {
     resolve(command);
   }
 
-  rememberReceipt(invocationId, result, { durable = false } = {}) {
+  rememberReceipt(invocationId, result, { durable = false, ephemeral = false } = {}) {
     const previousBytes = this.receiptSizes.get(invocationId) || 0;
     this.receipts.delete(invocationId);
     this.receiptSizes.delete(invocationId);
@@ -883,13 +933,13 @@ export class NodeBroker {
     const bytes = Buffer.byteLength(JSON.stringify(result));
     // In-memory-only brokers must retain their receipts for replay. Durable
     // brokers can evict bodies and recover the exact value by invocation ID.
-    if (this.stateStore?.getReceipt && durable && bytes > this.maxReceiptBytes) return;
-    if (this.stateStore?.getReceipt && !durable) this.receiptPins.add(invocationId);
+    if ((ephemeral || (this.stateStore?.getReceipt && durable)) && bytes > this.maxReceiptBytes) return;
+    if (this.stateStore?.getReceipt && !durable && !ephemeral) this.receiptPins.add(invocationId);
     this.receipts.set(invocationId, result);
     this.receiptSizes.set(invocationId, bytes);
     this.receiptBytes += bytes;
     while (this.receipts.size > this.maxReceipts
-      || (this.stateStore?.getReceipt && this.receiptBytes > this.maxReceiptBytes)) {
+      || ((ephemeral || this.stateStore?.getReceipt) && this.receiptBytes > this.maxReceiptBytes)) {
       const first = [...this.receipts.keys()].find(key => !this.receiptPins.has(key));
       if (first === undefined) break;
       this.receiptBytes -= this.receiptSizes.get(first) || 0;
@@ -914,7 +964,7 @@ export class NodeBroker {
     const persisted = this.stateStore?.getReceipt?.(invocationId);
     return mapMaybePromise(persisted, (receipt) => {
       if (!receipt) return null;
-      const result = normalizeToolResult(receipt.result);
+      const result = normalizeStoredResult(receipt.result);
       this.rememberReceipt(invocationId, result, { durable: true });
       return result;
     });
@@ -962,7 +1012,7 @@ export class NodeBroker {
         const flight = Promise.resolve().then(() => this.stateStore.saveReceipt({
           invocationId, nodeId: pending.nodeId, result, completedAt: this.now()
         })).then(receipt => {
-          this.rememberReceipt(invocationId, normalizeToolResult(receipt.result), { durable: true });
+          this.rememberReceipt(invocationId, normalizeStoredResult(receipt.result), { durable: true });
           if (!receipt.duplicate) this.durableReceiptCount += 1;
         }).catch(() => {
           this.receiptPersistenceFailures += 1;

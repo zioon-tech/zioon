@@ -70,6 +70,7 @@ export function createPluginModelService({
           principal: runContext.principal || runContext.request?.principal,
           messages: normalizedMessages,
           modelRequestId,
+          consumerInvocationId: runContext.invocationId || runContext.request?.invocationId,
           tools: [],
           model: requestedModel,
           modelOptions,

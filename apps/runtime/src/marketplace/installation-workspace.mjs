@@ -1,4 +1,5 @@
 import { readFile } from "node:fs/promises";
+import { adcBindingId } from "../adc-extension-host-adapter.mjs";
 import { hashExtension } from "../../../../packages/runtime-client/src/extension-package.mjs";
 import { collectDevelopmentBuild } from "../../../../packages/runtime-client/src/development-build.mjs";
 import { readReleaseContent } from "./release-content.mjs";
@@ -32,6 +33,13 @@ export class InstallationWorkspaceService {
     const initialFiles = installationFiles(release);
     const remote = async (input) => {
       await market.installationFor(userId, args.listingId, install.executionEpoch);
+      if (adcBindingId(install.config.nodeId)) {
+        const value = await execution.bridge.adcAdapter.operation(install.config.nodeId, context,
+          `installation_${input.action}`, install.config.workspaceRoot,
+          { directory: install.workspace.directory, initialFiles, ...input });
+        await market.installationFor(userId, args.listingId, install.executionEpoch);
+        return value;
+      }
       const payload = Buffer.from(JSON.stringify({ directory: install.workspace.directory, initialFiles, ...input })).toString("base64");
       const id = `workspace:${hashExtension([context.invocationId, input])}`;
       const result = await execution.tools().invoke({

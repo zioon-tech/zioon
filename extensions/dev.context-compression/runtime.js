@@ -105,7 +105,7 @@ export function activateRuntimePlugin(context) {
         }
       }
       if (!settings.autoCompression && !manual) return [...systems, ...messages];
-      const limits = await context.config.modelLimits?.(ctx.request.model) || {};
+      const limits = await context.config.modelLimits?.(ctx.request.model, ctx.request.principal) || {};
       const window = Number(limits.contextWindowTokens || limits.maxInputTokens || settings.contextLimitTokens);
       const outputReserve = Number(limits.defaultOutputTokens || settings.outputTokens);
       const overhead = estimateContextTokens([systems, ctx.tools || []]);

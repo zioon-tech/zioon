@@ -110,6 +110,13 @@ async function executeSubmission(client, request, { key, storage, onRecover, ass
   }
   for (let attempt = 0; attempt < 2; attempt += 1) {
     assertIdentity();
+    // Stop may happen while looking up a previous command's receipt.
+    // Never replay that command after cancellation; retain it for receipt recovery.
+    if (record.cancelled || signal?.aborted) {
+      throw Object.assign(new Error("上一条发送已停止，受理结果将在重试时确认。"), {
+        name: "AbortError", code: "INPUT_SUBMISSION_CANCELLED"
+      });
+    }
     try {
       const accepted = await client.createRun(command);
       return await finishAccepted(accepted);

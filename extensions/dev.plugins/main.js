@@ -7,14 +7,11 @@ import {
   getPluginStatus,
   renderPluginEditor
 } from "./plugin-details.js";
-import {
-  runtimeDeviceServiceBaseUrl
-} from "../../src/runtime/workbench-runtime-config.ts";
 import { openMarketplace } from "./marketplace.js";
 
-const DEFAULT_BASE_URL = "http://127.0.0.1:8767";
 
 const I18N_NS = "dev.plugins";
+let nextFilterMenuId = 0;
 const I18N_MESSAGES = {
   "zh-CN": {
     "category.plugins": "插件",
@@ -24,9 +21,10 @@ const I18N_MESSAGES = {
     "ui.refresh": "刷新",
     "ui.reloadAll": "重新加载",
     "ui.search": "搜索插件",
+    "ui.marketplace": "插件市场",
     "ui.advancedTools": "高级工具",
     "ui.installPlugins": "安装插件",
-    "ui.installDesc": "支持配置服务地址、搜索可安装插件，或直接拖拽 ZIP 包安装。",
+    "ui.installDesc": "从账号目录添加插件，或导入已有 ZIP 包。",
     "ui.saveUrl": "保存 URL",
     "ui.dropZip": "拖拽 ZIP 插件包到此处进行安装",
     "ui.searchQuery": "搜索关键词",
@@ -38,9 +36,16 @@ const I18N_MESSAGES = {
     "ui.reloadPlugin": "重新加载插件",
     "ui.devMode": "开发模式",
     "ui.devDesc": "把本地插件目录映射成可热更新的开发会话，适合调试插件。",
+    "ui.sourceDirectory": "选择设备目录",
+    "ui.refreshSources": "刷新目录",
+    "ui.legacySources": "选择保留的旧开发目录",
+    "msg.legacySources": "保留了 {count} 个旧开发目录。选定设备后，用原目录重新启动即可迁移。",
+    "msg.connectSource": "先在终端侧栏连接设备并打开目录。",
+    "msg.developmentRuntime": "请连接支持插件开发的 Zioon Runtime。",
     "ui.startDev": "启动开发",
     "ui.stopDev": "停止开发",
     "ui.statsUnavailable": "查看和切换已安装插件。",
+    "ui.installedCount": "已安装 {total}",
     "ui.stats": "共 {total} 个插件，已启用 {enabled} 个；Workbench 运行 {active} 个、异常 {errors} 个；Runtime 运行 {runtimeActive} 个。",
     "ui.systemUnavailable": "插件系统不可用",
     "ui.noMatching": "没有匹配的插件",
@@ -64,7 +69,6 @@ const I18N_MESSAGES = {
     "pluginName.dev.session-manager": "会话管理器",
     "pluginName.dev.langchain-chat": "聊天",
     "pluginName.dev.editor-config": "编辑器配置",
-    "pluginName.dev.service-baseurl": "服务地址",
     "pluginName.dev.thinking": "思考过程",
     "pluginName.dev.sticky-user-header": "固定用户头部",
     "pluginName.dev.sticky-header": "固定头部",
@@ -90,7 +94,6 @@ const I18N_MESSAGES = {
     "pluginDescription.dev.session-manager": "管理会话列表、文件夹、导入导出、克隆和切换。",
     "pluginDescription.dev.langchain-chat": "提供聊天运行、停止、重试和模型配置能力。",
     "pluginDescription.dev.editor-config": "配置编辑器外观、宽度、行号、折行和语法高亮等选项。",
-    "pluginDescription.dev.service-baseurl": "在设置中心注册后端服务地址配置项。",
     "pluginDescription.dev.thinking": "控制和展示模型思考过程相关内容。",
     "pluginDescription.dev.sticky-user-header": "滚动时固定当前 user 消息标题，帮助识别当前回答对应的问题。",
     "pluginDescription.dev.sticky-header": "兼容旧固定头部插件 id，并复用固定用户头部能力。",
@@ -133,9 +136,10 @@ const I18N_MESSAGES = {
     "ui.refresh": "Refresh",
     "ui.reloadAll": "Reload",
     "ui.search": "Search plugins",
+    "ui.marketplace": "Marketplace",
     "ui.advancedTools": "Advanced Tools",
     "ui.installPlugins": "Install Plugins",
-    "ui.installDesc": "Configure the service URL, search installable plugins, or drag a ZIP package here.",
+    "ui.installDesc": "Add plugins from your account catalog or import an existing ZIP archive.",
     "ui.saveUrl": "Save URL",
     "ui.dropZip": "Drop ZIP plugin package here to install",
     "ui.searchQuery": "Search query",
@@ -147,9 +151,16 @@ const I18N_MESSAGES = {
     "ui.reloadPlugin": "Reload plugin",
     "ui.devMode": "Development Mode",
     "ui.devDesc": "Map a local plugin directory into a hot-reload development session for debugging plugins.",
+    "ui.sourceDirectory": "Select a device directory",
+    "ui.refreshSources": "Refresh directories",
+    "ui.legacySources": "Select a saved development directory",
+    "msg.legacySources": "{count} previous development directories are preserved. Select a device and start the original directory to migrate.",
+    "msg.connectSource": "Connect a device and open a directory in the terminal sidebar first.",
+    "msg.developmentRuntime": "Connect to a Zioon Runtime that supports plugin development.",
     "ui.startDev": "Start Dev",
     "ui.stopDev": "Stop Dev",
     "ui.statsUnavailable": "View and toggle installed plugins.",
+    "ui.installedCount": "{total} installed",
     "ui.stats": "{total} plugins, {enabled} enabled; Workbench {active} running, {errors} errors; Runtime {runtimeActive} running.",
     "ui.systemUnavailable": "Plugin system not available",
     "ui.noMatching": "No matching plugins",
@@ -173,7 +184,6 @@ const I18N_MESSAGES = {
     "pluginName.dev.session-manager": "Session Manager",
     "pluginName.dev.langchain-chat": "Chat",
     "pluginName.dev.editor-config": "Editor Config",
-    "pluginName.dev.service-baseurl": "Service Base URL",
     "pluginName.dev.thinking": "Thinking",
     "pluginName.dev.sticky-user-header": "Sticky User Header",
     "pluginName.dev.sticky-header": "Sticky Header",
@@ -199,7 +209,6 @@ const I18N_MESSAGES = {
     "pluginDescription.dev.session-manager": "Manage session lists, folders, import/export, cloning, and switching.",
     "pluginDescription.dev.langchain-chat": "Provide chat run, stop, retry, and model configuration capabilities.",
     "pluginDescription.dev.editor-config": "Configure editor appearance, width, line numbers, wrapping, and syntax highlighting.",
-    "pluginDescription.dev.service-baseurl": "Register backend service base URL settings in the Settings Center.",
     "pluginDescription.dev.thinking": "Control and display model thinking-related content.",
     "pluginDescription.dev.sticky-user-header": "Keep the current user message header visible while scrolling to identify the active question.",
     "pluginDescription.dev.sticky-header": "Compatibility plugin for the old sticky header id, reusing sticky user header behavior.",
@@ -337,33 +346,37 @@ function h(tag, props, ...children) {
 
 function mountPluginsSidebarViewInto(container) {
   const pluginManager = window.zion && window.zion.plugins;
-  const pluginInstaller = window.zion && window.zion.pluginInstaller;
+  const pluginCatalog = window.zion && window.zion.pluginCatalog;
 
   const root = h("div", { className: "zion-plugin-manager" });
-  const marketButton = h("button", { type: "button", className: "zion-plugin-marketplace-open" },
-    h("span", { className: "codicon codicon-extensions", "aria-hidden": "true" }), "扩展市场",
-    h("span", { className: "codicon codicon-arrow-right", "aria-hidden": "true" }));
-  marketButton.onclick = () => openMarketplace();
-  root.appendChild(marketButton);
-  const statsText = h("div", { className: "zion-plugin-manager-summary" });
-  root.appendChild(statsText);
-
   const searchRow = h("div", { className: "zion-plugin-manager-search" });
 
   const searchInput = h("input", {
-    type: "text",
-    placeholder: t("ui.search", "Search plugins")
+    type: "search",
+    placeholder: t("ui.search", "Search plugins"),
+    "aria-label": t("ui.search", "Search plugins")
   });
+  const filterLabel = h("span", { className: "zion-plugin-manager-filter-label", hidden: "" });
+  const filterMenuId = `zion-plugin-filter-${++nextFilterMenuId}`;
   const filterButton = h("button", {
     className: "zion-plugin-manager-filter",
     type: "button",
     title: "筛选插件",
-    "aria-label": "筛选插件"
-  }, h("span", { className: "codicon codicon-filter" }));
+    "aria-label": "筛选插件",
+    "aria-haspopup": "menu",
+    "aria-expanded": "false",
+    "aria-controls": filterMenuId
+  }, h("span", { className: "codicon codicon-filter", "aria-hidden": "true" }), filterLabel);
   searchRow.append(searchInput, filterButton);
   root.appendChild(searchRow);
 
-  const filterMenu = h("div", { className: "zion-plugin-manager-filter-menu" });
+  const filterMenu = h("div", {
+    id: filterMenuId,
+    className: "zion-plugin-manager-filter-menu",
+    role: "menu",
+    "aria-label": "筛选插件",
+    hidden: ""
+  });
   root.appendChild(filterMenu);
 
   const message = h("div", { className: "zion-plugin-manager-message" });
@@ -390,24 +403,8 @@ function mountPluginsSidebarViewInto(container) {
   );
 
   const serviceDesc = h("div", { className: "zion-plugin-manager-tools-description" },
-    t("ui.installDesc", "支持配置服务地址、搜索可安装插件，或直接拖拽 ZIP 包安装。")
+    t("ui.installDesc", "从账号目录添加插件，或导入已有 ZIP 包。")
   );
-
-  const urlRow = h("div", { className: "zion-plugin-manager-tools-row" });
-
-  const urlInput = h("input", {
-    type: "text",
-    placeholder: DEFAULT_BASE_URL,
-    className: "zion-plugin-manager-tools-input"
-  });
-
-  const saveUrlBtn = h("button", {
-    className: "zion-plugin-manager-tools-button",
-    type: "button"
-  }, t("ui.saveUrl", "Save URL"));
-
-  urlRow.appendChild(urlInput);
-  urlRow.appendChild(saveUrlBtn);
 
   const dropZone = h("div", { className: "zion-plugin-manager-drop-zone" },
     t("ui.dropZip", "拖拽 ZIP 插件包到此处进行安装")
@@ -443,7 +440,6 @@ function mountPluginsSidebarViewInto(container) {
 
   serviceBox.appendChild(serviceTitle);
   serviceBox.appendChild(serviceDesc);
-  serviceBox.appendChild(urlRow);
   serviceBox.appendChild(dropZone);
   serviceBox.appendChild(actionRow);
   serviceBox.appendChild(resultsList);
@@ -459,6 +455,11 @@ function mountPluginsSidebarViewInto(container) {
   );
 
   const devRow = h("div", { className: "zion-plugin-manager-tools-row is-development" });
+  const sourceRow = h("div", { className: "zion-plugin-manager-tools-row" });
+  const sourceSelect = h("select", { className: "zion-plugin-manager-tools-input", "aria-label": t("ui.sourceDirectory", "选择设备目录") });
+  const reloadSources = h("button", { type: "button", className: "zion-plugin-manager-tools-button" }, t("ui.refreshSources", "刷新目录"));
+  const legacySelect = h("select", { className: "zion-plugin-manager-tools-input", "aria-label": t("ui.legacySources", "选择保留的旧开发目录"), hidden: true });
+  sourceRow.append(sourceSelect, reloadSources);
 
   const devPathInput = h("input", {
     type: "text",
@@ -485,6 +486,8 @@ function mountPluginsSidebarViewInto(container) {
 
   devBox.appendChild(devTitle);
   devBox.appendChild(devDesc);
+  devBox.appendChild(sourceRow);
+  devBox.appendChild(legacySelect);
   devBox.appendChild(devRow);
   devBox.appendChild(devStatus);
   toolsContent.appendChild(serviceBox);
@@ -508,19 +511,17 @@ function mountPluginsSidebarViewInto(container) {
   }
 
   function renderStats() {
+    const searchLabel = t("ui.search", "Search plugins");
     if (!pluginManager || typeof pluginManager.getStats !== "function") {
-      statsText.textContent = t("ui.statsUnavailable", "查看和切换已安装插件。");
+      searchInput.title = t("ui.statsUnavailable", "查看和切换已安装插件。");
+      list.setAttribute("aria-label", getCurrentLocale() === "en-US" ? "Installed plugins" : "已安装插件");
       return;
     }
     const s = pluginManager.getStats();
-    const runtimeActive = (
-      window.zion?.state?.get?.("runtime.connection")?.runtimePlugins || []
-    ).filter((plugin) => plugin?.status === "active").length;
-    statsText.textContent = t(
-      "ui.stats",
-      "共 {total} 个插件，已启用 {enabled} 个；Workbench 运行 {active} 个、异常 {errors} 个；Runtime 运行 {runtimeActive} 个。",
-      { ...s, runtimeActive }
-    );
+    const installedLabel = t("ui.installedCount",
+      getCurrentLocale() === "en-US" ? `${s.total} installed` : `已安装 ${s.total}`, s);
+    searchInput.title = `${searchLabel} · ${installedLabel}`;
+    list.setAttribute("aria-label", installedLabel);
   }
 
   let selectedPluginId = "";
@@ -532,15 +533,27 @@ function mountPluginsSidebarViewInto(container) {
     const status = developmentStatuses()[id]?.status;
     const labels = getCurrentLocale() === "en-US"
       ? { connecting: "Connecting to source", online: "Source online", offline: "Source offline",
-          "source-missing": "Source directory unavailable", "access-denied": "Source access denied", "load-error": "Development UI load failed" }
+          "source-missing": "Source directory unavailable", "access-denied": "Source access denied", "load-error": "Development UI load failed",
+          "migration-required": "Select an ADC directory to migrate", "source-unavailable": "Source device unavailable; using last successful build" }
       : { connecting: "正在连接源码设备", online: "源码设备在线", offline: "源码设备离线",
-          "source-missing": "源码目录不可用", "access-denied": "无权访问源码设备", "load-error": "开发插件加载失败" };
+          "source-missing": "源码目录不可用", "access-denied": "无权访问源码设备", "load-error": "开发插件加载失败",
+          "migration-required": "选择 ADC 目录以迁移", "source-unavailable": "源码设备不可用，保留上次成功构建" };
     return labels[status] || "";
   };
   const allPlugins = () => {
     const installed = pluginManager?.list?.() || [];
     const known = new Set(installed.map((plugin) => plugin.id));
-    return [...installed, ...developmentEntries().filter((source) => !known.has(source.pluginId)).map((source) => ({
+    const account = window.zion?.state?.get?.("plugins.accountEntries") || { entries: [] };
+    const accountPlugins = account.entries.flatMap(entry => {
+      const plugin = entry.installedRelease?.artifact?.plugin;
+      if (!plugin || known.has(plugin.id)) return [];
+      known.add(plugin.id);
+      return [{ id: plugin.id, name: plugin.name, version: plugin.version, origin: "account",
+        state: "installed", enabled: entry.installation.enabled, accountPlaceholder: true,
+        accountInstallation: { accountId: account.accountId, listingId: entry.id },
+        manifest: { ...plugin, zion: plugin } }];
+    });
+    return [...installed, ...accountPlugins, ...developmentEntries().filter((source) => !known.has(source.pluginId)).map((source) => ({
       id: source.pluginId, name: source.name, version: source.version, origin: "dev",
       sourceDir: source.directory, sourceNodeId: source.nodeId, devId: source.devId,
       state: "installed", enabled: false, developmentPlaceholder: true,
@@ -598,21 +611,122 @@ function mountPluginsSidebarViewInto(container) {
     ["development", "开发中", "Development"]
   ];
 
+  let filterMenuOpen = false;
+  const syncFilterButton = () => {
+    const localeIndex = getCurrentLocale() === "en-US" ? 2 : 1;
+    const title = localeIndex === 2 ? "Filter plugins" : "筛选插件";
+    const label = filterOptions.find(([id]) => id === activeFilter)?.[localeIndex] || "";
+    filterLabel.textContent = label;
+    filterLabel.hidden = activeFilter === "all";
+    filterButton.title = activeFilter === "all" ? title : `${title}${localeIndex === 2 ? ": " : "："}${label}`;
+    filterButton.setAttribute("aria-label", filterButton.title);
+    filterButton.setAttribute("aria-expanded", String(filterMenuOpen));
+    filterButton.classList.toggle("is-active", activeFilter !== "all");
+    filterButton.classList.toggle("is-open", filterMenuOpen);
+    filterMenu.setAttribute("aria-label", title);
+  };
+  const focusFilterOption = (index) => {
+    const options = Array.from(filterMenu.querySelectorAll('[role="menuitemradio"]'));
+    if (!options.length) return;
+    const nextIndex = (index + options.length) % options.length;
+    options.forEach((option, i) => { option.tabIndex = i === nextIndex ? 0 : -1; });
+    options[nextIndex].focus({ preventScroll: true });
+  };
+  const closeFilterMenu = (restoreFocus = false) => {
+    if (!filterMenuOpen) return;
+    filterMenuOpen = false;
+    filterMenu.hidden = true;
+    root.appendChild(filterMenu);
+    document.removeEventListener("pointerdown", dismissFilterMenu, true);
+    document.removeEventListener("focusin", dismissFilterMenu, true);
+    document.removeEventListener("keydown", onFilterKeyDown, true);
+    window.removeEventListener("resize", positionFilterMenu);
+    window.removeEventListener("scroll", positionFilterMenu, true);
+    syncFilterButton();
+    if (restoreFocus && filterButton.isConnected) filterButton.focus({ preventScroll: true });
+  };
+  const positionFilterMenu = (event) => {
+    const target = event?.target;
+    if (!filterMenuOpen || (target instanceof Node && filterMenu.contains(target))) return;
+    const rect = filterButton.getBoundingClientRect();
+    const margin = 8;
+    const width = Math.min(180, Math.max(0, window.innerWidth - margin * 2));
+    filterMenu.style.width = `${width}px`;
+    filterMenu.style.maxHeight = `${Math.max(0, window.innerHeight - margin * 2)}px`;
+    const height = filterMenu.getBoundingClientRect().height || filterOptions.length * 28 + 8;
+    const below = rect.bottom + 4;
+    const top = below + height <= window.innerHeight - margin ? below : rect.top - height - 4;
+    filterMenu.style.left = `${Math.max(margin, Math.min(rect.right - width, window.innerWidth - width - margin))}px`;
+    filterMenu.style.top = `${Math.max(margin, Math.min(top, window.innerHeight - height - margin))}px`;
+  };
+  const dismissFilterMenu = (event) => {
+    if (filterMenu.contains(event.target) || filterButton.contains(event.target)) return;
+    closeFilterMenu();
+  };
+  const onFilterKeyDown = (event) => {
+    if (!filterMenuOpen) return;
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      closeFilterMenu(true);
+      return;
+    }
+    if (!filterMenu.contains(event.target)) return;
+    if (event.key === "Tab") {
+      closeFilterMenu(true);
+      return;
+    }
+    const options = Array.from(filterMenu.querySelectorAll('[role="menuitemradio"]'));
+    const index = options.indexOf(document.activeElement);
+    const next = { ArrowDown: index + 1, ArrowUp: index - 1, Home: 0, End: options.length - 1 }[event.key];
+    if (next === undefined) return;
+    event.preventDefault();
+    event.stopPropagation();
+    focusFilterOption(next);
+  };
+  const openFilterMenu = (focusLast = false) => {
+    if (filterMenuOpen) return;
+    closeRowMenus();
+    filterMenuOpen = true;
+    filterMenu.hidden = false;
+    document.body.appendChild(filterMenu);
+    syncFilterButton();
+    positionFilterMenu();
+    document.addEventListener("pointerdown", dismissFilterMenu, true);
+    document.addEventListener("focusin", dismissFilterMenu, true);
+    document.addEventListener("keydown", onFilterKeyDown, true);
+    window.addEventListener("resize", positionFilterMenu);
+    window.addEventListener("scroll", positionFilterMenu, true);
+    const selected = filterOptions.findIndex(([id]) => id === activeFilter);
+    focusFilterOption(focusLast ? filterOptions.length - 1 : Math.max(0, selected));
+  };
   const renderFilterMenu = () => {
     const locale = getCurrentLocale();
+    const focusedId = filterMenu.contains(document.activeElement) ? document.activeElement.dataset.filterId : null;
     filterMenu.innerHTML = "";
     for (const [id, zhLabel, enLabel] of filterOptions) {
       const option = h("button", {
         className: `zion-plugin-manager-filter-option${activeFilter === id ? " is-active" : ""}`,
-        type: "button"
-      }, locale === "en-US" ? enLabel : zhLabel);
+        type: "button",
+        role: "menuitemradio",
+        "aria-checked": String(activeFilter === id),
+        "data-filter-id": id,
+        tabindex: "-1"
+      },
+      h("span", { className: "zion-plugin-manager-filter-check codicon codicon-check", "aria-hidden": "true" }),
+      locale === "en-US" ? enLabel : zhLabel);
       option.onclick = () => {
         activeFilter = id;
-        filterButton.classList.toggle("is-active", activeFilter !== "all");
         renderFilterMenu();
         renderList();
+        closeFilterMenu(true);
       };
       filterMenu.appendChild(option);
+    }
+    syncFilterButton();
+    if (filterMenuOpen) {
+      positionFilterMenu();
+      focusFilterOption(Math.max(0, filterOptions.findIndex(([id]) => id === (focusedId || activeFilter))));
     }
   };
 
@@ -639,8 +753,7 @@ function mountPluginsSidebarViewInto(container) {
     if (!pluginManager) return;
     if (plugin.developmentPlaceholder) return;
     try {
-      if (enabled) await pluginManager.enable(String(plugin.id));
-      else await pluginManager.disable(String(plugin.id));
+      await pluginCatalog.setEnabled(String(plugin.id), enabled);
       showMessage(enabled ? t("msg.enabled", "插件已启用。") : t("msg.disabled", "插件已停用。"));
       doRefresh();
       refreshOpenDetails(String(plugin.id));
@@ -655,7 +768,9 @@ function mountPluginsSidebarViewInto(container) {
   const reloadPlugin = async (plugin) => {
     if (plugin.developmentPlaceholder) return;
     try {
-      if (typeof pluginManager?.hotReloadFromInfo === "function") {
+      if (plugin.accountPlaceholder) {
+        await window.zion.pluginAccountSync.refresh();
+      } else if (typeof pluginManager?.hotReloadFromInfo === "function") {
         await pluginManager.hotReloadFromInfo(plugin, { enabled: !!plugin.enabled });
       } else {
         await Promise.resolve(window.zion?.commands?.executeCommand?.("zion.reloadPlugins"));
@@ -745,6 +860,11 @@ function mountPluginsSidebarViewInto(container) {
         menu.open = false;
         await reloadPlugin(plugin);
       }
+    }));
+    if (plugin.origin === "account") body.appendChild(createMenuItem({
+      label: getCurrentLocale() === "en-US" ? "Remove from account" : "从账号卸载",
+      iconName: "trash", tone: "danger",
+      onClick: async () => { await pluginCatalog.uninstall(plugin.id); doRefresh(); }
     }));
     menu.append(summary, body);
     return menu;
@@ -859,50 +979,19 @@ function mountPluginsSidebarViewInto(container) {
   });
 
   filterButton.onclick = () => {
-    filterMenu.classList.toggle("is-open");
-    filterButton.classList.toggle("is-active", activeFilter !== "all" || filterMenu.classList.contains("is-open"));
+    if (filterMenuOpen) closeFilterMenu(true);
+    else openFilterMenu();
+  };
+  filterButton.onkeydown = (event) => {
+    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+    event.preventDefault();
+    openFilterMenu(event.key === "ArrowUp");
   };
   renderFilterMenu();
 
   const doRefresh = () => {
     renderStats();
     renderList();
-  };
-
-  const readServiceUrl = () => {
-    const runtimeBase = runtimeDeviceServiceBaseUrl("plugin-service");
-    if (runtimeBase) return runtimeBase;
-    try {
-      return localStorage.getItem("zion.pluginServiceUrl") || DEFAULT_BASE_URL;
-    } catch {
-      return DEFAULT_BASE_URL;
-    }
-  };
-
-  const setServiceUrl = (value) => {
-    const runtimeBase = runtimeDeviceServiceBaseUrl("plugin-service");
-    if (runtimeBase) {
-      try {
-        pluginInstaller?.setBaseUrl?.(runtimeBase);
-      } catch {}
-      return runtimeBase;
-    }
-    const v = String(value || "").trim();
-    const next = v || DEFAULT_BASE_URL;
-    try {
-      localStorage.setItem("zion.pluginServiceUrl", next);
-    } catch {}
-    try {
-      if (pluginInstaller && typeof pluginInstaller.setBaseUrl === "function") {
-        pluginInstaller.setBaseUrl(next);
-      }
-    } catch {}
-    return next;
-  };
-
-  urlInput.value = readServiceUrl();
-  saveUrlBtn.onclick = () => {
-    setServiceUrl(urlInput.value);
   };
 
   dropZone.ondragover = (e) => {
@@ -920,204 +1009,78 @@ function mountPluginsSidebarViewInto(container) {
     try {
       const files = e.dataTransfer && e.dataTransfer.files;
       if (!files || files.length === 0) return;
-      if (!pluginInstaller || typeof pluginInstaller.installFromFile !== "function") {
-        showMessage(t("msg.installerUnavailable", "安装器不可用。"), "error");
-        return;
-      }
-      if (!pluginManager || typeof pluginManager.installFromInfo !== "function") {
-        showMessage(t("msg.managerUnavailable", "插件管理器不可用。"), "error");
-        return;
-      }
+      if (!pluginCatalog) throw new Error(t("msg.installerUnavailable", "安装器不可用。"));
       for (let i = 0; i < files.length; i++) {
         const f = files[i];
         if (!f.name.toLowerCase().endsWith(".zip")) continue;
-        const ret = await pluginInstaller.installFromFile(f);
-        if (ret.success && ret.plugin) {
-          await pluginManager.installFromInfo(ret.plugin, { enabled: true });
-          doRefresh();
-          showMessage(t("msg.installed", "已安装 {name}。", { name: getPluginDisplayName(ret.plugin) }));
-        } else {
-          showMessage(t("msg.installFailed", "安装失败：{message}", { message: ret.error?.message || "未知错误" }), "error");
-        }
+        const imported = await pluginCatalog.importFile(f);
+        doRefresh();
+        showMessage(t("msg.installed", "已添加 {name} 到账号。", { name: imported.name }));
       }
     } catch (err) {
-      showMessage(t("msg.installError", "安装过程中发生错误，请查看控制台。"), "error");
+      showMessage(err?.message || t("msg.installError", "安装过程中发生错误。"), "error");
     }
   };
 
-    searchBtn.onclick = async () => {
+  const showCatalog = async (query = "") => {
+    resultsList.replaceChildren();
     try {
-      resultsList.innerHTML = "";
-      if (!pluginInstaller || typeof pluginInstaller.searchPlugins !== "function") return;
-      const res = await pluginInstaller.searchPlugins(queryInput.value.trim(), 50);
-      if (!res.success) {
-        resultsList.appendChild(
-          h("div", { style: { color: "var(--error)", fontSize: "12px" } }, t("ui.searchFailed", "Search failed: {message}", { message: res.error?.message || "Unknown" }))
-        );
-        return;
-      }
-      if (!pluginManager || typeof pluginManager.installFromInfo !== "function") {
-        resultsList.appendChild(h("div", { style: { opacity: "0.8", fontSize: "12px" } }, t("ui.managerUnavailable", "PluginManager 不可用")));
-        return;
-      }
-      res.data.forEach((item) => {
-        const row = h("div", {
-          style: {
-            display: "flex",
-            justifyContent: "space-between",
-            alignItems: "center",
-            gap: "8px"
-          }
-        });
-        const label = h("div", { style: { fontSize: "12px" } }, `${item.name} (${item.id}) v${item.version}`);
-        const installBtn = h("button", {
-          style: {
-            height: "26px",
-            padding: "0 10px",
-            borderRadius: "8px",
-            border: "1px solid var(--border)",
-            background: "transparent",
-            color: "var(--fg)",
-            cursor: "pointer",
-            fontSize: "12px"
-          }
-        }, t("ui.install", "Install"));
-        installBtn.onclick = async () => {
-          const ret = await pluginInstaller.installFromService(item.id);
-          if (ret.success && ret.plugin) {
-            await pluginManager.installFromInfo(ret.plugin, { enabled: true });
+      const { entries } = await window.zion.pluginCatalog.list(query);
+      for (const item of entries) {
+        const row = h("div", { className: "zion-plugin-manager-tools-row" });
+        const label = h("span", {}, `${item.name} · v${item.version}`);
+        const button = h("button", { type: "button", className: "zion-plugin-manager-tools-button" }, t("ui.install", "Install"));
+        button.onclick = async () => {
+          button.disabled = true;
+          try {
+            await window.zion.pluginCatalog.install(item.id);
+            showMessage(t("msg.installed", "已添加 {name} 到账号。", { name: item.name }));
             doRefresh();
-            showMessage(t("msg.installed", "已安装 {name}。", { name: getPluginDisplayName(ret.plugin) }));
-          } else {
-            showMessage(t("msg.installFailed", "安装失败：{message}", { message: ret.error?.message || "未知错误" }), "error");
-          }
+          } catch (error) { showMessage(error.message, "error"); }
+          finally { button.disabled = false; }
         };
-        row.appendChild(label);
-        row.appendChild(installBtn);
-        resultsList.appendChild(row);
-      });
-      if (res.data.length === 0) {
-        resultsList.appendChild(h("div", { style: { opacity: "0.8", fontSize: "12px" } }, t("ui.noMatching", "No plugins matched")));
+        row.append(label, button); resultsList.append(row);
       }
-    } catch (e) {
-      resultsList.appendChild(h("div", { style: { color: "var(--error)", fontSize: "12px" } }, t("ui.searchError", "Search error")));
-    }
+      if (!entries.length) resultsList.append(h("div", {}, t("ui.noMatching", "No plugins matched")));
+    } catch (error) { showMessage(error.message, "error"); }
   };
+  searchBtn.onclick = () => showCatalog(queryInput.value);
+  listBtn.onclick = () => showCatalog();
 
-  listBtn.onclick = async () => {
+  const development = () => {
+    if (!window.zion.pluginDevelopment?.start) throw new Error(t("msg.developmentRuntime", "请连接支持插件开发的 Zioon Runtime。"));
+    return window.zion.pluginDevelopment;
+  };
+  let sourceResources = [];
+  const refreshSources = async () => {
+    reloadSources.disabled = true;
     try {
-      resultsList.innerHTML = "";
-      if (!pluginInstaller || typeof pluginInstaller.listPlugins !== "function") return;
-      const res = await pluginInstaller.listPlugins(100, 0);
-      if (!res.success) {
-        resultsList.appendChild(
-          h("div", { style: { color: "var(--error)", fontSize: "12px" } }, t("ui.listFailed", "List failed: {message}", { message: res.error?.message || "Unknown" }))
-        );
-        return;
-      }
-      if (!pluginManager || typeof pluginManager.installFromInfo !== "function") {
-        resultsList.appendChild(h("div", { style: { opacity: "0.8", fontSize: "12px" } }, t("ui.managerUnavailable", "PluginManager 不可用")));
-        return;
-      }
-      res.data.forEach((item) => {
-        const row = h("div", {
-          style: {
-            display: "flex",
-            justifyContent: "space-between",
-            alignItems: "center",
-            gap: "8px"
-          }
-        });
-        const label = h("div", { style: { fontSize: "12px" } }, `${item.name} (${item.id}) v${item.version}`);
-        const installBtn = h("button", {
-          style: {
-            height: "26px",
-            padding: "0 10px",
-            borderRadius: "8px",
-            border: "1px solid var(--border)",
-            background: "transparent",
-            color: "var(--fg)",
-            cursor: "pointer",
-            fontSize: "12px"
-          }
-        }, t("ui.install", "Install"));
-        installBtn.onclick = async () => {
-          const ret = await pluginInstaller.installFromService(item.id);
-          if (ret.success && ret.plugin) {
-            await pluginManager.installFromInfo(ret.plugin, { enabled: true });
-            doRefresh();
-            showMessage(t("msg.installed", "已安装 {name}。", { name: getPluginDisplayName(ret.plugin) }));
-          } else {
-            showMessage(t("msg.installFailed", "安装失败：{message}", { message: ret.error?.message || "未知错误" }), "error");
-          }
-        };
-        row.appendChild(label);
-        row.appendChild(installBtn);
-        resultsList.appendChild(row);
-      });
-      if (res.data.length === 0) {
-        resultsList.appendChild(h("div", { style: { opacity: "0.8", fontSize: "12px" } }, t("ui.noPlugins", "No plugins found")));
-      }
-    } catch (e) {
-      resultsList.appendChild(h("div", { style: { color: "var(--error)", fontSize: "12px" } }, t("ui.listError", "List error")));
-    }
+      const selected = sourceSelect.value;
+      sourceResources = await development().resources();
+      sourceSelect.replaceChildren(h("option", { value: "" }, t("ui.sourceDirectory", "选择设备目录")));
+      for (const resource of sourceResources)
+        sourceSelect.append(h("option", { value: `adc:${resource.id}` }, `${resource.label} · ${resource.rootPath}`));
+      if ([...sourceSelect.options].some(option => option.value === selected)) sourceSelect.value = selected;
+      const old = [...development().legacySources(), ...developmentEntries()
+        .filter(record => !record.nodeId.startsWith("adc:"))
+        .map(record => ({ pluginId: record.pluginId, dir: record.directory }))];
+      legacySelect.replaceChildren(h("option", { value: "" }, t("ui.legacySources", "选择保留的旧开发目录")));
+      for (const record of old.filter(record => record.dir))
+        legacySelect.append(h("option", { value: record.dir }, `${record.pluginId} · ${record.dir}`));
+      legacySelect.hidden = old.length === 0;
+      if (old.length) devStatus.textContent = t("msg.legacySources", `保留了 ${old.length} 个旧开发目录。选定设备后，用原目录重新启动即可迁移。`, { count: old.length });
+      else if (!sourceResources.length) devStatus.textContent = t("msg.connectSource", "先在终端侧栏连接设备并打开目录。");
+    } catch (error) { devStatus.textContent = error.message; }
+    finally { reloadSources.disabled = false; }
   };
-
-  const activeDevSessions = new Map();
-
-  const getServiceBaseUrl = () => readServiceUrl();
-  const getPersistedDevSessions = () => {
-    if (typeof pluginManager?.listDevSessionRecords === "function") {
-      return pluginManager.listDevSessionRecords();
-    }
-    try {
-      return JSON.parse(localStorage.getItem("zion.plugins.devSessionsInfo") || "{}");
-    } catch {
-      return {};
-    }
+  reloadSources.onclick = refreshSources;
+  legacySelect.onchange = () => { if (legacySelect.value) devPathInput.value = legacySelect.value; };
+  sourceSelect.onchange = () => {
+    const resource = sourceResources.find(item => `adc:${item.id}` === sourceSelect.value);
+    if (resource && !devPathInput.value) devPathInput.value = resource.rootPath;
   };
-
-  const runtimeDevSessions = window.zion.state?.get?.("plugins.devSessions") || {};
-  devStopBtn.disabled = Object.keys(runtimeDevSessions).length === 0
-    && Object.keys(getPersistedDevSessions()).length === 0;
-
-  const connectWebSocket = (serviceUrl, devId, sourceDir) => {
-    if (serviceUrl.includes("/v1/device-services/")) {
-      devStatus.textContent = t(
-        "msg.devStartedStatus",
-        "开发会话已启动：{id}",
-        { id: devId, plugin: "" }
-      );
-      return null;
-    }
-    const wsUrl = serviceUrl.replace(/^http/, "ws") + `/plugins/dev/ws/${devId}`;
-    const ws = new WebSocket(wsUrl);
-    ws.onopen = () => {
-      devStatus.textContent = t("msg.devConnected", "开发连接已建立：{url}", { url: wsUrl });
-    };
-    ws.onmessage = async (ev) => {
-      try {
-        const msg = JSON.parse(ev.data);
-        if (msg.type === "dev:change" && msg.devId === devId) {
-          const baseUrl = getServiceBaseUrl() + `/plugins/dev/${devId}`;
-          if (!pluginInstaller || typeof pluginInstaller.installFromDevBase !== "function") return;
-          if (!pluginManager || typeof pluginManager.hotReloadFromInfo !== "function") return;
-          const ret = await pluginInstaller.installFromDevBase(baseUrl, devId, { sourceDir });
-          if (ret.success && ret.plugin) {
-            try {
-              await pluginManager.hotReloadFromInfo(ret.plugin, { enabled: true });
-            } catch {}
-          }
-        } else if (msg.type === "dev:stop") {
-          devStatus.textContent = t("msg.devSessionStopped", "开发会话已停止：{id}", { id: devId });
-        }
-      } catch {}
-    };
-    ws.onclose = () => {
-      devStatus.textContent = t("msg.devClosed", "开发连接已关闭：{id}", { id: devId });
-    };
-    return ws;
-  };
+  void refreshSources();
+  devStopBtn.disabled = false;
 
   devStartBtn.onclick = async () => {
     const p = devPathInput.value.trim();
@@ -1125,118 +1088,28 @@ function mountPluginsSidebarViewInto(container) {
       showMessage(t("msg.enterDevPath", "请输入本地插件目录绝对路径。"), "error");
       return;
     }
-    const serviceUrl = getServiceBaseUrl();
+    devStartBtn.disabled = true;
     try {
-      if (!pluginManager || typeof pluginManager.installFromInfo !== "function") {
-        throw new Error(t("ui.managerUnavailable", "PluginManager 不可用"));
-      }
-      if (!pluginManager.hotReloadFromInfo) {
-        throw new Error(t("msg.hotReloadUnavailable", "Hot reload 不可用"));
-      }
-      const res = await fetch(`${serviceUrl}/plugins/dev/start`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ path: p })
-      });
-      if (!res.ok) {
-        const txt = await res.text();
-        throw new Error(txt || `HTTP ${res.status}`);
-      }
-      const data = await res.json();
-      const devId = data?.data?.devId;
-      const baseUrlRel = data?.data?.baseUrl;
-      const devDir = data?.data?.dir;
-      if (!devId || !baseUrlRel) {
-        throw new Error("invalid dev start response");
-      }
-      const baseUrl = serviceUrl + baseUrlRel;
-
-      if (!pluginInstaller || typeof pluginInstaller.installFromDevBase !== "function") {
-        throw new Error(t("msg.installerDevUnavailable", "Installer 不可用"));
-      }
-
-      const ret = await pluginInstaller.installFromDevBase(baseUrl, devId, { sourceDir: devDir });
-      if (ret.success && ret.plugin) {
-        await pluginManager.installFromInfo(ret.plugin, { enabled: true });
-        devStatus.textContent = t("msg.devStartedStatus", "开发会话已启动：{id} ({plugin})", { id: devId, plugin: ret.plugin.id });
-        const ws = connectWebSocket(serviceUrl, devId, devDir);
-        activeDevSessions.set(devId, { ws, baseUrl, pluginId: ret.plugin.id, dir: devDir });
-        try {
-          const sessions = (window.zion.state.get("plugins.devSessions") || {});
-          sessions[devId] = { ws, baseUrl, pluginId: ret.plugin.id, dir: devDir };
-          window.zion.state.set("plugins.devSessions", sessions);
-          if (typeof pluginManager.saveDevSessionRecord === "function") {
-            pluginManager.saveDevSessionRecord({
-              pluginId: ret.plugin.id,
-              devId,
-              baseUrl,
-              dir: devDir
-            });
-          } else {
-            const savedRaw = localStorage.getItem("zion.plugins.devSessionsInfo") || "{}";
-            const saved = JSON.parse(savedRaw);
-            saved[ret.plugin.id] = { devId, baseUrl, dir: devDir };
-            localStorage.setItem("zion.plugins.devSessionsInfo", JSON.stringify(saved));
-          }
-        } catch {}
-        devStartBtn.disabled = true;
-        devStopBtn.disabled = false;
-        showMessage(t("msg.devStarted", "开发模式已启动。"));
-      } else {
-        throw new Error(ret.error?.message || t("msg.devInstallFailed", "开发模式安装失败"));
-      }
+      const result = await development().start(p, sourceSelect.value);
+      devStatus.textContent = t("msg.devStartedStatus", `开发模式已启动：${result.source.pluginId}`, { id: result.source.pluginId, plugin: result.source.name });
+      doRefresh();
+      showMessage(t("msg.devStarted", "开发模式已启动。"));
     } catch (e) {
       devStatus.textContent = t("msg.devStartFailedShort", "启动开发模式失败");
       showMessage(t("msg.startDevFailed", "启动开发模式失败：{message}", { message: e?.message || e }), "error");
-    }
+    } finally { devStartBtn.disabled = false; }
   };
 
   devStopBtn.onclick = async () => {
-    const serviceUrl = getServiceBaseUrl();
+    devStopBtn.disabled = true;
     try {
-      const sessions = window.zion.state.get("plugins.devSessions") || {};
-      const sessionsToStop = new Map(activeDevSessions);
-      for (const [devId, session] of Object.entries(sessions)) {
-        if (!sessionsToStop.has(devId)) sessionsToStop.set(devId, session);
-      }
-      for (const record of Object.values(getPersistedDevSessions())) {
-        if (record?.devId && !sessionsToStop.has(record.devId)) {
-          sessionsToStop.set(record.devId, record);
-        }
-      }
-
-      for (const [devId, sess] of sessionsToStop.entries()) {
-        try {
-          await fetch(`${serviceUrl}/plugins/dev/stop`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ devId })
-          });
-          sess?.ws?.close?.();
-        } catch {}
-        try {
-          delete sessions[devId];
-          if (typeof pluginManager.removeDevSessionRecord === "function") {
-            pluginManager.removeDevSessionRecord({ devId });
-          } else {
-            const savedRaw = localStorage.getItem("zion.plugins.devSessionsInfo") || "{}";
-            const saved = JSON.parse(savedRaw);
-            if (sess.pluginId && saved[sess.pluginId]) {
-              delete saved[sess.pluginId];
-              localStorage.setItem("zion.plugins.devSessionsInfo", JSON.stringify(saved));
-            }
-          }
-        } catch {}
-        activeDevSessions.delete(devId);
-      }
-      window.zion.state.set("plugins.devSessions", sessions);
+      await development().stop();
+      doRefresh();
       devStatus.textContent = t("msg.devStoppedShort", "开发会话已停止。");
       showMessage(t("msg.devStopped", "开发模式已停止。"));
     } catch (e) {
       showMessage(t("msg.stopDevFailed", "停止开发模式失败：{message}", { message: e?.message || e }), "error");
-    }
-    devStartBtn.disabled = false;
-    devStopBtn.disabled = true;
+    } finally { devStopBtn.disabled = false; }
   };
 
   searchInput.addEventListener("input", () => {
@@ -1247,13 +1120,11 @@ function mountPluginsSidebarViewInto(container) {
 
   function refreshI18n() {
     searchInput.placeholder = t("ui.search", "Search plugins");
-    filterButton.title = getCurrentLocale() === "en-US" ? "Filter plugins" : "筛选插件";
-    filterButton.setAttribute("aria-label", filterButton.title);
+    searchInput.setAttribute("aria-label", searchInput.placeholder);
     renderFilterMenu();
     toolsSummaryLabel.textContent = t("ui.advancedTools", "高级工具");
     serviceTitle.textContent = t("ui.installPlugins", "安装插件");
-    serviceDesc.textContent = t("ui.installDesc", "支持配置服务地址、搜索可安装插件，或直接拖拽 ZIP 包安装。");
-    saveUrlBtn.textContent = t("ui.saveUrl", "Save URL");
+    serviceDesc.textContent = t("ui.installDesc", "从账号目录添加插件，或导入已有 ZIP 包。");
     dropZone.textContent = t("ui.dropZip", "拖拽 ZIP 插件包到此处进行安装");
     queryInput.placeholder = t("ui.searchQuery", "Search query");
     searchBtn.title = t("ui.search", "Search");
@@ -1271,6 +1142,10 @@ function mountPluginsSidebarViewInto(container) {
   doRefresh();
 
   const disposers = [];
+  const sidebarVisibilityDisposable = window.zion?.state?.onDidChange?.("ui.sideBar.visible", (visible) => {
+    if (visible === false) closeFilterMenu();
+  });
+  if (sidebarVisibilityDisposable) disposers.push(() => sidebarVisibilityDisposable.dispose?.());
   const i18nDisp = window.zion?.events?.on?.("i18n/changed", refreshI18n);
   if (i18nDisp) disposers.push(() => i18nDisp.dispose?.());
   if (pluginManager && typeof pluginManager.on === "function" && typeof pluginManager.off === "function") {
@@ -1313,13 +1188,14 @@ function mountPluginsSidebarViewInto(container) {
   if (runtimeConnectionDisposable) {
     disposers.push(() => runtimeConnectionDisposable.dispose?.());
   }
-  for (const key of ["plugins.development", "plugins.developmentEntries"]) {
+  for (const key of ["plugins.development", "plugins.developmentEntries", "plugins.accountEntries"]) {
     const subscription = window.zion?.state?.onDidChange?.(key, () => doRefresh());
     if (subscription) disposers.push(() => subscription.dispose?.());
   }
 
   return {
     dispose: () => {
+      closeFilterMenu();
       try {
         for (const d of disposers.splice(0)) {
           try {
@@ -1372,6 +1248,17 @@ export async function activate(ctx) {
       order: 20,
       location: "sidebar",
       headerActions: [
+        {
+          id: "plugins.marketplace",
+          title: "Marketplace",
+          titleKey: "dev.plugins.ui.marketplace",
+          ariaLabel: "Marketplace",
+          ariaLabelKey: "dev.plugins.ui.marketplace",
+          icon: "storefront",
+          text: "Marketplace",
+          textKey: "dev.plugins.ui.marketplace",
+          onClick: openMarketplace
+        },
         {
           id: "plugins.reload",
           title: "Reload plugins",

@@ -45,8 +45,7 @@ Object.assign(process.env, {
   ZION_LOCAL_ACCOUNT_DIR: join(directory, "accounts"),
   ZION_DATABASE_URL: databaseUrl, ZION_RUNTIME_ENGINE: "echo", ZION_DATABASE_POOL_SIZE: "3",
   ZION_RUNTIME_PLUGINS: [
-    "dev.skills", "dev.session-manager", "dev.tools", "dev.plugins", "dev.langchain-chat",
-    ...(existsSync(join(repository, "extensions/dev.agent-device-cloud/manifest.json")) ? ["dev.agent-device-cloud"] : [])
+    "dev.skills", "dev.session-manager", "dev.tools", "dev.plugins", "dev.langchain-chat"
   ].join(","),
   ZION_ACCOUNT_ALLOW_RESOURCE_EXECUTION: process.env.ZION_ACCOUNT_ALLOW_RESOURCE_EXECUTION === "1" ? "1" : "0"
 });

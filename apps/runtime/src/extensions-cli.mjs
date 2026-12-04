@@ -47,7 +47,7 @@ Options:
   --transport stdio|http      MCP scaffold transport (default stdio)
   --profile <id>              Run Interaction Profile for prepare/probe/call
   --host runtime              List/show/call full Runtime SDK plugins
-  --device-only               Start/list sources on older Runtime versions
+  --device-only               Retired; use account development with an ADC directory
   --stop-source               Also stop the Node watcher when unregistering
   --watch                     Keep building after edits and reconnection
 

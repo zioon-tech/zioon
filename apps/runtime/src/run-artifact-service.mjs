@@ -150,13 +150,17 @@ export function enrichToolResultWithArtifacts(invocation, result, createdAt = Da
   const derived = deriveFileArtifacts(invocation, result, createdAt);
   if (!derived.artifacts.length && !derived.changes.length) return result;
   const existingIds = Array.isArray(result?.artifactIds) ? result.artifactIds : [];
+  const existing = Array.isArray(result?.artifacts) ? result.artifacts : [];
+  const artifacts = [...existing, ...derived.artifacts.map(artifact => ({
+    ...artifact, ...(result.fileReference ? { fileReference: result.fileReference } : {})
+  }))];
   return {
     ...result,
     artifactIds: Array.from(new Set([
       ...existingIds.map(String).filter(Boolean),
       ...derived.artifacts.map((artifact) => artifact.id)
     ])),
-    artifacts: derived.artifacts,
-    changes: derived.changes
+    artifacts: [...new Map(artifacts.map(artifact => [artifact.id, artifact])).values()],
+    changes: [...(Array.isArray(result?.changes) ? result.changes : []), ...derived.changes]
   };
 }

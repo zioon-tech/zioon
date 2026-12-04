@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { isDeepStrictEqual, promisify } from "node:util";
 import { gzip, gunzip } from "node:zlib";
 
-export const RECEIPT_BODY_MIN_BYTES = 512;
+export const RECEIPT_BODY_MIN_BYTES = 64;
 export const RECEIPT_BODY_MAX_BYTES = 16 * 1024 * 1024;
 export const RECEIPT_CACHE_MAX_BYTES = 8 * 1024 * 1024;
 const gzipAsync = promisify(gzip);
@@ -43,7 +43,10 @@ export async function encodeReceiptBody(result) {
   if (bytes.length > RECEIPT_BODY_MAX_BYTES) return { value, skipReason: "oversized" };
   const header = receiptResultHeader(value);
   const blob = await gzipAsync(bytes);
-  if (blob.length + Buffer.byteLength(JSON.stringify(header)) + 192 > bytes.length * 0.8) {
+  // Common replies up to 1 KiB amortize the first body across invocation
+  // identities. Charge each repeated row for its header and reference.
+  const overhead = bytes.length <= 1024 ? 96 : blob.length + 192;
+  if (Buffer.byteLength(JSON.stringify(header)) + overhead > bytes.length * 0.8) {
     return { value, skipReason: "no-benefit" };
   }
   return { value, header, body: {
@@ -101,11 +104,9 @@ export async function hydrateReceiptRows(rows) {
   });
 }
 
-// Call only after the invocation identity INSERT has won, in that transaction.
-// The losing writer never creates a body; failure rolls back both records.
-export async function storeReceiptBody(client, table, spaceId, invocationId, result, prepared = null) {
-  tableName(table);
-  const encoded = prepared || await encodeReceiptBody(result);
+// The deferred FK permits the final receipt row to win before its body is
+// inserted. A losing identity writer never creates an orphan body.
+export async function insertReceiptBody(client, spaceId, encoded) {
   if (encoded.body) {
     const b = encoded.body;
     const inserted = await client.query(`INSERT INTO runtime_receipt_bodies
@@ -117,6 +118,16 @@ export async function storeReceiptBody(client, table, spaceId, invocationId, res
         WHERE space_id=$1 AND ref=$2`, [spaceId, b.ref])).rows[0];
       if (!isDeepStrictEqual(await decodeReceiptBody(existing), encoded.value)) throw invalid();
     }
+  }
+}
+
+// Legacy maintenance still rewrites an existing inline receipt.
+export async function storeReceiptBody(client, table, spaceId, invocationId, result, prepared = null) {
+  tableName(table);
+  const encoded = prepared || await encodeReceiptBody(result);
+  await insertReceiptBody(client, spaceId, encoded);
+  if (encoded.body) {
+    const b = encoded.body;
     await client.query(`UPDATE ${table} SET result_json=$3::jsonb,result_ref=$4,result_skip_reason=NULL
       WHERE space_id=$1 AND invocation_id=$2`,
     [spaceId, invocationId, JSON.stringify(encoded.header), b.ref]);

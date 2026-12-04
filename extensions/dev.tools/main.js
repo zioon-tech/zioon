@@ -7,11 +7,6 @@ import { registerChangesPanel } from "./changes-panel.js";
 import { registerFilesPanel } from "./files-panel.js";
 import { registerContextPanel } from "./context-panel.js";
 import { getCurrentSessionChangeState, getSessionChangeState } from "./session-change-state.js";
-import {
-  createTerminalToolExecutionContext,
-  getTerminalSessionRequirementError,
-  TERMINAL_AWARE_TOOL_NAMES
-} from "./terminal-tool-context.js";
 import { ToolsSettingsPage, buildToolRows } from "./ToolsSettingsPage.jsx";
 import { createHttpRuntimeClient } from "../../src/runtime/http-runtime-client.ts";
 import {
@@ -91,9 +86,8 @@ const I18N_MESSAGES = {
     "files.title": "文件",
     "files.stats": "{dirs} 个文件夹 · {files} 个文件",
     "files.source": "来源",
-    "files.sourceLocal": "本地授权",
-    "files.sourceActiveTerminal": "终端：当前",
-    "files.sourceActiveTerminalProject": "当前：{project}",
+    "files.sourceLocal": "本机文件",
+    "files.sourceDevice": "设备",
     "files.sort": "排序",
     "files.sortLabel": "排序：{sort}",
     "files.sortName": "名称",
@@ -286,9 +280,8 @@ const I18N_MESSAGES = {
     "files.title": "Files",
     "files.stats": "{dirs} folders · {files} files",
     "files.source": "Source",
-    "files.sourceLocal": "Local Grants",
-    "files.sourceActiveTerminal": "Terminal: Active",
-    "files.sourceActiveTerminalProject": "Active: {project}",
+    "files.sourceLocal": "Files on this computer",
+    "files.sourceDevice": "Device",
     "files.sort": "Sort",
     "files.sortLabel": "Sort: {sort}",
     "files.sortName": "Name",
@@ -1330,25 +1323,6 @@ function registerDefaultTools() {
           }
         }
       },
-      // LocalSearch: 本地超快搜索服务（通过 HTTP 调用本地 Python 服务）
-      {
-        type: "function",
-        function: {
-          name: "localSearch",
-          description: "Fast local search via external Python service. Configure base URL in localStorage 'zion.localSearch.baseUrl' or state 'localSearch.baseUrl'.",
-          parameters: {
-            type: "object",
-            properties: {
-              query: { type: "string", minLength: 1, description: "Search query" },
-              top_k: { type: "number", description: "Max results to return (default 10)" },
-              allowed_domains: { type: "array", items: { type: "string" }, description: "Only include results from these domains (optional)" },
-              blocked_domains: { type: "array", items: { type: "string" }, description: "Exclude results from these domains (optional)" }
-            },
-            required: ["query"],
-            additionalProperties: false
-          }
-        }
-      },
       // Glob: Fast file pattern matching
       {
         type: "function",
@@ -1547,15 +1521,15 @@ function registerDefaultTools() {
         type: "function",
         function: {
           name: "pluginsManage",
-        description: "Manage plugins via Zioon and local tools service: startDev/stopDev/list/installFromService/enable/disable/uninstall/setServiceUrl.",
+        description: "Manage account plugins and ADC development sources: startDev/stopDev/list/installFromService/enable/disable/uninstall.",
           parameters: {
             type: "object",
             properties: {
-              action: { type: "string", enum: ["startDev","stopDev","list","installFromService","enable","disable","uninstall","setServiceUrl"], description: "Operation" },
+              action: { type: "string", enum: ["startDev","stopDev","list","installFromService","enable","disable","uninstall"], description: "Operation" },
+              node_id: { type: "string", description: "Registered ADC directory (adc:erb_…) for startDev." },
               path: { type: "string", description: "Local plugin directory (for startDev)" },
               plugin_id: { type: "string", description: "Plugin ID (for install/enable/disable/uninstall)" },
-              devId: { type: "string", description: "Dev session ID (for stopDev)" },
-              serviceUrl: { type: "string", description: "Override plugin host base URL (default from localStorage zion.pluginServiceUrl)" }
+              devId: { type: "string", description: "Registered development plugin ID (for stopDev)" }
             },
             required: ["action"],
             additionalProperties: false
@@ -1578,679 +1552,14 @@ function registerDefaultTools() {
     const handlers = { ...(window.zion?.state?.get("chat.toolHandlers") || {}) };
 
 
-    // WebFetch
-    if (!handlers.webFetch) {
-      handlers.webFetch = async (args) => {
-        const raw = String(args?.url || "").trim();
-        if (!raw) return "Missing url";
-        const url = raw.startsWith("http://") || raw.startsWith("https://") ? raw : `https://${raw}`;
-        const cache = window.zion?.state?.get("webfetch.cache") || {};
-        const now = Date.now();
-        const ttl = 15 * 60 * 1000; // 15 min
-        try {
-          // 清理过期缓存
-          Object.keys(cache).forEach(k => {
-            const it = cache[k];
-            if (!it?.ts || now - it.ts > ttl) delete cache[k];
-          });
-          // 命中缓存
-          if (cache[url] && now - cache[url].ts < ttl) {
-            return cache[url].md.slice(0, 12000);
-          }
-
-          // 通过 r.jinaai.cn 代理抓取，规避浏览器 CORS
-          const proxied = `https://r.jinaai.cn/${url}`;
-          const res = await fetch(proxied, { redirect: "follow" });
-          if (!res.ok) return `HTTP ${res.status}: ${await res.text().catch(() => "")}`;
-          const text = await res.text();
-
-          // 合成 markdown-like 文本（带标题与来源）
-          const header = `# Fetched: ${url}\n\n`;
-          const cleaned = String(text || "").replace(/\r/g, "").replace(/\n{3,}/g, "\n\n").trim();
-          let md = header + cleaned;
-
-          // 缓存并返回（限制长度）
-          cache[url] = { ts: now, md };
-          window.zion.state.set("webfetch.cache", cache);
-          return md.slice(0, 12000);
-        } catch (e) {
-          return `WebFetch error: ${e?.message || String(e)}`;
-        }
-      };
-    }
-    // WebSearch
-    if (!handlers.webSearch) {
-      handlers.webSearch = async (args) => {
-        const query = String(args?.query || "").trim();
-        if (!query) return "Missing query";
-        const allowed = Array.isArray(args?.allowed_domains) ? args.allowed_domains.map(d => String(d).toLowerCase()) : [];
-        const blocked = Array.isArray(args?.blocked_domains) ? args.blocked_domains.map(d => String(d).toLowerCase()) : [];
-        try {
-          // 使用 DuckDuckGo lite 版，经 r.jinaai.cn 代理规避 CORS
-          const searchUrl = `https://r.jinaai.cn/http://lite.duckduckgo.com/lite/?q=${encodeURIComponent(query)}`;
-          const res = await fetch(searchUrl);
-          if (!res.ok) return `HTTP ${res.status}: ${await res.text().catch(() => "")}`;
-          const txt = await res.text();
-
-          // 1) 优先从 markdown 中提取 [title](url) 形式（r.jinaai.cn 常返回为 markdown/纯文本）
-          const mdLinks = Array.from(txt.matchAll(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g))
-            .map(m => ({ title: (m[1] || "").trim(), url: m[2] }))
-            // 过滤掉指向搜索页自身的链接
-            .filter(it => it.title && it.url && !/duckduckgo\.com\/.*\?q=/i.test(it.url));
-
-          // 2) 如果 markdown 提取过少，回退解析 HTML 的 <a href="http...">title</a>
-          let raw = mdLinks.slice();
-          if (raw.length < 3) {
-            try {
-              const doc = new DOMParser().parseFromString(txt, "text/html");
-              doc.querySelectorAll('a[href^="http"]').forEach(a => {
-                const href = a.getAttribute("href") || "";
-                const title = (a.textContent || "").trim();
-                if (href && title && !/duckduckgo\.com\/.*\?q=/i.test(href)) {
-                  raw.push({ title, url: href });
-                }
-              });
-            } catch { /* ignore parse fallback errors */ }
-          }
-
-          // 3) 去重与域名过滤
-          const seen = new Set();
-          const results = [];
-          for (const it of raw) {
-            if (!it?.url || !it?.title) continue;
-            if (seen.has(it.url)) continue;
-            seen.add(it.url);
-            let host = "";
-            try { host = new URL(it.url).hostname.toLowerCase(); } catch {}
-            if (blocked.length && host && blocked.some(b => host.includes(b))) continue;
-            if (allowed.length && host && !allowed.some(a => host.includes(a))) continue;
-            // 再次防御性过滤掉搜索页本身
-            if (/duckduckgo\.com\/.*\?q=/i.test(it.url)) continue;
-
-            results.push(it);
-            if (results.length >= 8) break;
-          }
-
-          return JSON.stringify({ query, results }, null, 2);
-        } catch (e) {
-          return `WebSearch error: ${e?.message || String(e)}`;
-        }
-      };
-    }
-
-    // LocalSearch (external Python service)
-    if (!handlers.localSearch) {
-      handlers.localSearch = async (args) => {
-        const query = String(args?.query || "").trim();
-        if (!query) return "Missing query";
-        const topK = typeof args?.top_k === "number" && args.top_k > 0 ? Math.min(args.top_k, 50) : 10;
-        const allowed = Array.isArray(args?.allowed_domains) ? args.allowed_domains.map(d => String(d).toLowerCase()) : [];
-        const blocked = Array.isArray(args?.blocked_domains) ? args.blocked_domains.map(d => String(d).toLowerCase()) : [];
-
-        const readBase = () => {
-          const st = window.zion?.state?.get("localSearch.baseUrl");
-          if (typeof st === "string" && st.trim()) return st.trim();
-          try {
-            const s = localStorage.getItem("zion.localSearch.baseUrl") || "";
-            if (s) return s.trim();
-          } catch {}
-          return "http://127.0.0.1:8765";
-        };
-        const base = readBase();
-        let url = `${base.replace(/\/$/, "")}/search?q=${encodeURIComponent(query)}&k=${topK}`;
-        // pass domain filters to server (it also filters)
-        try {
-          allowed.forEach(d => { url += `&allowed_domains=${encodeURIComponent(d)}`; });
-          blocked.forEach(d => { url += `&blocked_domains=${encodeURIComponent(d)}`; });
-        } catch {}
-
-        // cache
-        const cache = window.zion?.state?.get("localSearch.cache") || {};
-        const key = `${base}|${query}|${topK}|${allowed.join(",")}|${blocked.join(",")}`;
-        const now = Date.now();
-        const ttl = 10 * 60 * 1000; // 10 min
-        try {
-          Object.keys(cache).forEach(k => {
-            const it = cache[k];
-            if (!it?.ts || now - it.ts > ttl) delete cache[k];
-          });
-        } catch {}
-        if (cache[key] && now - cache[key].ts < ttl) {
-          return JSON.stringify(cache[key].data, null, 2);
-        }
-
-        try {
-          const res = await fetch(url, { method: "GET" });
-          if (!res.ok) {
-            const txt = await res.text().catch(() => "");
-            return `HTTP ${res.status}: ${txt}`;
-          }
-          const data = await res.json().catch(() => null);
-          let results = [];
-
-          if (data && Array.isArray(data.results)) {
-            results = data.results.map((it) => ({
-              title: String(it.title || it.name || "").trim(),
-              url: String(it.url || it.link || "").trim(),
-              snippet: String(it.snippet || it.summary || it.description || "").trim()
-            })).filter(r => r.title && r.url);
-          } else if (Array.isArray(data)) {
-            results = data.map((it) => ({
-              title: String(it.title || it.name || "").trim(),
-              url: String(it.url || it.link || "").trim(),
-              snippet: String(it.snippet || it.summary || it.description || "").trim()
-            })).filter(r => r.title && r.url);
-          } else {
-            // Fallback: attempt text links [title](url)
-            const text = typeof data === "string" ? data : await res.text().catch(() => "");
-            const mdLinks = Array.from(String(text).matchAll(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g))
-              .map(m => ({ title: (m[1] || "").trim(), url: m[2], snippet: "" }));
-            results = mdLinks;
-          }
-
-          // domain filters
-          const filtered = results.filter(it => {
-            let host = "";
-            try { host = new URL(it.url).hostname.toLowerCase(); } catch {}
-            if (blocked.length && host && blocked.some(b => host.includes(b))) return false;
-            if (allowed.length && host && !allowed.some(a => host.includes(a))) return false;
-            return true;
-          }).slice(0, topK);
-
-          const out = { query, results: filtered };
-          cache[key] = { ts: now, data: out };
-          window.zion?.state?.set("localSearch.cache", cache);
-          return JSON.stringify(out, null, 2);
-        } catch (e) {
-          return `LocalSearch error: ${e?.message || String(e)}`;
-        }
-      };
-    }
-
-    // Glob (local/remote via local tools service, session-aware)
-    if (!handlers.glob) {
-      handlers.glob = async (args) => {
-        const pattern = String(args?.pattern || "").trim();
-        const path = String(args?.path || "").trim();
-        const sessionId = String(args?.session_id || "").trim();
-        if (!pattern) return "Missing pattern";
-
-        const readBase = () => {
-          const st1 = window.zion?.state?.get("localTools.baseUrl");
-          if (typeof st1 === "string" && st1.trim()) return st1.trim();
-          try {
-            const s = localStorage.getItem("zion.localTools.baseUrl") || localStorage.getItem("zion.localSearch.baseUrl") || "";
-            if (s) return s.trim();
-          } catch {}
-          return "http://127.0.0.1:8765";
-        };
-        const base = readBase();
-        let url = `${base.replace(/\/$/, "")}/files/glob?pattern=${encodeURIComponent(pattern)}`;
-        if (path) url += `&path=${encodeURIComponent(path)}`;
-        if (sessionId) url += `&session_id=${encodeURIComponent(sessionId)}`;
-
-        try {
-          const res = await fetch(url, { method: "GET" });
-          if (!res.ok) return `HTTP ${res.status}: ${await res.text().catch(() => "")}`;
-          const data = await res.json().catch(() => null);
-          const results = Array.isArray(data?.results) ? data.results : Array.isArray(data) ? data : [];
-          return JSON.stringify({ pattern, path: path || undefined, session_id: sessionId || undefined, results }, null, 2);
-        } catch (e) {
-          return `Glob error: ${e?.message || String(e)}`;
-        }
-      };
-    }
-
-    // Grep (local/remote via local tools service, ripgrep-backed)
-    if (!handlers.grep) {
-      handlers.grep = async (args) => {
-        const pattern = String(args?.pattern || "").trim();
-        if (!pattern) return "Missing pattern";
-        const path = String(args?.path || "").trim();
-        const sessionId = String(args?.session_id || "").trim();
-        const outputMode = String(args?.output_mode || "files_with_matches");
-        const B = typeof args?.B === "number" ? args.B : undefined;
-        const A = typeof args?.A === "number" ? args.A : undefined;
-        const C = typeof args?.C === "number" ? args?.C : undefined;
-        const n = args?.n === undefined ? true : !!args?.n;
-        const i = !!args?.i;
-        const type = typeof args?.type === "string" ? String(args.type).trim() : "";
-        const headLimit = typeof args?.head_limit === "number" ? args.head_limit : undefined;
-        const offset = typeof args?.offset === "number" ? args.offset : undefined;
-        const multiline = !!args?.multiline;
-
-        const readBase = () => {
-          const st1 = window.zion?.state?.get("localTools.baseUrl");
-          if (typeof st1 === "string" && st1.trim()) return st1.trim();
-          try {
-            const s = localStorage.getItem("zion.localTools.baseUrl") || localStorage.getItem("zion.localSearch.baseUrl") || "";
-            if (s) return s.trim();
-          } catch {}
-          return "http://127.0.0.1:8765";
-        };
-        const base = readBase();
-        let url = `${base.replace(/\/$/, "")}/files/grep?pattern=${encodeURIComponent(pattern)}&output_mode=${encodeURIComponent(outputMode)}`;
-        if (path) url += `&path=${encodeURIComponent(path)}`;
-        const glb = Array.isArray(args?.glob) ? args.glob : (typeof args?.glob === "string" && args?.glob.trim() ? [args.glob] : []);
-        const defaultExcludes = ["!**/node_modules/**","!**/.git/**","!**/dist/**","!**/build/**","!**/.next/**","!**/.cache/**","!**/.venv/**","!**/venv/**","!**/target/**","!**/out/**","!**/coverage/**","!**/.tox/**","!**/.pytest_cache/**","!**/.idea/**","!**/.vscode/**","!**/tmp/**"];
-        const mergedGlobs = (glb && glb.length > 0) ? Array.from(new Set([...glb, ...defaultExcludes])) : defaultExcludes;
-        try {
-          mergedGlobs.forEach(g => { url += `&glob=${encodeURIComponent(String(g))}`; });
-        } catch {}
-        if (B != null) url += `&B=${B}`;
-        if (A != null) url += `&A=${A}`;
-        if (C != null) url += `&C=${C}`;
-        if (n != null) url += `&n=${n ? "true" : "false"}`;
-        if (i) url += `&i=true`;
-        if (type) url += `&type=${encodeURIComponent(type)}`;
-        if (headLimit != null) url += `&head_limit=${headLimit}`;
-        if (offset != null) url += `&offset=${offset}`;
-        if (multiline) url += `&multiline=true`;
-        if (sessionId) url += `&session_id=${encodeURIComponent(sessionId)}`;
-
-        try {
-          const res = await fetch(url, { method: "GET" });
-          if (!res.ok) {
-            const txt = await res.text().catch(() => "");
-            return `HTTP ${res.status}: ${txt}`;
-          }
-          const data = await res.json().catch(() => null);
-          const results = Array.isArray(data?.results) ? data.results : Array.isArray(data) ? data : [];
-          return JSON.stringify({ pattern, path: path || undefined, session_id: sessionId || undefined, output_mode: outputMode, results }, null, 2);
-        } catch (e) {
-          return `Grep error: ${e?.message || String(e)}`;
-        }
-      };
-    }
-
-    // Read (local tools service, session-aware)
-    if (!handlers.read) {
-      handlers.read = async (args) => {
-        const path = String(args?.path || args?.file_path || "").trim();
-        const sessionId = String(args?.session_id || "").trim();
-        const offset = typeof args?.offset === "number" ? args.offset : undefined;
-        const limit = typeof args?.limit === "number" ? args.limit : undefined;
-        if (!path) return "Missing path";
-
-        const getFpStore = () => {
-          const v = window.zion?.state?.get("localTools.fileFingerprints");
-          return v && typeof v === "object" ? v : {};
-        };
-        const setFpStore = (next) => {
-          try {
-            window.zion?.state?.set("localTools.fileFingerprints", next);
-          } catch {}
-        };
-        const sha256Hex = async (text) => {
-          try {
-            const TextEncoderCtor = globalThis?.TextEncoder;
-            if (!TextEncoderCtor) throw new Error("TextEncoder not available");
-            const enc = new TextEncoderCtor();
-            const buf = await crypto.subtle.digest("SHA-256", enc.encode(String(text)));
-            const bytes = new Uint8Array(buf);
-            let out = "";
-            for (const b of bytes) out += b.toString(16).padStart(2, "0");
-            return out;
-          } catch {
-            return `len:${String(text || "").length}`;
-          }
-        };
-
-        const readBase = () => {
-          const st1 = window.zion?.state?.get("localTools.baseUrl");
-          if (typeof st1 === "string" && st1.trim()) return st1.trim();
-          try {
-            const s = localStorage.getItem("zion.localTools.baseUrl") || localStorage.getItem("zion.localSearch.baseUrl") || "";
-            if (s) return s.trim();
-          } catch {}
-          return "http://127.0.0.1:8765";
-        };
-        const base = readBase();
-        let url = `${base.replace(/\/$/, "")}/files/read?path=${encodeURIComponent(path)}`;
-        if (offset != null) url += `&offset=${offset}`;
-        if (limit != null) url += `&limit=${limit}`;
-        if (sessionId) url += `&session_id=${encodeURIComponent(sessionId)}`;
-
-        try {
-          const res = await fetch(url, { method: "GET" });
-          const data = await res.json().catch(() => null);
-          if (!res.ok) {
-            const txt = await res.text().catch(() => "");
-            return `HTTP ${res.status}: ${txt || data?.error || "read failed"}`;
-          }
-          const content = typeof data?.content === "string" ? data.content : "";
-
-          // Add line numbers (custom style: "   1 | content")
-          const lines = content.split("\n");
-          const startLine = (typeof offset === "number" && offset > 0) ? offset : 1;
-          const endLine = startLine + lines.length - 1;
-
-          const header = `// File: ${path} (${startLine}-${endLine})\n`;
-          const numberedContent = lines.map((line, i) => {
-            const num = String(startLine + i).padStart(6, " ");
-            return `${num} | ${line}`;
-          }).join("\n");
-
-          const complete = offset == null && limit == null;
-          const fp = getFpStore();
-          fp[path] = complete
-            ? { complete: true, hash: await sha256Hex(content), at: Date.now() }
-            : { complete: false, hash: null, at: Date.now(), offset, limit };
-          setFpStore(fp);
-          return header + numberedContent;
-        } catch (e) {
-          return `Read error: ${e?.message || String(e)}`;
-        }
-      };
-    }
-
-    // Write (local tools service, session-aware)
-    if (!handlers.write) {
-      handlers.write = async (args, meta) => {
-        const path = String(args?.path || args?.file_path || "").trim();
-        const content = String(args?.content ?? "");
-        const prompt = typeof args?.prompt === "string" ? args.prompt : undefined;
-        const sessionId = String(args?.session_id || "").trim();
-        if (!path) return "Missing path";
-        const chatSessionId = String(meta?.sessionId || "").trim() || window.zion?.state?.get("sessions.currentId");
-        const toolCallId = String(meta?.toolCallId || args?.tool_call_id || args?.toolCallId || "").trim() || undefined;
-
-        const getFpStore = () => {
-          const v = window.zion?.state?.get("localTools.fileFingerprints");
-          return v && typeof v === "object" ? v : {};
-        };
-        const setFpStore = (next) => {
-          try {
-            window.zion?.state?.set("localTools.fileFingerprints", next);
-          } catch {}
-        };
-        const sha256Hex = async (text) => {
-          try {
-            const TextEncoderCtor = globalThis?.TextEncoder;
-            if (!TextEncoderCtor) throw new Error("TextEncoder not available");
-            const enc = new TextEncoderCtor();
-            const buf = await crypto.subtle.digest("SHA-256", enc.encode(String(text)));
-            const bytes = new Uint8Array(buf);
-            let out = "";
-            for (const b of bytes) out += b.toString(16).padStart(2, "0");
-            return out;
-          } catch {
-            return `len:${String(text || "").length}`;
-          }
-        };
-        const readCurrent = async (base) => {
-          let u = `${base.replace(/\/$/, "")}/files/read?path=${encodeURIComponent(path)}`;
-          if (sessionId) u += `&session_id=${encodeURIComponent(sessionId)}`;
-          const res = await fetch(u, { method: "GET" });
-          const data = await res.json().catch(() => null);
-          if (!res.ok) {
-            const txt = await res.text().catch(() => "");
-            throw new Error(`HTTP ${res.status}: ${txt || data?.error || "read failed"}`);
-          }
-          if (data && data.error) {
-            throw new Error(String(data.error));
-          }
-          return typeof data?.content === "string" ? data.content : "";
-        };
-
-        const readBase = () => {
-          const st1 = window.zion?.state?.get("localTools.baseUrl");
-          if (typeof st1 === "string" && st1.trim()) return st1.trim();
-          try {
-            const s = localStorage.getItem("zion.localTools.baseUrl") || localStorage.getItem("zion.localSearch.baseUrl") || "";
-            if (s) return s.trim();
-          } catch {}
-          return "http://127.0.0.1:8765";
-        };
-        const base = readBase();
-        const url = `${base.replace(/\/$/, "")}/files/write`;
-        try {
-          let beforeContent = null;
-          let beforeExists = null;
-          let beforeHash = null;
-          let beforeSize = null;
-          let beforeError = null;
-          try {
-            const cur = await readCurrent(base);
-            beforeContent = cur;
-            beforeExists = true;
-            beforeHash = await sha256Hex(cur);
-            beforeSize = cur.length;
-          } catch (e) {
-            beforeError = e?.message || String(e);
-            if (/no such file|not found|enoent/i.test(String(beforeError || ""))) {
-              beforeExists = false;
-            }
-          }
-          const fp = getFpStore();
-          // const prev = fp[path];
-          // // 新文件（未读取过）：允许直接写入
-          // if (!prev) {
-          //   // 先尝试读取当前文件内容（如果存在）来检测冲突
-          //   try {
-          //     const cur = await readCurrent(base);
-          //     // 如果文件已存在，说明需要提示用户先读取
-          //     return "Write blocked: file exists but has not been read yet. Please read the file first (use read) to avoid accidental overwrites.";
-          //   } catch (e) {
-          //     // 文件不存在（新文件），允许写入
-          //   }
-          // }
-          // // 已读取过但不完整：要求完整读取
-          // if (prev && !prev.complete) return "Write blocked: you must read the full file first (read without offset/limit).";
-          // // 已读取过且完整：检查文件是否被外部修改
-          // if (prev && prev.complete && typeof prev.hash === "string" && prev.hash) {
-          //   const cur = await readCurrent(base);
-          //   const curHash = await sha256Hex(cur);
-          //   if (curHash !== prev.hash) {
-          //     return "Write blocked: file changed since last read (likely edited in editor). Please read again.";
-          //   }
-          // }
-
-          const res = await fetch(url, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ path, content, session_id: sessionId || undefined })
-          });
-          const data = await res.json().catch(() => null);
-          if (!res.ok) {
-            const txt = await res.text().catch(() => "");
-            if (chatSessionId) {
-              const entry = {
-                toolCallId,
-                terminalSessionId: sessionId,
-                path,
-                prompt,
-                beforeContent,
-                beforeExists,
-                beforeHash,
-                beforeSize,
-                beforeError,
-                ok: false,
-                error: txt || data?.error || "write failed",
-                at: Date.now()
-              };
-              updateSessionAnnotations(chatSessionId, (prev) => {
-                const list = Array.isArray(prev.writeHistory) ? prev.writeHistory : [];
-                return { ...prev, writeHistory: [...list, entry] };
-              });
-            }
-            return `HTTP ${res.status}: ${txt || data?.error || "write failed"}`;
-          }
-
-          // fp[path] = { complete: true, hash: await sha256Hex(content), at: Date.now() };
-          // setFpStore(fp);
-          if (chatSessionId) {
-            const entry = {
-              toolCallId,
-              terminalSessionId: sessionId,
-              path,
-              prompt,
-              beforeContent,
-              beforeExists,
-              beforeHash,
-              beforeSize,
-              beforeError,
-              afterContent: content,
-              afterHash: await sha256Hex(content),
-              afterSize: content.length,
-              ok: true,
-              at: Date.now()
-            };
-            updateSessionAnnotations(chatSessionId, (prev) => {
-              const list = Array.isArray(prev.writeHistory) ? prev.writeHistory : [];
-              return { ...prev, writeHistory: [...list, entry] };
-            });
-          }
-          const out = { ...(data || {}), path, prompt };
-          return JSON.stringify(out, null, 2);
-        } catch (e) {
-          return `Write error: ${e?.message || String(e)}`;
-        }
-      };
-    }
-
-    // Edit (local tools service, session-aware)
-    if (!handlers.edit) {
-      handlers.edit = async (args) => {
-        const path = String(args?.path || args?.file_path || "").trim();
-        const old_string = String(args?.old_string ?? "");
-        const new_string = String(args?.new_string ?? "");
-        const replace_all = !!args?.replace_all;
-        const prompt = typeof args?.prompt === "string" ? args.prompt : undefined;
-        const sessionId = String(args?.session_id || "").trim();
-        if (!path) return "Missing path";
-        if (!old_string) return "Missing old_string";
-
-        const getFpStore = () => {
-          const v = window.zion?.state?.get("localTools.fileFingerprints");
-          return v && typeof v === "object" ? v : {};
-        };
-        const setFpStore = (next) => {
-          try {
-            window.zion?.state?.set("localTools.fileFingerprints", next);
-          } catch {}
-        };
-        const sha256Hex = async (text) => {
-          try {
-            const TextEncoderCtor = globalThis?.TextEncoder;
-            if (!TextEncoderCtor) throw new Error("TextEncoder not available");
-            const enc = new TextEncoderCtor();
-            const buf = await crypto.subtle.digest("SHA-256", enc.encode(String(text)));
-            const bytes = new Uint8Array(buf);
-            let out = "";
-            for (const b of bytes) out += b.toString(16).padStart(2, "0");
-            return out;
-          } catch {
-            return `len:${String(text || "").length}`;
-          }
-        };
-        const readCurrent = async (base) => {
-          let u = `${base.replace(/\/$/, "")}/files/read?path=${encodeURIComponent(path)}`;
-          if (sessionId) u += `&session_id=${encodeURIComponent(sessionId)}`;
-          const res = await fetch(u, { method: "GET" });
-          const data = await res.json().catch(() => null);
-          if (!res.ok) {
-            const txt = await res.text().catch(() => "");
-            throw new Error(`HTTP ${res.status}: ${txt || data?.error || "read failed"}`);
-          }
-          return typeof data?.content === "string" ? data.content : "";
-        };
-
-        const readBase = () => {
-          const st1 = window.zion?.state?.get("localTools.baseUrl");
-          if (typeof st1 === "string" && st1.trim()) return st1.trim();
-          try {
-            const s = localStorage.getItem("zion.localTools.baseUrl") || localStorage.getItem("zion.localSearch.baseUrl") || "";
-            if (s) return s.trim();
-          } catch {}
-          return "http://127.0.0.1:8765";
-        };
-        const base = readBase();
-        const url = `${base.replace(/\/$/, "")}/files/edit`;
-        try {
-          // const fp = getFpStore();
-          // const prev = fp[path];
-          // // 新文件（未读取过）：不允许编辑（文件不存在）
-          // if (!prev) {
-          //   try {
-          //     await readCurrent(base);
-          //     // 如果能读取到，说明文件存在但未读取过
-          //     return "Edit blocked: file exists but has not been read yet. Please read the file first (use read).";
-          //   } catch (e) {
-          //     // 文件不存在，不允许编辑
-          //     return "Edit blocked: file does not exist. Use 'write' to create new files.";
-          //   }
-          // }
-          // // 已读取过但不完整：要求完整读取
-          // if (prev && !prev.complete) return "Edit blocked: you must read the full file first (read without offset/limit).";
-          // // 已读取过且完整：检查文件是否被外部修改
-          // if (prev && prev.complete && typeof prev.hash === "string" && prev.hash) {
-          //   const cur = await readCurrent(base);
-          //   const curHash = await sha256Hex(cur);
-          //   if (curHash !== prev.hash) {
-          //     return "Edit blocked: file changed since last read (likely edited in editor). Please read again.";
-          //   }
-          // }
-
-          const res = await fetch(url, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ path, old_string, new_string, replace_all, session_id: sessionId || undefined })
-          });
-          const data = await res.json().catch(() => null);
-          if (!res.ok) {
-            const txt = await res.text().catch(() => "");
-            return `HTTP ${res.status}: ${txt || data?.error || "edit failed"}`;
-          }
-
-          // try {
-          //   const updated = await readCurrent(base);
-          //   fp[path] = { complete: true, hash: await sha256Hex(updated), at: Date.now() };
-          //   setFpStore(fp);
-          // } catch {}
-          const out = { ...(data || {}), path, old_string, new_string, replace_all, prompt };
-          return JSON.stringify(out, null, 2);
-        } catch (e) {
-          return `Edit error: ${e?.message || String(e)}`;
-        }
-      };
-    }
-
-    // Tree (local tools service, session-aware)
-    if (!handlers.tree) {
-      handlers.tree = async (args) => {
-        const path = String(args?.path || "").trim();
-        const depth = typeof args?.max_depth === "number" ? args.max_depth : 1;
-        const sessionId = String(args?.session_id || "").trim();
-        if (!path) return "Missing path";
-
-        const readBase = () => {
-          const st1 = window.zion?.state?.get("localTools.baseUrl");
-          if (typeof st1 === "string" && st1.trim()) return st1.trim();
-          try {
-            const s = localStorage.getItem("zion.localTools.baseUrl") || localStorage.getItem("zion.localSearch.baseUrl") || "";
-            if (s) return s.trim();
-          } catch {}
-          return "http://127.0.0.1:8765";
-        };
-        const base = readBase();
-        let url = `${base.replace(/\/$/, "")}/files/entries?path=${encodeURIComponent(path)}&max_depth=${depth}`;
-        if (sessionId) url += `&session_id=${encodeURIComponent(sessionId)}`;
-
-        try {
-          const res = await fetch(url, { method: "GET" });
-          const data = await res.json().catch(() => null);
-          if (!res.ok) {
-            const txt = await res.text().catch(() => "");
-            return `HTTP ${res.status}: ${txt || data?.error || "tree failed"}`;
-          }
-          // 直接返回 tree 的文本结果
-          const results = typeof data?.results === "string" ? data.results : "";
-          return results;
-        } catch (e) {
-          return `Tree error: ${e?.message || String(e)}`;
-        }
-      };
+    // Runs execute these tools in Runtime / ADC. Browser-only mode must not
+    // silently reconnect to legacy URLs or bypass the account's tool policy.
+    for (const name of ["webFetch", "webSearch", "localSearch", "glob", "grep", "read", "write", "edit", "tree", "Bash"]) {
+      handlers[name] = async () => JSON.stringify({
+        ok: false,
+        error: "runtime_required",
+        message: "请连接 Zioon 后重试。网页搜索由服务端执行；文件和命令使用已连接的 ADC 目录。"
+      });
     }
 
     // ViewToolResult: return original tool result by id
@@ -2268,136 +1577,6 @@ function registerDefaultTools() {
           return String(it.result ?? "");
         } catch (e) {
           return `ViewToolResult error: ${e?.message || String(e)}`;
-        }
-      };
-    }
-    // Bash (local tools) with session support
-    if (!handlers.Bash) {
-      handlers.Bash = async (args) => {
-        const command = String(args?.command || "").trim();
-        if (!command) return "Missing command";
-        const timeout = typeof args?.timeout === "number" ? Math.min(Math.max(args.timeout, 1), 600000) : undefined;
-        const sessionId = String(args?.session_id || "").trim();
-        const dangerouslyDisableSandbox = !!args?.dangerouslyDisableSandbox;
-
-        const readBase = () => {
-          const st1 = window.zion?.state?.get("localTools.baseUrl");
-          if (typeof st1 === "string" && st1.trim()) return st1.trim();
-          try {
-            const s = localStorage.getItem("zion.localTools.baseUrl") || localStorage.getItem("zion.localSearch.baseUrl") || "";
-            if (s) return s.trim();
-          } catch {}
-          return "http://127.0.0.1:8765";
-        };
-        const base = readBase();
-        const baseClean = base.replace(/\/$/, "");
-
-        try {
-          // 如果带有 session_id，则调用 sessions/{id}/exec
-          if (sessionId) {
-            const urlSess = `${baseClean}/sessions/${encodeURIComponent(sessionId)}/exec`;
-            const res = await fetch(urlSess, {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ command, timeout, dangerouslyDisableSandbox })
-            });
-            const data = await res.json().catch(() => null);
-            if (!res.ok) {
-              const txt = typeof data === "string" ? data : (await res.text().catch(() => ""));
-              return `HTTP ${res.status}: ${txt}`;
-            }
-            if (!data) return "Empty response";
-            // sandbox blocked message unify
-            if (data.error && typeof data.error === 'string' && data.error.includes('blocked_by_sandbox')) {
-              const patternMatch = data.error.match(/pattern[:\s]+(.+)$/);
-              const matchedPattern = patternMatch ? patternMatch[1].trim() : 'unknown pattern';
-              const errorMsg = `Command blocked by sandbox security rules.\n` +
-                              `Reason: The command contains "${matchedPattern}" which matches a restricted pattern.\n` +
-                              `Command: ${command}\n` +
-                              `Session: ${sessionId}\n` +
-                              `\nTo bypass this restriction, you can:\n` +
-                              `1. Use a different path that doesn't contain restricted keywords\n` +
-                              `2. Add "dangerouslyDisableSandbox": true to the command arguments\n` +
-                              `3. Configure the local service to allow dangerous commands (ZION_ALLOW_DANGEROUS=1)`;
-              return JSON.stringify({
-                command,
-                session_id: sessionId,
-                ok: false,
-                error: data.error,
-                sandbox_blocked: true,
-                user_message: errorMsg,
-                sandbox: data.sandbox || true,
-                cwd: typeof data.cwd === "string" ? data.cwd : undefined
-              }, null, 2);
-            }
-            const out = {
-              command,
-              session_id: sessionId,
-              exit_code: typeof data.exit_code === "number" ? data.exit_code : undefined,
-              timeout_ms: typeof data.timeout_ms === "number" ? data.timeout_ms : undefined,
-              duration_ms: typeof data.duration_ms === "number" ? data.duration_ms : undefined,
-              stdout: String(data.stdout ?? ""),
-              stderr: String(data.stderr ?? ""),
-              ok: !!data.ok,
-              truncated: !!data.truncated,
-              ...(data.error ? { error: data.error } : {}),
-              ...(data.sandbox !== undefined ? { sandbox: data.sandbox } : {}),
-              ...(typeof data.cwd === "string" ? { cwd: data.cwd } : {})
-            };
-            return JSON.stringify(out, null, 2);
-          }
-
-          // 否则走原 /bash
-          const url = `${baseClean}/bash`;
-          const res = await fetch(url, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ command, timeout, dangerouslyDisableSandbox })
-          });
-          if (!res.ok) {
-            const txt = await res.text().catch(() => "");
-            return `HTTP ${res.status}: ${txt}`;
-          }
-          const data = await res.json().catch(() => null);
-          if (!data) return "Empty response";
-
-          if (data.error && typeof data.error === 'string' && data.error.includes('blocked_by_sandbox')) {
-            const patternMatch = data.error.match(/pattern[:\s]+(.+)$/);
-            const matchedPattern = patternMatch ? patternMatch[1].trim() : 'unknown pattern';
-            const errorMsg = `Command blocked by sandbox security rules.\n` +
-                            `Reason: The command contains "${matchedPattern}" which matches a restricted pattern.\n` +
-                            `Command: ${command}\n` +
-                            `\nTo bypass this restriction, you can:\n` +
-                            `1. Use a different path that doesn't contain restricted keywords\n` +
-                            `2. Add "dangerouslyDisableSandbox": true to the command arguments\n` +
-                            `3. Configure the local service to allow dangerous commands (ZION_ALLOW_DANGEROUS=1)`;
-            return JSON.stringify({
-              command,
-              ok: false,
-              error: data.error,
-              sandbox_blocked: true,
-              user_message: errorMsg,
-              sandbox: data.sandbox || true,
-              cwd: typeof data.cwd === "string" ? data.cwd : undefined
-            }, null, 2);
-          }
-
-          const out = {
-            command,
-            exit_code: typeof data.exit_code === "number" ? data.exit_code : undefined,
-            timeout_ms: typeof data.timeout_ms === "number" ? data.timeout_ms : undefined,
-            duration_ms: typeof data.duration_ms === "number" ? data.duration_ms : undefined,
-            stdout: String(data.stdout ?? ""),
-            stderr: String(data.stderr ?? ""),
-            ok: !!data.ok,
-            truncated: !!data.truncated,
-            ...(data.error ? { error: data.error } : {}),
-            ...(data.sandbox !== undefined ? { sandbox: data.sandbox } : {}),
-            ...(typeof data.cwd === "string" ? { cwd: data.cwd } : {})
-          };
-          return JSON.stringify(out, null, 2);
-        } catch (e) {
-          return `Bash error: ${e?.message || String(e)}`;
         }
       };
     }
@@ -2485,120 +1664,31 @@ function registerDefaultTools() {
         try {
           const action = String(args?.action || "").trim();
           const pm = (window.zion || {}).plugins;
-          const installer = (window.zion || {}).pluginInstaller;
+          const catalog = (window.zion || {}).pluginCatalog;
 
-          const readServiceUrl = () => {
-            try { return (localStorage.getItem("zion.pluginServiceUrl") || "http://127.0.0.1:8767").replace(/\/$/, ""); }
-            catch { return "http://127.0.0.1:8767"; }
+          const development = () => {
+            if (!window.zion.pluginDevelopment?.start) throw new Error("Zioon plugin development is unavailable");
+            return window.zion.pluginDevelopment;
           };
 
           const ensurePM = () => {
             if (!pm) throw new Error("PluginManager not ready");
-            if (!installer) throw new Error("PluginInstaller not ready");
+            if (!catalog) throw new Error("Account plugin catalog not ready");
           };
-
-          const listDevSessionRecords = () => {
-            if (typeof pm?.listDevSessionRecords === "function") {
-              return pm.listDevSessionRecords();
-            }
-            try {
-              return JSON.parse(localStorage.getItem("zion.plugins.devSessionsInfo") || "{}");
-            } catch {
-              return {};
-            }
-          };
-
-          const saveDevSessionRecord = (record) => {
-            if (typeof pm?.saveDevSessionRecord === "function") {
-              return pm.saveDevSessionRecord(record);
-            }
-            try {
-              const records = listDevSessionRecords();
-              records[record.pluginId] = {
-                devId: record.devId,
-                baseUrl: record.baseUrl,
-                dir: record.dir
-              };
-              localStorage.setItem("zion.plugins.devSessionsInfo", JSON.stringify(records));
-              return true;
-            } catch {
-              return false;
-            }
-          };
-
-          const removeDevSessionRecord = (devId) => {
-            if (typeof pm?.removeDevSessionRecord === "function") {
-              return pm.removeDevSessionRecord({ devId });
-            }
-            try {
-              const records = listDevSessionRecords();
-              for (const [pluginId, record] of Object.entries(records)) {
-                if (record?.devId === devId) delete records[pluginId];
-              }
-              localStorage.setItem("zion.plugins.devSessionsInfo", JSON.stringify(records));
-              return true;
-            } catch {
-              return false;
-            }
-          };
-
-          const connectDevWS = (serviceBase, devId, baseUrlAbs, pluginId, sourceDir) => {
-            try {
-              const wsUrl = serviceBase.replace(/^http/, "ws") + `/plugins/dev/ws/${devId}`;
-              const ws = new WebSocket(wsUrl);
-              ws.onmessage = async (ev) => {
-                try {
-                  const msg = JSON.parse(ev.data);
-                  if (msg?.type === "dev:change" && msg?.devId === devId) {
-                    const ret = await installer.installFromDevBase(baseUrlAbs, devId, { sourceDir });
-                    if (ret.success && ret.plugin) {
-                      try {
-                        // 使用热重载方法（不检查版本变化）
-                        await pm.hotReloadFromInfo(ret.plugin, { enabled: true });
-                      } catch (e) {
-                        console.warn("[pluginsManage] dev hot reload failed:", e);
-                      }
-                    }
-                  }
-                } catch {}
-              };
-              ws.onopen = () => { /* optional log */ };
-              ws.onclose = () => { /* optional log */ };
-
-              const sessions = window.zion.state.get("plugins.devSessions") || {};
-              sessions[devId] = { ws, baseUrl: baseUrlAbs, pluginId, dir: sourceDir };
-              window.zion.state.set("plugins.devSessions", sessions);
-            } catch (e) { /* ignore ws error */ }
-          };
-
-          if (action === "setServiceUrl") {
-            const url = String(args?.serviceUrl || "").trim();
-            if (!url) return "Missing serviceUrl";
-            try {
-              localStorage.setItem("zion.pluginServiceUrl", url);
-              if (installer?.setBaseUrl) installer.setBaseUrl(url);
-            } catch {}
-            return JSON.stringify({ ok: true, serviceUrl: url });
-          }
 
           if (action === "list") {
             ensurePM();
-            // Gather dev sessions mapping (runtime + persisted)
-            const sessionsState = window.zion?.state?.get("plugins.devSessions") || {};
-            const persisted = listDevSessionRecords();
+            const sources = (await development().list()).entries;
             const items = pm.list().map(p => {
-              const run = Object.values(sessionsState).find((s) => s && s.pluginId === p.id) || null;
-              const saved = persisted[p.id] || null;
-              const devDir = (run && run.dir) || (saved && saved.dir) || undefined;
-              const devBaseUrl = (run && run.baseUrl) || (saved && saved.baseUrl) || undefined;
+              const source = sources.find(record => record.pluginId === p.id);
               return {
                 id: p.id,
                 name: p.name,
                 version: p.version,
                 enabled: !!p.enabled,
                 state: p.state,
-                devDir,
-                devBaseUrl
+                devDir: source?.directory,
+                nodeId: source?.nodeId
               };
             });
             return JSON.stringify({ plugins: items }, null, 2);
@@ -2608,17 +1698,15 @@ function registerDefaultTools() {
             ensurePM();
             const pluginId = String(args?.plugin_id || "").trim();
             if (!pluginId) return "Missing plugin_id";
-            const ret = await installer.installFromService(pluginId);
-            if (!ret.success || !ret.plugin) return `Install failed: ${ret.error?.message || "Unknown"}`;
-            await pm.installFromInfo(ret.plugin, { enabled: true });
-            return JSON.stringify({ ok: true, installed: ret.plugin.id }, null, 2);
+            const result = await catalog.install(pluginId);
+            return JSON.stringify({ ok: true, installed: result.id, pluginId: result.pluginId }, null, 2);
           }
 
           if (action === "enable") {
             ensurePM();
             const pluginId = String(args?.plugin_id || "").trim();
             if (!pluginId) return "Missing plugin_id";
-            await pm.enable(pluginId);
+            await catalog.setEnabled(pluginId, true);
             return JSON.stringify({ ok: true, enabled: pluginId }, null, 2);
           }
 
@@ -2626,7 +1714,7 @@ function registerDefaultTools() {
             ensurePM();
             const pluginId = String(args?.plugin_id || "").trim();
             if (!pluginId) return "Missing plugin_id";
-            await pm.disable(pluginId);
+            await catalog.setEnabled(pluginId, false);
             return JSON.stringify({ ok: true, disabled: pluginId }, null, 2);
           }
 
@@ -2634,75 +1722,19 @@ function registerDefaultTools() {
             ensurePM();
             const pluginId = String(args?.plugin_id || "").trim();
             if (!pluginId) return "Missing plugin_id";
-            await pm.uninstall(pluginId);
+            await catalog.uninstall(pluginId);
             return JSON.stringify({ ok: true, uninstalled: pluginId }, null, 2);
           }
 
           if (action === "startDev") {
-            ensurePM();
             const path = String(args?.path || "").trim();
-            const serviceUrl = String(args?.serviceUrl || "") || readServiceUrl();
             if (!path) return "Missing path";
-
-            const res = await fetch(`${serviceUrl}/plugins/dev/start`, {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ path })
-            });
-            if (!res.ok) {
-              const txt = await res.text().catch(() => "");
-              return `HTTP ${res.status}: ${txt || "dev start failed"}`;
-            }
-            const data = await res.json().catch(() => null);
-            const devId = data?.data?.devId;
-            const baseUrlRel = data?.data?.baseUrl;
-            if (!devId || !baseUrlRel) return "Invalid dev start response";
-
-            const baseAbs = serviceUrl.replace(/\/$/, "") + baseUrlRel;
-            const devDir = data?.data?.dir || path;
-            const ret = await installer.installFromDevBase(baseAbs, devId, { sourceDir: devDir });
-            if (!ret.success || !ret.plugin) return `Install failed: ${ret.error?.message || "Unknown"}`;
-            await pm.installFromInfo(ret.plugin, { enabled: true });
-
-            connectDevWS(serviceUrl, devId, baseAbs, ret.plugin.id, devDir);
-            saveDevSessionRecord({
-              pluginId: ret.plugin.id,
-              devId,
-              baseUrl: baseAbs,
-              dir: devDir
-            });
-
-            return JSON.stringify({ ok: true, devId, plugin: ret.plugin.id, baseUrl: baseAbs }, null, 2);
+            return JSON.stringify(await development().start(path, String(args?.node_id || "")), null, 2);
           }
 
           if (action === "stopDev") {
             const devId = String(args?.devId || "").trim();
-            const serviceUrl = String(args?.serviceUrl || "") || readServiceUrl();
-            const sessions = window.zion.state.get("plugins.devSessions") || {};
-            const stopOne = async (id) => {
-              try {
-                await fetch(`${serviceUrl}/plugins/dev/stop`, {
-                  method: "POST",
-                  headers: { "Content-Type": "application/json" },
-                  body: JSON.stringify({ devId: id })
-                }).catch(() => {});
-              } catch {}
-              try { sessions[id]?.ws?.close?.(); } catch {}
-              delete sessions[id];
-              removeDevSessionRecord(id);
-            };
-
-            if (devId) {
-              await stopOne(devId);
-            } else {
-              const ids = new Set(Object.keys(sessions));
-              for (const record of Object.values(listDevSessionRecords())) {
-                if (record?.devId) ids.add(record.devId);
-              }
-              for (const id of ids) { await stopOne(id); }
-            }
-            window.zion.state.set("plugins.devSessions", sessions);
-            return JSON.stringify({ ok: true, stopped: devId || "all" }, null, 2);
+            return JSON.stringify(await development().stop(devId), null, 2);
           }
 
           return "Unknown action";
@@ -2712,61 +1744,11 @@ function registerDefaultTools() {
       };
     }
 
-    // 包装终端感知工具：校验显式 session_id 并记录 execution context
-    const wrappedHandlers = wrapHandlersWithTerminalContext(handlers);
-    window.zion.state.set("chat.toolHandlers", wrappedHandlers);
+    window.zion.state.set("chat.toolHandlers", handlers);
 
     // 同步启用列表（默认启用全部；新增/移除时更新）
     try { ensureEnabledTools(); } catch {}
   } catch (e) {
     console.warn("[dev.tools] registerDefaultTools failed", e);
   }
-}
-
-/**
- * 包装终端感知工具处理器：强制要求显式 session_id，并记录执行上下文。
- * 
- * 设计原则：
- * 1. 插件间依赖最小：只读取状态，不依赖具体实现
- * 2. 不读取 Terminal Panel 的 UI 焦点
- * 3. 集中管理：便于维护、审计和扩展
- */
-function wrapHandlersWithTerminalContext(handlers) {
-  for (const toolName of TERMINAL_AWARE_TOOL_NAMES) {
-    if (handlers[toolName]) {
-      const originalHandler = handlers[toolName];
-      
-      handlers[toolName] = async function(args, ...rest) {
-        try {
-          const terminalSessions = window.zion?.state?.get("terminal.sessions") || [];
-          const requirementError = getTerminalSessionRequirementError(toolName, args, terminalSessions);
-          if (requirementError) return requirementError;
-          const executionContext = createTerminalToolExecutionContext(
-            args,
-            terminalSessions
-          );
-          if (executionContext) {
-            const meta = rest[0] || {};
-            window.zion?.events?.emit?.("chat/toolArgsResolved", {
-              sessionId: meta.sessionId || null,
-              runId: meta.runId || null,
-              cardId: meta.cardId || null,
-              toolCallId: meta.toolCallId || null,
-              toolName,
-              args,
-              executionContext
-            });
-          }
-          return originalHandler(args, ...rest);
-        } catch (e) {
-          console.error(`[dev.tools] Wrapped handler for ${toolName} failed:`, e);
-          throw e;
-        }
-      };
-      
-      handlers[toolName].originalHandler = originalHandler;
-    }
-  }
-  
-  return handlers;
 }

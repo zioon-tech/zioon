@@ -26,9 +26,7 @@ export const RUNTIME_SCHEDULER_TOOLS = new Set([
   "webSearch",
   "webFetch",
   "sendMail",
-  "todoWrite",
-  "mcpListTools",
-  "mcpCall"
+  "todoWrite"
 ]);
 
 export function readSchedulerRuntimeConfig({
@@ -51,6 +49,7 @@ export function shouldUseSchedulerRuntime(config, options = {}) {
 }
 
 export function runtimeTaskEligibility(task) {
+  if (task?.target?.resourceBindingId) return { eligible: false, reason: "adc-service-worker-required" };
   if ((task?.taskType || "agent") === "command") {
     return { eligible: true, reason: null };
   }

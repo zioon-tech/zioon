@@ -95,7 +95,7 @@ export type AuxiliaryBarView = {
 };
 
 export type InspectorFile = {
-  kind?: "loading" | "error" | "text" | "image" | "pdf" | "binary";
+  kind?: "loading" | "error" | "text" | "image" | "pdf" | "binary" | "video" | "audio" | "office" | "archive";
   content?: string;
   blob?: Blob;
   message?: string;
@@ -109,6 +109,7 @@ export type InspectorFile = {
 export type InspectorItem = {
   id: string;
   ownerId?: string;
+  resourceKey?: string;
   title: string;
   path?: string;
   displayPath?: string;
@@ -116,12 +117,21 @@ export type InspectorItem = {
   browserStartPage?: boolean;
   language?: string;
   file?: InspectorFile;
+  previewServices?: { mountMedia: Function; spreadsheet: Function; document: Function };
   editable?: boolean;
+  autoSave?: boolean;
+  dirty?: boolean;
+  status?: string;
+  onChange?: (content: string) => void;
   onSave?: (content: string) => void | Promise<void>;
+  onBeforeClose?: () => boolean;
+  onClose?: () => void;
   actions?: Array<{
     id: string;
     title: string;
     icon?: string;
+    primary?: boolean;
+    disabled?: boolean;
     run: (item: InspectorItem) => void | Promise<void>;
   }>;
   render?: (
@@ -148,9 +158,9 @@ export type InspectorTextEditorDecorator = {
   createExtension: (editor: any, item: InspectorItem) => any;
 };
 
-export function getInspectorTextSessionId(item: Pick<InspectorItem, "id" | "ownerId" | "path" | "displayPath">): string {
+export function getInspectorTextSessionId(item: Pick<InspectorItem, "id" | "ownerId" | "resourceKey" | "path" | "displayPath">): string {
   const owner = encodeURIComponent(String(item?.ownerId || "core"));
-  const source = encodeURIComponent(String(item?.path || item?.displayPath || item?.id || "untitled"));
+  const source = encodeURIComponent(String(item?.resourceKey || item?.path || item?.displayPath || item?.id || "untitled"));
   return `inspector-file:${owner}:${source}`;
 }
 
@@ -1143,13 +1153,15 @@ class InspectorRuntime {
       language: String(input.language || "text")
     };
     const ownerId = next.ownerId || "core";
-    const pathKey = next.path || next.displayPath || next.title;
+    const pathKey = next.resourceKey || next.path || next.displayPath || next.title;
     for (const [existingId, existing] of this.items) {
       if (existingId === id) continue;
       if (existing.ownerId !== ownerId) continue;
-      const existingPath = existing.path || existing.displayPath || existing.title;
+      const existingPath = existing.resourceKey || existing.path || existing.displayPath || existing.title;
       if (!pathKey || existingPath !== pathKey) continue;
+      if (existing.onBeforeClose?.() === false) return existingId;
       this.items.delete(existingId);
+      existing.onClose?.();
       if (this.getActiveItemId() === existingId) {
         core?.state.set("ui.inspector.activeItemId", id);
       }
@@ -1170,9 +1182,12 @@ class InspectorRuntime {
   }
 
   close(id: string): void {
+    const item = this.items.get(id);
+    if (!item || item.onBeforeClose?.() === false) return;
     const items = this.getItems();
     const closedIndex = items.findIndex((item) => item.id === id);
     if (!this.items.delete(id)) return;
+    item.onClose?.();
     const remaining = this.getItems();
     if (this.getActiveItemId() === id) {
       core?.state.set("ui.inspector.activeItemId", remaining[Math.min(Math.max(0, closedIndex), remaining.length - 1)]?.id || null);
@@ -1188,7 +1203,9 @@ class InspectorRuntime {
     let changed = false;
     for (const [id, item] of this.items) {
       if (item.ownerId !== owner) continue;
+      if (item.onBeforeClose?.() === false) continue;
       this.items.delete(id);
+      item.onClose?.();
       changed = true;
     }
     if (changed) {

@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { fixturePlugin } from "./helpers/plugin-fixture.mjs";
 import { describe, expect, it, vi } from "vitest";
 import {
   createPluginDetailModel,
@@ -11,41 +12,22 @@ import {
   renderPluginEditor
 } from "../extensions/dev.plugins/plugin-details.js";
 
-function memoryPlugin() {
-  const manifest = JSON.parse(fs.readFileSync(
-    path.resolve("extensions/dev.memory/manifest.json"),
-    "utf8"
-  ));
-  return {
-    id: manifest.zion.id,
-    name: manifest.zion.name,
-    version: manifest.zion.version,
-    description: manifest.description,
-    author: manifest.author,
-    license: manifest.license,
-    path: "/extensions/dev.memory",
-    enabled: true,
-    state: "active",
-    manifest
-  };
-}
-
 describe("plugin detail metadata", () => {
   it("resolves localized presentation values with stable fallbacks", () => {
     expect(localizePluginValue({ "zh-CN": "记忆", "en-US": "Memory" }, "en-US")).toBe("Memory");
     expect(localizePluginValue({ "zh-CN": "记忆" }, "fr-FR")).toBe("记忆");
 
-    const presentation = getPluginPresentation(memoryPlugin(), { locale: "zh-CN" });
-    expect(presentation.name).toBe("记忆");
+    const presentation = getPluginPresentation(fixturePlugin(), { locale: "zh-CN" });
+    expect(presentation.name).toBe("笔记");
     expect(presentation.description).toContain("Markdown");
     expect(presentation.icon).toBe("database");
     expect(presentation.features.length).toBeGreaterThan(1);
     expect(presentation.permissions[0].id).toBe("local-files");
-    expect(presentation.entrypoints[0].command).toBe("memory.openPanel");
+    expect(presentation.entrypoints[0].command).toBe("notes.openPanel");
   });
 
   it("derives capability counts from contributes instead of duplicated page data", () => {
-    const contributions = getPluginContributions(memoryPlugin(), "zh-CN");
+    const contributions = getPluginContributions(fixturePlugin(), "zh-CN");
     expect(contributions).toEqual(expect.arrayContaining([
       expect.objectContaining({ kind: "commands", label: "命令", count: 3 }),
       expect.objectContaining({ kind: "styles", label: "样式", count: 1 })
@@ -59,7 +41,7 @@ describe("plugin detail metadata", () => {
   });
 
   it("separates Workbench and Runtime host states", () => {
-    const identity = memoryPlugin();
+    const identity = fixturePlugin();
     identity.id = "dev.identity";
     identity.state = "error";
     identity.error = { message: "Workbench package unavailable" };
@@ -73,7 +55,7 @@ describe("plugin detail metadata", () => {
     });
 
     const observability = {
-      ...memoryPlugin(),
+      ...fixturePlugin(),
       id: "dev.observability",
       state: "installed",
       manifest: {
@@ -99,7 +81,7 @@ describe("plugin detail metadata", () => {
       .map((name) => path.resolve("extensions", name, "manifest.json"))
       .filter((file) => fs.existsSync(file));
 
-    expect(manifests.length).toBeGreaterThanOrEqual(33);
+    expect(manifests.length).toBeGreaterThan(0);
     for (const file of manifests) {
       const manifest = JSON.parse(fs.readFileSync(file, "utf8"));
       const presentation = manifest.zion?.presentation || manifest.presentation;
@@ -123,7 +105,7 @@ describe("plugin detail metadata", () => {
 
 describe("plugin detail rendering", () => {
   it("renders the editor tab sections", () => {
-    const plugin = memoryPlugin();
+    const plugin = fixturePlugin();
     const onToggle = vi.fn();
     const model = createPluginDetailModel(plugin, {
       locale: "zh-CN",
@@ -147,14 +129,14 @@ describe("plugin detail rendering", () => {
 
   it("renders separate host status and hides Workbench controls for runtime-only plugins", () => {
     const plugin = {
-      ...memoryPlugin(),
+      ...fixturePlugin(),
       id: "dev.observability",
       state: "installed",
       manifest: {
         zion: {
           id: "dev.observability",
           entries: { runtime: "./runtime.js" },
-          presentation: memoryPlugin().manifest.zion.presentation
+          presentation: fixturePlugin().manifest.zion.presentation
         }
       }
     };

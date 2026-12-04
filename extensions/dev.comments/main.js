@@ -3,6 +3,7 @@ import { EditorState, Prec, Transaction } from "@codemirror/state";
 import { Decoration, EditorView, ViewPlugin, keymap } from "@codemirror/view";
 import { addCursorAbove, addCursorBelow, copyLineDown, copyLineUp, moveLineDown, moveLineUp } from "@codemirror/commands";
 import { EditorCore } from "../../src/editor/EditorCore.ts";
+import { getSelectionText } from "../../src/editor/selection-text.ts";
 import { parseMessages } from "../../src/chat/doc.ts";
 import { stripAssistantBlockIdComment } from "../../src/chat/restore.ts";
 import { isContinuationBoundaryLine } from "../../src/chat/session-document-format.js";
@@ -17,6 +18,8 @@ import { roles as createRolesExtension } from "../dev.roles/roles.js";
 import { installThinkingCards } from "../dev.thinking/thinking-cards.js";
 import { installToolCallCards } from "../dev.tools/tool-calls.js";
 import { openSessionsDB, idbGetKV, idbSetKV, idbDelKV } from "../dev.session-manager/storage/idb.js";
+import { createCommentRuntimeProjection } from "./runtime-projection.js";
+import { writeRemoteSession } from "../dev.session-manager/storage/remote.js";
 
 const VIEW_ID = "dev.comments.panel";
 const I18N_NS = "dev.comments";
@@ -25,6 +28,7 @@ const ACTIVE_KEY = "comments.activeThreadId";
 const CHANGED_EVENT = "comments/changed";
 const SESSIONS_DB_NAME = "zion.sessions.db";
 const THREAD_PAYLOAD_KEY_PREFIX = "zion.comments.threadPayload.";
+const THREAD_DRAFT_KEY_PREFIX = "zion.comments.pendingDraft.";
 const THREAD_RECORD_KEY_PREFIX = "zion.comments.threadRecord.";
 const THREAD_RECORD_IDS_KEY = "zion.comments.threadRecordIds.v1";
 const HOT_THREAD_INDEX_LIMIT = 120;
@@ -40,20 +44,27 @@ const COMMENT_WHEEL_GESTURE_IDLE_MS = 220;
 const PANEL_COMMENT_BUTTON_ATTR = "data-zion-comments-panel-button";
 let pendingFocusThreadId = "";
 let pendingExpandThreadId = "";
-let pendingRevealThreadId = "";
 let pendingLocatedThreadId = "";
-let recentLocatedThreadId = "";
+let pendingCreatedThreadId = "";
+let commentNavigationVersion = 0;
 let lastCommentsEditorHandle = null;
 let lastCommentSourceFocus = null;
 const annotationPersistTimers = new Map();
 const commentEditorHandlesBySession = new Map();
+const commentRunOperations = new Map();
+const commentRunErrors = new Map();
+const COMMENT_RUN_STATE_EVENT = "comments/runStateChanged";
 const detachedCommentTailFollowSessions = new Set();
 const commentAnchorPreserveSessions = new Set();
 const commentRunFollowTargetsBySession = new Map();
 const threadPayloadCache = new Map();
 const threadPayloadLoads = new Map();
 const pendingThreadPayloadPersists = new Map();
+const committedThreadPayloads = new Map();
+const threadPayloadWrites = new Map();
+let threadStorageGeneration = 0;
 const threadRecordCache = new Map();
+const deletedThreadIds = new Set();
 const pendingThreadRecordPersists = new Map();
 let pendingThreadRecordFlush = false;
 let threadRecordArchiveLoaded = false;
@@ -220,8 +231,27 @@ const I18N_MESSAGES = {
       "toolbar.createThread": "创建评论线程",
       "toolbar.comment": "评论",
       "panel.open": "打开评论",
+      "panel.close": "收起评论",
+      "filter.label": "评论状态",
+      "filter.open": "未解决评论",
+      "filter.resolved": "已解决评论",
+      "filter.all": "全部评论",
+      "panel.focus": "专注模式",
+      "panel.exitFocus": "退出专注模式",
+      "thread.focus": "专注此评论",
+      "panel.previous": "上一条评论",
+      "panel.next": "下一条评论",
+      "panel.position": "第 {index} 条，共 {count} 条评论",
+      "filter.showAll": "查看全部评论",
+      "filter.empty": "当前筛选下没有评论",
+      "filter.resolvedHint": "保留对话，隐藏原文标记",
+      "thread.resolveHint": "标记为已解决：保留对话，隐藏这条评论的原文标记",
+      "thread.more": "更多操作",
+      "thread.revealSource": "定位原文",
+      "run.send": "发送",
       "thread.created": "已创建评论线程",
       "thread.createFailedStorage": "创建评论失败：评论数据库与本地索引均不可写，请检查浏览器存储权限后重试",
+    "thread.saveFailed": "评论保存失败，请保留当前页面并重试。",
     "header.subtitle": "正文中的锚定评论",
     "anchor.open": "打开评论",
     "anchor.count": "{count} 条评论",
@@ -231,8 +261,6 @@ const I18N_MESSAGES = {
       "stats.all": "全部 {count}",
       "stats.streaming": "{count} 回答中",
       "stats.completed": "{count} 已完成",
-      "history.jump": "跳转到评论",
-      "history.emptyFiltered": "当前筛选下没有评论",
     "empty.title": "还没有评论线程",
     "empty.description": "选中文本后点击工具条里的“评论”，这里会出现锚定讨论。",
     "row.open": "打开并定位到正文评论位置",
@@ -245,23 +273,26 @@ const I18N_MESSAGES = {
     "quote.unavailable": "原文已变化或删除，无法跳回锚点",
     "run.start": "发起会话",
     "run.stop": "停止回答",
+    "run.preparing": "正在准备…",
     "thread.promote": "提升为独立会话",
     "thread.delete": "删除评论",
+    "thread.deleteFailed": "无法删除评论，请重试。",
     "thread.anchorLost": "评论锚点已丢失：原文已变化或删除",
     "thread.promoted": "已提升为正式会话",
     "thread.promoteFailed": "提升失败：{message}",
     "thread.promotedTitle": "Comment: {title}",
     "thread.resolve": "标记为已解决",
     "thread.reopen": "重新打开评论",
-    "thread.expand": "展开编辑器",
-    "thread.collapse": "收起编辑器",
-      "thread.emptySummary": "暂无评论内容。展开开始会话。",
-      "threadMeta.updated": "更新于 {time}",
-    "threadMeta.updating": "正在更新总结...",
+    "thread.expand": "展开讨论",
+    "thread.collapse": "收起讨论",
+      "thread.emptySummary": "写下问题，开始讨论",
     "threadStatus.resolved": "已解决",
     "threadStatus.lost": "锚点丢失",
     "threadStatus.moved": "已重定位",
     "status.streaming": "回答中",
+    "status.preparing": "正在准备",
+    "status.waiting": "等待你的回复",
+    "run.resume": "发送回复",
     "status.ready": "可继续对话",
     "status.error": "出错",
     "status.aborted": "已停止",
@@ -282,6 +313,24 @@ const I18N_MESSAGES = {
       "toolbar.createThread": "Create comment thread",
       "toolbar.comment": "Comment",
       "panel.open": "Open comments",
+      "panel.close": "Hide comments",
+      "filter.label": "Comment status",
+      "filter.open": "Open comments",
+      "filter.resolved": "Resolved comments",
+      "filter.all": "All comments",
+      "panel.focus": "Focus mode",
+      "panel.exitFocus": "Exit focus mode",
+      "thread.focus": "Focus this comment",
+      "panel.previous": "Previous comment",
+      "panel.next": "Next comment",
+      "panel.position": "Comment {index} of {count}",
+      "filter.showAll": "Show all comments",
+      "filter.empty": "No comments match this filter",
+      "filter.resolvedHint": "Keep discussions, hide source markers",
+      "thread.resolveHint": "Resolve comment: keep the discussion and hide its source marker",
+      "thread.more": "More actions",
+      "thread.revealSource": "Reveal source",
+      "run.send": "Send",
       "thread.created": "Comment thread created",
       "thread.createFailedStorage": "Failed to create comment: both the comment database and local index are unavailable. Check browser storage permissions and try again.",
     "header.subtitle": "Anchored comments in the source document",
@@ -293,8 +342,6 @@ const I18N_MESSAGES = {
       "stats.all": "All {count}",
       "stats.streaming": "{count} answering",
       "stats.completed": "{count} completed",
-      "history.jump": "Jump to comment",
-      "history.emptyFiltered": "No comments match this filter",
     "empty.title": "No comment threads yet",
     "empty.description": "Select text and click “Comment” in the toolbar to start an anchored discussion.",
     "row.open": "Open and reveal the source comment anchor",
@@ -307,23 +354,26 @@ const I18N_MESSAGES = {
     "quote.unavailable": "Source text changed or was deleted; cannot jump back to anchor",
     "run.start": "Start Chat",
     "run.stop": "Stop Answer",
+    "run.preparing": "Preparing…",
     "thread.promote": "Promote to standalone session",
     "thread.delete": "Delete comment",
+    "thread.deleteFailed": "Could not delete the comment. Please retry.",
     "thread.anchorLost": "Comment anchor is missing: source text changed or was deleted",
     "thread.promoted": "Promoted to a formal session",
     "thread.promoteFailed": "Promote failed: {message}",
     "thread.promotedTitle": "Comment: {title}",
     "thread.resolve": "Mark as resolved",
     "thread.reopen": "Reopen comment",
-    "thread.expand": "Expand editor",
-    "thread.collapse": "Collapse editor",
-      "thread.emptySummary": "No comment yet. Expand to start the conversation.",
-      "threadMeta.updated": "Updated {time}",
-    "threadMeta.updating": "Updating summary...",
+    "thread.expand": "Expand discussion",
+    "thread.collapse": "Collapse discussion",
+      "thread.emptySummary": "Write a question to start the discussion",
     "threadStatus.resolved": "Resolved",
     "threadStatus.lost": "Anchor missing",
     "threadStatus.moved": "Relocated",
     "status.streaming": "Answering",
+    "status.preparing": "Preparing",
+    "status.waiting": "Waiting for your reply",
+    "run.resume": "Send reply",
     "status.ready": "Ready to continue",
     "status.error": "Error",
     "status.aborted": "Stopped",
@@ -430,6 +480,8 @@ function extractThreadPayload(thread) {
   return normalizeThreadPayload({
     body: thread.body,
     chatAnnotations: thread.chatAnnotations,
+    runtimeProjection: thread.runtimeProjection,
+    runtimeRun: thread.runtimeRun,
     summary: thread.summary,
     summaryUpdatedAt: thread.summaryUpdatedAt,
     sourceContextText: thread.sourceContextText,
@@ -445,6 +497,8 @@ function stripThreadForStorage(thread) {
   if (!next || typeof next !== "object") return next;
   delete next.body;
   delete next.chatAnnotations;
+  delete next.runtimeProjection;
+  delete next.runtimeRun;
   delete next.summary;
   delete next.summaryUpdatedAt;
   delete next.sourceContextText;
@@ -480,7 +534,9 @@ function chooseLocalThreadIndex(threads, limit = HOT_THREAD_INDEX_LIMIT) {
 async function persistThreadRecordIds(ids) {
   try {
     await openSessionsDB(SESSIONS_DB_NAME);
-    await idbSetKV(SESSIONS_DB_NAME, THREAD_RECORD_IDS_KEY, [...new Set(ids.map(String).filter(Boolean))]);
+    await idbSetKV(SESSIONS_DB_NAME, THREAD_RECORD_IDS_KEY, [...new Set(
+      ids.map(String).filter(id => id && !deletedThreadIds.has(id))
+    )]);
     threadArchiveReady = true;
     return true;
   } catch {
@@ -492,7 +548,7 @@ function schedulePersistThreadRecords(threads) {
   for (const thread of Array.isArray(threads) ? threads : []) {
     const record = normalizeThreadRecord(thread);
     const id = String(record?.id || "");
-    if (!id) continue;
+    if (!id || deletedThreadIds.has(id)) continue;
     let changed = true;
     try {
       changed = JSON.stringify(threadRecordCache.get(id) || null) !== JSON.stringify(record);
@@ -510,7 +566,12 @@ function schedulePersistThreadRecords(threads) {
     try {
       await openSessionsDB(SESSIONS_DB_NAME);
       for (const record of pending) {
+        if (deletedThreadIds.has(String(record.id))) continue;
         await idbSetKV(SESSIONS_DB_NAME, getThreadRecordStorageKey(record.id), record);
+        // A deletion can happen while this write is waiting in IndexedDB.
+        if (deletedThreadIds.has(String(record.id))) {
+          await idbDelKV(SESSIONS_DB_NAME, getThreadRecordStorageKey(record.id));
+        }
       }
       const storedIds = await idbGetKV(SESSIONS_DB_NAME, THREAD_RECORD_IDS_KEY);
       const ids = Array.isArray(storedIds) ? storedIds.map(String).filter(Boolean) : [];
@@ -527,6 +588,8 @@ function applyThreadPayload(thread, payload) {
   const next = { ...thread };
   if ("body" in payload) next.body = payload.body;
   if ("chatAnnotations" in payload) next.chatAnnotations = payload.chatAnnotations;
+  if ("runtimeProjection" in payload) next.runtimeProjection = payload.runtimeProjection;
+  if ("runtimeRun" in payload) next.runtimeRun = payload.runtimeRun;
   if ("summary" in payload) next.summary = payload.summary;
   if ("summaryUpdatedAt" in payload) next.summaryUpdatedAt = payload.summaryUpdatedAt;
   if ("sourceContextText" in payload) next.sourceContextText = payload.sourceContextText;
@@ -547,8 +610,24 @@ function cacheThreadPayload(threadId, payload) {
 
 async function persistThreadPayload(thread) {
   const id = String(thread?.id || "");
-  if (!id) return false;
+  if (!id || deletedThreadIds.has(id)) return false;
   const payload = cacheThreadPayload(id, extractThreadPayload(thread));
+  const serialized = JSON.stringify(payload);
+  const generation = threadStorageGeneration;
+  const pending = pendingThreadPayloadPersists.get(id);
+  if (pending?.serialized === serialized) return pending.promise;
+  if (committedThreadPayloads.get(id) === serialized && !pending) return true;
+  const draftKey = `${THREAD_DRAFT_KEY_PREFIX}${id}`;
+  let draftSaved = false;
+  try {
+    localStorage.setItem(draftKey, JSON.stringify({ ...thread, ...payload }));
+    draftSaved = true;
+  } catch {}
+  const previous = threadPayloadWrites.get(id);
+  const record = { serialized, promise: null };
+  record.promise = (async () => {
+  await previous;
+  if (generation !== threadStorageGeneration || !threadPayloadCache.has(id)) return false;
   try {
     await openSessionsDB(SESSIONS_DB_NAME);
     if (hasStoredThreadPayload(payload)) {
@@ -556,11 +635,27 @@ async function persistThreadPayload(thread) {
     } else {
       await idbDelKV(SESSIONS_DB_NAME, getThreadPayloadStorageKey(id));
     }
+    if (generation !== threadStorageGeneration) return true;
+    committedThreadPayloads.set(id, serialized);
+    if (pendingThreadPayloadPersists.get(id) === record) localStorage.removeItem(draftKey);
     threadArchiveReady = true;
     return true;
   } catch {
-    return false;
+    if (!draftSaved && generation === threadStorageGeneration) {
+      window.zion?.notification?.show?.(
+        t("thread.saveFailed", "Comment could not be saved. Keep this page open and retry."),
+        { type: "error" }
+      );
+    }
+    return draftSaved;
+  } finally {
+    if (pendingThreadPayloadPersists.get(id) === record) pendingThreadPayloadPersists.delete(id);
+    if (threadPayloadWrites.get(id) === record.promise) threadPayloadWrites.delete(id);
   }
+  })();
+  pendingThreadPayloadPersists.set(id, record);
+  threadPayloadWrites.set(id, record.promise);
+  return record.promise;
 }
 
 function schedulePersistThreadPayload(thread) {
@@ -568,24 +663,7 @@ function schedulePersistThreadPayload(thread) {
   if (!id) return;
   const payload = normalizeThreadPayload(extractThreadPayload(thread));
   if (!hasStoredThreadPayload(payload)) return;
-  let unchanged = false;
-  try {
-    const cached = threadPayloadCache.get(id);
-    unchanged = !!cached && JSON.stringify(cached) === JSON.stringify(payload);
-  } catch {}
-  if (unchanged) return;
-  threadPayloadCache.set(id, payload);
-  const alreadyScheduled = pendingThreadPayloadPersists.get(id)?.scheduled === true;
-  pendingThreadPayloadPersists.set(id, { id, ...payload, scheduled: true });
-  if (alreadyScheduled) return;
-  Promise.resolve().then(() => {
-    const pending = pendingThreadPayloadPersists.get(id);
-    pendingThreadPayloadPersists.delete(id);
-    if (!pending) return;
-    const nextThread = { ...pending };
-    delete nextThread.scheduled;
-    persistThreadPayload(nextThread);
-  });
+  void persistThreadPayload(thread);
 }
 
 async function loadThreadPayload(threadOrId, opts = {}) {
@@ -593,11 +671,17 @@ async function loadThreadPayload(threadOrId, opts = {}) {
   if (!id) return {};
   if (threadPayloadCache.has(id)) return threadPayloadCache.get(id) || {};
   if (threadPayloadLoads.has(id)) return threadPayloadLoads.get(id);
+  const generation = threadStorageGeneration;
   const load = (async () => {
     try {
       await openSessionsDB(SESSIONS_DB_NAME);
       const stored = await idbGetKV(SESSIONS_DB_NAME, getThreadPayloadStorageKey(id));
+      if (generation !== threadStorageGeneration || deletedThreadIds.has(id)) return {};
+      // A draft typed while IDB was loading always owns the current value,
+      // including an intentionally empty body.
+      if (threadPayloadCache.has(id)) return threadPayloadCache.get(id);
       const payload = cacheThreadPayload(id, stored || {});
+      committedThreadPayloads.set(id, JSON.stringify(payload));
       if (opts.emitChanged && hasStoredThreadPayload(payload)) {
         try { window.dispatchEvent(new CustomEvent("zion:comments-changed")); } catch {}
       }
@@ -618,8 +702,12 @@ function deleteThreadPayload(threadId) {
   threadPayloadCache.delete(id);
   threadPayloadLoads.delete(id);
   pendingThreadPayloadPersists.delete(id);
+  committedThreadPayloads.delete(id);
+  try { localStorage.removeItem(`${THREAD_DRAFT_KEY_PREFIX}${id}`); } catch {}
+  const previous = threadPayloadWrites.get(id);
   Promise.resolve().then(async () => {
     try {
+      await previous;
       await openSessionsDB(SESSIONS_DB_NAME);
       await idbDelKV(SESSIONS_DB_NAME, getThreadPayloadStorageKey(id));
     } catch {}
@@ -648,14 +736,34 @@ function deleteThreadArchive(threadId) {
 }
 
 function resetThreadStorageRuntime() {
+  threadStorageGeneration += 1;
   threadPayloadCache.clear();
   threadPayloadLoads.clear();
   pendingThreadPayloadPersists.clear();
+  committedThreadPayloads.clear();
+  threadPayloadWrites.clear();
   threadRecordCache.clear();
+  deletedThreadIds.clear();
   pendingThreadRecordPersists.clear();
   pendingThreadRecordFlush = false;
   threadRecordArchiveLoaded = false;
   threadArchiveReady = false;
+}
+
+function restorePendingThreadDrafts() {
+  const drafts = [];
+  for (let i = 0; i < localStorage.length; i += 1) {
+    const key = localStorage.key(i);
+    if (!key?.startsWith(THREAD_DRAFT_KEY_PREFIX)) continue;
+    try {
+      const draft = JSON.parse(localStorage.getItem(key) || "null");
+      if (draft?.id && key === `${THREAD_DRAFT_KEY_PREFIX}${draft.id}`) drafts.push(draft);
+    } catch {}
+  }
+  for (const draft of drafts) {
+    cacheThreadPayload(draft.id, extractThreadPayload(draft));
+    saveThread(draft);
+  }
 }
 
 async function hydrateThreadRecordArchive(opts = {}) {
@@ -667,7 +775,7 @@ async function hydrateThreadRecordArchive(opts = {}) {
     let changed = false;
     for (const id of ids) {
       const record = await idbGetKV(SESSIONS_DB_NAME, getThreadRecordStorageKey(id));
-      if (!record?.id) continue;
+      if (!record?.id || deletedThreadIds.has(String(record.id))) continue;
       const before = threadRecordCache.has(String(record.id));
       threadRecordCache.set(String(record.id), record);
       changed = changed || !before;
@@ -1041,7 +1149,8 @@ function sortThreadsByDocumentOrder(threads, anchorById) {
     const ao = orderOf(a);
     const bo = orderOf(b);
     if (ao !== bo) return ao - bo;
-    return (a?.createdAt || 0) - (b?.createdAt || 0);
+    return (a?.createdAt || 0) - (b?.createdAt || 0)
+      || String(a?.id || "").localeCompare(String(b?.id || ""));
   });
 }
 
@@ -1061,7 +1170,7 @@ function sortThreadsByDocumentOrder(threads, anchorById) {
 
   function alignCommentRowsToAnchors(list, view, threads, anchorById, reason = "layout") {
     try {
-      if (!list || !Array.isArray(threads) || !threads.length) return;
+      if (!list || list.classList.contains("is-focused") || !Array.isArray(threads) || !threads.length) return;
       const measurements = [];
       for (const item of threads) {
         const row = list.querySelector(`.zion-comments-row[data-thread-id="${cssEscape(item.id)}"]`);
@@ -1108,7 +1217,7 @@ function sortThreadsByDocumentOrder(threads, anchorById) {
 
   function updateCommentListScrollRange(list, view, reason = "scroll-range") {
     try {
-      if (!list || !view?.scrollDOM) return;
+      if (!list || list.classList.contains("is-focused") || !view?.scrollDOM) return;
       const sourceMaxScroll = Math.max(0, Math.ceil((view.scrollDOM.scrollHeight || 0) - (view.scrollDOM.clientHeight || 0)));
       const currentSpacer = Number(list.__zionCommentsEndSpacer || 0);
       const panelMaxScroll = Math.max(0, Math.ceil((list.scrollHeight || 0) - (list.clientHeight || 0)));
@@ -1156,8 +1265,7 @@ function compactText(value, max = 88) {
         const hasSummary = typeof thread?.summary === "string" && thread.summary.trim();
         const raw = String(hasSummary ? thread.summary : (thread?.body || fallback || "")).trim();
         if (!raw) return "";
-        // Generated summaries are Markdown by contract. Keep their source intact
-        // so the folded renderer can preserve headings, lists, and inline markup.
+        // Preserve the stored Markdown; only the collapsed preview is shortened.
         if (hasSummary) return raw;
         const cleaned = raw
           .replace(/```[\s\S]*?```/g, " ")
@@ -1230,46 +1338,20 @@ function appendSummaryInlineMarkdown(target, value) {
 }
 
 function createThreadSummaryView(text, empty = false) {
-  const summary = document.createElement("div");
+  const summary = document.createElement("button");
+  summary.type = "button";
   summary.className = `zion-comments-summary${empty ? " is-empty" : ""}`;
-  const lines = String(text || "").replace(/\r/g, "").split("\n");
-  let list = null;
-
-  for (const rawLine of lines) {
-    const line = rawLine.trim();
-    if (!line) {
-      list = null;
-      continue;
-    }
-    const heading = /^(#{1,6})\s+(.+)$/.exec(line);
-    if (heading) {
-      list = null;
-      const title = document.createElement("div");
-      title.className = `zion-comments-summary-heading is-level-${heading[1].length}`;
-      appendSummaryInlineMarkdown(title, heading[2]);
-      summary.appendChild(title);
-      continue;
-    }
-    const bullet = /^[-*+]\s+(.+)$/.exec(line);
-    if (bullet) {
-      if (!list) {
-        list = document.createElement("ul");
-        list.className = "zion-comments-summary-list";
-        summary.appendChild(list);
-      }
-      const item = document.createElement("li");
-      appendSummaryInlineMarkdown(item, bullet[1]);
-      list.appendChild(item);
-      continue;
-    }
-    list = null;
-    const paragraph = document.createElement("div");
-    paragraph.className = "zion-comments-summary-paragraph";
-    appendSummaryInlineMarkdown(paragraph, line);
-    summary.appendChild(paragraph);
-  }
-
-  if (!summary.childNodes.length) summary.textContent = text;
+  const preview = document.createElement("span");
+  preview.className = "zion-comments-summary-preview";
+  // A collapsed thread is a short reading preview. Keep links and Markdown
+  // controls inside the expanded conversation, not nested inside this button.
+  preview.textContent = compactText(String(text || "").replace(/\r/g, "").split("\n").map((rawLine) => {
+    const line = rawLine.trim().replace(/^(?:#{1,6}|[-*+]|\d+[.)])\s+/, "");
+    const inline = document.createElement("span");
+    appendSummaryInlineMarkdown(inline, line);
+    return inline.textContent;
+  }).filter(Boolean).join(" "), 180);
+  summary.appendChild(preview);
   return summary;
 }
 
@@ -1281,19 +1363,6 @@ function cssEscape(value) {
   }
 }
 
-function formatCompactTime(ts) {
-  const value = Number(ts) || 0;
-  if (!value) return "";
-  const diff = Math.max(0, Date.now() - value);
-  const minute = 60 * 1000;
-  const hour = 60 * minute;
-  const day = 24 * hour;
-  if (diff < minute) return "now";
-  if (diff < hour) return `${Math.floor(diff / minute)}m`;
-  if (diff < day) return `${Math.floor(diff / hour)}h`;
-  return `${Math.floor(diff / day)}d`;
-}
-
   function getThreadLatestAt(thread) {
     try {
       return Math.max(
@@ -1303,16 +1372,6 @@ function formatCompactTime(ts) {
       );
     } catch {
       return 0;
-    }
-  }
-
-  function formatThreadTimeTitle(ts) {
-    const value = Number(ts) || 0;
-    if (!value) return "";
-    try {
-      return new Date(value).toLocaleString();
-    } catch {
-      return "";
     }
   }
 
@@ -1338,8 +1397,15 @@ function patchThread(id, patch, opts = {}) {
 }
 
 function deleteThread(id) {
-  const result = writeAllThreads(readAllThreads().filter((item) => item?.id !== id));
-  if (result?.ok) deleteThreadArchive(id);
+  const result = writeAllThreads(readAllThreads().filter((item) => item?.id !== id), { silent: true });
+  // The local index must also forget the thread, or its stale entry will return.
+  if (result?.localIndexPersisted === false) return { ...result, ok: false };
+  if (result?.ok) {
+    deletedThreadIds.add(String(id));
+    deleteThreadArchive(id);
+    liveAnchorOverrides.delete(id);
+    emitChanged();
+  }
   return result;
 }
 
@@ -1414,7 +1480,7 @@ function rememberThreadSource(thread, editor = null) {
 
 function getSourceEditorForCommentsPanel() {
   try {
-    const revealId = String(pendingRevealThreadId || pendingLocatedThreadId || "");
+    const revealId = String(pendingLocatedThreadId || "");
     if (revealId) {
       const thread = readAllThreads().find((item) => item?.id === revealId) || null;
       if (thread) {
@@ -1503,6 +1569,7 @@ function getSourceSessionIdForCommentsPanel(sourceEditor = null) {
 }
 
 function focusEditorSource(thread = null, opts = {}) {
+  if (opts.isCurrent && !opts.isCurrent()) return false;
   if (thread?.sourceKind === "inspector") {
     try {
       const sessionId = getThreadSourceSessionId(thread);
@@ -1511,11 +1578,16 @@ function focusEditorSource(thread = null, opts = {}) {
         || null;
       if (existing) {
         rememberThreadSource(thread, existing);
-        revealThreadAnchor(thread, {
-          editor: existing,
-          focus: opts.focus !== false,
-          smooth: false
-        });
+        if (opts.reveal !== false) {
+          revealThreadAnchor(thread, {
+            editor: existing,
+            focus: opts.focus !== false,
+            smooth: false
+          });
+        } else if (opts.focus !== false) {
+          existing.getView?.()?.focus?.();
+        }
+        opts.onFocused?.(existing);
         return true;
       }
       const editor = window.zion?.inspector?.revealText?.(getThreadSourceSessionId(thread), {
@@ -1528,6 +1600,7 @@ function focusEditorSource(thread = null, opts = {}) {
         focus: opts.focus !== false
       });
       if (editor) rememberThreadSource(thread, editor);
+      if (editor) opts.onFocused?.(editor);
       return !!editor;
     } catch {
       return false;
@@ -1543,6 +1616,7 @@ function focusEditorSource(thread = null, opts = {}) {
     null;
   const panelId = String(target?.panelId || "");
   const focusTargetEditor = () => {
+    if (opts.isCurrent && !opts.isCurrent()) return false;
     const editor = panelId
       ? (window.zion?.panels?.getEditorBySession?.(panelId, target?.sessionId) || window.zion?.panels?.getEditor?.(panelId) || null)
       : (window.zion?.window?.activeEditor || null);
@@ -1557,6 +1631,7 @@ function focusEditorSource(thread = null, opts = {}) {
     }
     try { editor?.focus?.(); } catch {}
     try { view?.focus?.(); } catch {}
+    if (view) opts.onFocused?.(editor);
     return !!editor;
   };
   if (panelId) {
@@ -1604,9 +1679,6 @@ function markCommentThreadViewed(threadId) {
 function setActiveThread(id) {
   const next = id || "";
   markCommentThreadViewed(next);
-  if (recentLocatedThreadId && recentLocatedThreadId !== next) {
-    recentLocatedThreadId = "";
-  }
   try {
       if ((window.zion?.state?.get?.(ACTIVE_KEY) || "") === next) {
         try { window.dispatchEvent(new CustomEvent("zion:comments-active-changed", { detail: { id: next } })); } catch {}
@@ -1622,8 +1694,8 @@ function setActiveThread(id) {
 function signalCommentThreadLocated(id, source = "source") {
   const threadId = String(id || "");
   if (!threadId) return;
+  commentNavigationVersion += 1;
   pendingLocatedThreadId = threadId;
-  recentLocatedThreadId = threadId;
   try {
     window.dispatchEvent(new CustomEvent("zion:comments-thread-located", {
       detail: {
@@ -1637,6 +1709,7 @@ function signalCommentThreadLocated(id, source = "source") {
 
 function isThreadStreaming(thread) {
   const sid = getThreadSessionId(thread);
+  if (commentRunOperations.has(sid)) return true;
   try {
     if (typeof window.zion?.chat?.isStreaming === "function") return !!window.zion.chat.isStreaming(sid);
   } catch {}
@@ -1649,9 +1722,12 @@ function isThreadStreaming(thread) {
 
 function getThreadRunStatus(thread) {
   const sid = getThreadSessionId(thread);
+  if (commentRunOperations.get(sid)?.phase === "preparing") return "preparing";
+  if (commentRunErrors.has(sid)) return "error";
   try {
     const state = window.zion?.state?.get?.(`chat.runs.${sid}`) || null;
     if (state?.streaming) return "streaming";
+    if (state?.waiting) return "waiting";
     if (state?.error) return "error";
     if (state?.aborted) return "aborted";
     if (state?.awaiting) return "ready";
@@ -1660,6 +1736,10 @@ function getThreadRunStatus(thread) {
 }
 
 function threadRunStatusTitle(status) {
+  if (status === "resolved") return t("threadStatus.resolved", "Resolved");
+  if (status === "lost") return t("threadStatus.lost", "Anchor missing");
+  if (status === "preparing") return t("status.preparing", "Preparing");
+  if (status === "waiting") return t("status.waiting", "Waiting for your reply");
   if (status === "streaming") return t("status.streaming", "Answering");
   if (status === "ready") return t("status.ready", "Ready to continue");
   if (status === "error") return t("status.error", "Error");
@@ -1918,8 +1998,8 @@ function createThreadFromSelection({ view, from, to, selectionText, editor: sour
   let anchorTo = Math.max(anchorFrom, Math.min(doc.length, Number(to) || anchorFrom));
   const hasSelection = anchorTo > anchorFrom;
   let anchorKind = hasSelection ? "range" : "line";
-  let anchorText = hasSelection ? String(selectionText ?? (view.state.sliceDoc(anchorFrom, anchorTo) || "")) : "";
-  let quote = anchorText.trim();
+  let anchorText = hasSelection ? view.state.sliceDoc(anchorFrom, anchorTo) : "";
+  let quote = String(selectionText ?? getSelectionText(view.state, anchorFrom, anchorTo)).trim();
   if (!hasSelection) {
     const line = doc.lineAt(anchorFrom);
     anchorFrom = line.from;
@@ -1951,7 +2031,7 @@ function createThreadFromSelection({ view, from, to, selectionText, editor: sour
     sourceContextTo: sourceContext?.to ?? anchorTo,
     sourceContextStartLine: sourceContext?.startLine ?? 0,
       sourceContextEndLine: sourceContext?.endLine ?? lines.endLine,
-      body: "",
+      body: "user ",
       title: "",
       titleAuto: true,
     resolved: false,
@@ -1973,16 +2053,9 @@ function createThreadFromSelection({ view, from, to, selectionText, editor: sour
     if (hasSelection) clearSourceSelectionAfterThreadCreate(view, anchorTo);
     pendingExpandThreadId = persistedThread.id;
     pendingFocusThreadId = persistedThread.id;
-      pendingLocatedThreadId = persistedThread.id;
+    pendingCreatedThreadId = persistedThread.id;
+    signalCommentThreadLocated(persistedThread.id, "create");
   openCommentsPanel();
-    try {
-      requestAnimationFrame(() => {
-        try { signalCommentThreadLocated(persistedThread.id, "create"); } catch {}
-      });
-    } catch {}
-  try {
-    window.zion?.notification?.show?.(t("thread.created", "Comment thread created"), { type: "success", duration: 1400 });
-  } catch {}
     return persistedThread;
 }
 
@@ -2034,7 +2107,7 @@ function createThreadFromEditor(editor = null) {
     view,
     from: sel.from,
     to: sel.to,
-    selectionText: view.state.sliceDoc(sel.from, sel.to)
+    selectionText: getSelectionText(view.state, sel.from, sel.to)
   });
 }
 
@@ -2061,6 +2134,8 @@ export function updatePanelCommentButtons() {
     const active = commentsActive && !!panelId && panelId === activePanelId;
     button.classList.toggle("is-active", active);
     button.setAttribute("aria-pressed", active ? "true" : "false");
+    button.title = active ? t("panel.close", "Hide comments") : t("panel.open", "Open comments");
+    button.setAttribute("aria-label", button.title);
   }
 }
 
@@ -2075,7 +2150,7 @@ export function mountPanelCommentButton(panelRoot) {
     button = document.createElement("button");
     button.type = "button";
     button.className = "zion-panel-comment-button";
-    button.innerHTML = '<span class="codicon codicon-comment-discussion" aria-hidden="true"></span>';
+    button.innerHTML = iconSvg("comment");
     button.title = t("panel.open", "打开评论");
     button.setAttribute("aria-label", button.title);
     button.setAttribute("aria-pressed", "false");
@@ -2085,6 +2160,11 @@ export function mountPanelCommentButton(panelRoot) {
         event.preventDefault();
         event.stopPropagation();
       } catch {}
+      if (isCommentsAuxiliaryViewActive() && String(window.zion?.panels?.getActivePanelId?.() || "") === panelId) {
+        window.zion?.auxiliaryBar?.hide?.();
+        updatePanelCommentButtons();
+        return;
+      }
       try { window.zion?.panels?.focus?.(panelId); } catch {}
       try {
         const panel = window.zion?.panels?.list?.()?.find?.((item) => String(item?.id || "") === panelId);
@@ -2296,28 +2376,22 @@ function revealThread(threadId, opts = {}) {
     ? threadId
     : readAllThreads().find((item) => item?.id === threadId) || null;
   if (!thread) return false;
-  pendingRevealThreadId = thread.id || "";
+  const navigationVersion = ++commentNavigationVersion;
   setActiveThread(thread.id);
   openCommentsPanel();
     const shouldRevealSource = opts.revealSource !== false;
   void ensureEditorForThread(thread, opts).then((editor) => {
+    if (navigationVersion !== commentNavigationVersion) return;
     rememberThreadSource(thread, editor);
       if (shouldRevealSource) {
         revealThreadAnchor(thread, { focus: opts.focus === true, editor, smooth: opts.smooth });
       }
     signalCommentThreadLocated(thread.id, "reveal");
   }).catch(() => {
+    if (navigationVersion !== commentNavigationVersion) return;
     rememberThreadSource(thread, null);
     signalCommentThreadLocated(thread.id, "reveal");
   });
-  try {
-    window.requestAnimationFrame(() => window.requestAnimationFrame(() => {
-      try {
-        const selector = `.zion-comments-row[data-thread-id="${cssEscape(thread.id)}"]`;
-        document.querySelector(selector)?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
-      } catch {}
-    }));
-  } catch {}
   return true;
 }
 
@@ -2429,13 +2503,15 @@ function installCommentAnchors(editor) {
           view.dom.appendChild(this.rail);
         } catch {}
         this.decorations = buildCommentDecorations(view, this.editor);
-          this.onViewportChanged = () => {
+          this.onViewportChanged = (update = null) => {
             try {
               this.renderRail();
               window.dispatchEvent(new CustomEvent("zion:comments-viewport-changed", {
                 detail: {
                   panelId: this.editor?.panelId || "",
-                  sessionId: getSessionId(this.editor)
+                  sessionId: getSessionId(this.editor),
+                  view: this.view,
+                  geometryChanged: !!update?.geometryChanged
                 }
               }));
             } catch {}
@@ -2505,7 +2581,7 @@ function installCommentAnchors(editor) {
           this.decorations = buildCommentDecorations(update.view, this.editor);
           this.renderRail();
         }
-          if (update.viewportChanged) this.onViewportChanged();
+          if (update.viewportChanged || update.geometryChanged) this.onViewportChanged(update);
         if (update.docChanged) {
           try { window.dispatchEvent(new CustomEvent("zion:comments-anchor-updated")); } catch {}
         }
@@ -2821,6 +2897,8 @@ function scheduleCommentSessionTailScroll(sessionId, reason = "chat-event", opts
 function createThreadEditor(container, thread, onSave, onRun, onLayoutChange, onUserInteraction) {
   let saveTimer = 0;
   let disposed = false;
+  let edited = false;
+  let hydrated = typeof thread?.body === "string";
   const keyDisposers = [];
   const panelId = `comments:${thread.id}`;
   const sessionId = getThreadSessionId(thread);
@@ -2837,8 +2915,14 @@ function createThreadEditor(container, thread, onSave, onRun, onLayoutChange, on
       core.view.dom.dataset.zionSessionPersistence = "skip";
     } catch {}
   const proxy = window.zion?.editor?.attachEditor?.(core, panelId) || null;
+  if (proxy) proxy.isDisposed = () => disposed;
   try { proxy?.setSessionId?.(sessionId); } catch {}
   const view = core.view;
+  if (pendingCreatedThreadId === thread.id) {
+    // Prepare the caret while the new row is still being mounted. Its first
+    // measured layout must already contain the input the user will type into.
+    view.dispatch({ selection: { anchor: view.state.doc.length }, scrollIntoView: false });
+  }
   try { core.addExternalExtension(EditorView.editorAttributes.of({ class: "zion-comments-thread-editor" })); } catch {}
     const clampCommentEditorScroll = () => {
       try {
@@ -2888,7 +2972,7 @@ function createThreadEditor(container, thread, onSave, onRun, onLayoutChange, on
         || !commentAnchorPreserveSessions.has(sessionId)
       ) return;
       const list = update.view?.dom?.closest?.(".zion-comments-list");
-      if (!list || !update.view?.contentDOM || !userViewportAnchor) return;
+      if (!list || list.classList.contains("is-focused") || !update.view?.contentDOM || !userViewportAnchor) return;
       requestAnimationFrame(() => {
         try {
           if (!detachedCommentTailFollowSessions.has(sessionId) || !commentAnchorPreserveSessions.has(sessionId)) return;
@@ -2915,6 +2999,9 @@ function createThreadEditor(container, thread, onSave, onRun, onLayoutChange, on
       let lastCmScrollTop = Math.round(Number(view.scrollDOM?.scrollTop) || 0);
       const createdAt = Date.now();
       const markThreadScrollIntent = () => markCommentUserScrollIntent(view.scrollDOM, 900);
+      const cancelPendingViewportRestore = () => {
+        view.scrollDOM.__zionScrollRestoreVersion = (Number(view.scrollDOM.__zionScrollRestoreVersion) || 0) + 1;
+      };
         const handleBoundaryKeydown = (event) => {
           const isBoundaryKey = event?.metaKey
             && !event.ctrlKey
@@ -3000,6 +3087,12 @@ function createThreadEditor(container, thread, onSave, onRun, onLayoutChange, on
         } catch {}
       }, { passive: true });
       view.scrollDOM?.addEventListener?.("scroll", onCmScroll, { passive: true });
+      view.dom.addEventListener("pointerdown", cancelPendingViewportRestore, true);
+      view.dom.addEventListener("keydown", cancelPendingViewportRestore, true);
+      view.dom.addEventListener("beforeinput", cancelPendingViewportRestore, true);
+      keyDisposers.push(() => view.dom.removeEventListener("pointerdown", cancelPendingViewportRestore, true));
+      keyDisposers.push(() => view.dom.removeEventListener("keydown", cancelPendingViewportRestore, true));
+      keyDisposers.push(() => view.dom.removeEventListener("beforeinput", cancelPendingViewportRestore, true));
         keyDisposers.push(() => view.scrollDOM?.removeEventListener?.("wheel", passWheelToCommentsListAtBoundary));
       keyDisposers.push(() => view.scrollDOM?.removeEventListener?.("wheel", markThreadScrollIntent));
       keyDisposers.push(() => view.scrollDOM?.removeEventListener?.("touchstart", markThreadScrollIntent));
@@ -3010,6 +3103,7 @@ function createThreadEditor(container, thread, onSave, onRun, onLayoutChange, on
     } catch {}
   try {
     core.addExternalExtension(EditorView.updateListener.of((update) => {
+      if (update.docChanged) edited = true;
         if (userViewportAnchor && update.docChanged) {
           try {
             userViewportAnchor = {
@@ -3076,8 +3170,9 @@ function createThreadEditor(container, thread, onSave, onRun, onLayoutChange, on
       {
         key: "Mod-Enter",
         run() {
+          if (commentRunOperations.get(sessionId)?.phase === "preparing") return true;
           if (isThreadStreaming(thread)) {
-            try { window.zion?.commands?.executeCommand?.("chat.stop", sessionId); } catch {}
+            stopThread(thread);
             return true;
           }
             saveIfChanged();
@@ -3089,8 +3184,8 @@ function createThreadEditor(container, thread, onSave, onRun, onLayoutChange, on
       {
         key: "Escape",
         run() {
-          if (!isThreadStreaming(thread)) return false;
-          try { window.zion?.commands?.executeCommand?.("chat.stop", sessionId); } catch {}
+          if (!isThreadStreaming(thread) && !window.zion?.state?.get?.(`chat.runs.${sessionId}`)?.waiting) return false;
+          stopThread(thread);
           return true;
         }
       },
@@ -3103,17 +3198,20 @@ function createThreadEditor(container, thread, onSave, onRun, onLayoutChange, on
       }
     ])));
   } catch {}
-  loadThreadPayload(thread).then((payload) => {
+  const ready = loadThreadPayload(thread).then((payload) => {
     if (disposed || !payload || typeof payload !== "object") return;
     const bodyText = typeof payload.body === "string" ? payload.body : "";
-    if (bodyText) {
+    if (typeof payload.body === "string" && !edited) {
       const current = view.state.doc.toString();
-      if (!current || current === initialValue) {
+      if (current === initialValue && current !== bodyText) {
         try {
             lastSavedValue = bodyText;
           view.dispatch({
             changes: { from: 0, to: view.state.doc.length, insert: bodyText },
-            selection: { anchor: bodyText.length }
+            selection: {
+              anchor: Math.min(view.state.selection.main.anchor, bodyText.length),
+              head: Math.min(view.state.selection.main.head, bodyText.length)
+            }
           });
             requestAnimationFrame(clampCommentEditorScroll);
             try { requestAnimationFrame(() => onLayoutChange?.()); } catch {}
@@ -3123,23 +3221,38 @@ function createThreadEditor(container, thread, onSave, onRun, onLayoutChange, on
     const annotations = normalizeThreadAnnotations(payload.chatAnnotations || {});
     const hasCards = annotations.tools.length > 0 || annotations.thinking.length > 0;
     if (hasCards) {
-      setSessionAnnotations(sessionId, annotations);
-      restoreSessionAnnotations(sessionId, panelId, annotations);
+      const live = getSessionAnnotations(sessionId);
+      const merged = {
+        ...annotations, ...live,
+        tools: [...new Map([...annotations.tools, ...(live.tools || [])].map(card => [card.id, card])).values()],
+        thinking: [...new Map([...annotations.thinking, ...(live.thinking || [])].map(card => [card.id, card])).values()]
+      };
+      setSessionAnnotations(sessionId, merged);
+      restoreSessionAnnotations(sessionId, panelId, merged);
     }
-  });
+  }).finally(() => { hydrated = true; });
     const handle = {
     core,
     proxy,
     view,
     panelId,
     sessionId,
+    ready,
+    flush() {
+      if (!hydrated && !edited) return;
+      if (saveTimer) window.clearTimeout(saveTimer);
+      saveIfChanged();
+      persistThreadAnnotations(sessionId);
+      const latest = readAllThreads().find(item => item.id === thread.id);
+      if (latest) schedulePersistThreadPayload(latest);
+    },
     dispose() {
       disposed = true;
       if (saveTimer) window.clearTimeout(saveTimer);
         try { saveIfChanged(); } catch {}
       try {
         const annotations = getSessionAnnotations(sessionId);
-        if (hasThreadAnnotations(annotations) || hasThreadAnnotations(thread?.chatAnnotations)) {
+        if ((hydrated || edited) && (hasThreadAnnotations(annotations) || hasThreadAnnotations(thread?.chatAnnotations))) {
           window.zion?.commands?.executeCommand?.("zion.chatCards.snapshotSession", { sessionId, panelId });
           persistThreadAnnotations(thread, getSessionAnnotations(sessionId));
         }
@@ -3234,6 +3347,7 @@ function renderCommentsPanel(container) {
 
   const disposables = [];
   let renderScheduled = false;
+  let renderForced = false;
   let lastRenderedSessionId = "";
     let lastRenderedPanelId = "";
     let syncedThreadId = "";
@@ -3242,6 +3356,11 @@ function renderCommentsPanel(container) {
       let anchoredPanelFollowThreadId = "";
       let anchoredPanelFollowSourceScrollTop = NaN;
       let anchoredPanelFollowListScrollTop = NaN;
+      let anchoredPanelFollowRowTop = NaN;
+    let viewportVersion = 0;
+    let panelRevealThreadId = "";
+    let pendingPanelFocusHandle = null;
+    let sourceLayout = null;
     let syncScheduled = false;
     let rowResizeObserver = null;
     let rowResizeAlignFrame = 0;
@@ -3253,8 +3372,14 @@ function renderCommentsPanel(container) {
       let suppressOutsideActiveClearUntil = 0;
       let suppressNextActiveRender = false;
     let filterKind = "all";
-    let historyVisible = false;
+    let focusMode = false;
+    let selectedThreadId = "";
+    let navigationThreadIds = [];
+    let updateNavigation = () => {};
+    let layoutCurrentRows = () => {};
+    let closeActionMenu = null;
     let pendingControlFocusSelector = "";
+    let controlFocusVersion = 0;
     let pendingToggleLayout = null;
     const expandedThreadIds = new Set();
       const panelTabUiState = new Map();
@@ -3306,13 +3431,15 @@ function renderCommentsPanel(container) {
           const key = getPanelTabUiKey(lastRenderedPanelId, lastRenderedSessionId);
           if (!key) return;
           const list = root.querySelector(".zion-comments-list");
-          const scrollTop = list ? Number(list.scrollTop) || 0 : Number(listScrollTop) || 0;
+          const scrollTop = list && !list.classList.contains("is-focused")
+            ? Number(list.scrollTop) || 0 : Number(listScrollTop) || 0;
           listScrollTop = scrollTop;
           lastUserListScrollTop = scrollTop;
             const previous = panelTabUiState.get(key) || {};
             const threadEditorScrollTops = { ...(previous.threadEditorScrollTops || {}) };
             for (const [threadId, handle] of editorHandles.entries()) {
               try {
+                if (!handle?.view?.dom?.isConnected) continue;
                 const value = Number(handle?.view?.scrollDOM?.scrollTop);
                   if (!Number.isFinite(value)) continue;
                   const id = String(threadId);
@@ -3322,6 +3449,8 @@ function renderCommentsPanel(container) {
               } catch {}
             }
             panelTabUiState.set(key, {
+            focusMode,
+            selectedThreadId,
             scrollTop,
             lastUserListScrollTop,
             panelFollowsSourceScroll,
@@ -3331,6 +3460,7 @@ function renderCommentsPanel(container) {
             anchoredPanelFollowThreadId,
             anchoredPanelFollowSourceScrollTop,
             anchoredPanelFollowListScrollTop,
+            anchoredPanelFollowRowTop,
               threadEditorScrollTops,
             expandedThreadIds: Array.from(expandedThreadIds)
           });
@@ -3340,6 +3470,7 @@ function renderCommentsPanel(container) {
         try {
           const state = key ? panelTabUiState.get(key) : null;
           if (!state) {
+            selectedThreadId = "";
             const sourceScrollTop = Number(activeView?.scrollDOM?.scrollTop);
             listScrollTop = Number.isFinite(sourceScrollTop) ? Math.max(0, sourceScrollTop) : 0;
             lastUserListScrollTop = listScrollTop;
@@ -3350,10 +3481,13 @@ function renderCommentsPanel(container) {
             anchoredPanelFollowThreadId = "";
             anchoredPanelFollowSourceScrollTop = NaN;
             anchoredPanelFollowListScrollTop = NaN;
+            anchoredPanelFollowRowTop = NaN;
             expandedThreadIds.clear();
             return false;
           }
           listScrollTop = Math.max(0, Number(state.scrollTop) || 0);
+          focusMode = !!state.focusMode;
+          selectedThreadId = String(state.selectedThreadId || "");
           lastUserListScrollTop = Math.max(0, Number(state.lastUserListScrollTop ?? state.scrollTop) || 0);
           panelFollowsSourceScroll = state.panelFollowsSourceScroll !== false;
           syncedThreadId = String(state.syncedThreadId || "");
@@ -3362,6 +3496,7 @@ function renderCommentsPanel(container) {
           anchoredPanelFollowThreadId = String(state.anchoredPanelFollowThreadId || "");
           anchoredPanelFollowSourceScrollTop = Number.isFinite(Number(state.anchoredPanelFollowSourceScrollTop)) ? Number(state.anchoredPanelFollowSourceScrollTop) : NaN;
           anchoredPanelFollowListScrollTop = Number.isFinite(Number(state.anchoredPanelFollowListScrollTop)) ? Number(state.anchoredPanelFollowListScrollTop) : NaN;
+          anchoredPanelFollowRowTop = Number.isFinite(state.anchoredPanelFollowRowTop) ? state.anchoredPanelFollowRowTop : NaN;
           expandedThreadIds.clear();
           for (const id of state.expandedThreadIds || []) {
             if (id) expandedThreadIds.add(String(id));
@@ -3402,17 +3537,15 @@ function renderCommentsPanel(container) {
         };
   const schedule = (opts = {}) => {
     if (disposed) return;
-      const force = !!opts.force;
-      if (!force && Date.now() < suppressPanelSyncUntil) {
-        return;
-      }
+    if (opts.force) renderForced = true;
     if (renderScheduled) return;
+    if (!renderForced && Date.now() < suppressPanelSyncUntil) return;
     renderScheduled = true;
     window.requestAnimationFrame(() => {
       renderScheduled = false;
-        if (!force && Date.now() < suppressPanelSyncUntil) {
-          return;
-        }
+      const force = renderForced;
+      renderForced = false;
+      if (disposed || (!force && Date.now() < suppressPanelSyncUntil)) return;
       render();
     });
     };
@@ -3467,14 +3600,60 @@ function renderCommentsPanel(container) {
         scheduleNext();
       };
       const scheduleRowLayout = (list, view, threads, anchorById) => {
-        if (rowResizeAlignFrame) return;
+        if (focusMode || rowResizeAlignFrame) return;
         rowResizeAlignFrame = window.requestAnimationFrame(() => {
           rowResizeAlignFrame = 0;
           if (disposed || !list?.isConnected || !root.contains(list)) return;
+          const visualAnchor = captureListVisualAnchor(list);
           alignCommentRowsToAnchors(list, view, threads, anchorById, "scheduled");
           updateCommentListScrollRange(list, view, "scheduled-range");
+          restoreListVisualAnchor(list, visualAnchor);
+          if (panelFollowsSourceScroll && !panelRevealThreadId && !pendingToggleLayout
+            && Date.now() > restoredPanelTabUiUntil) syncListToSourceViewport();
         });
       };
+    const captureListVisualAnchor = (list) => {
+      if (!list || focusMode) return null;
+      const bounds = list.getBoundingClientRect();
+      const rows = Array.from(list.querySelectorAll(".zion-comments-row"));
+      const row = rows.find(row => row.dataset.threadId === anchoredPanelFollowThreadId)
+        || rows.find(row => {
+          const rect = row.getBoundingClientRect();
+          return rect.bottom > bounds.top && rect.top < bounds.bottom;
+        });
+      return row ? { row, top: row.getBoundingClientRect().top - bounds.top } : null;
+    };
+    const restoreListVisualAnchor = (list, anchor) => {
+      if (!anchor?.row?.isConnected || panelRevealThreadId || pendingToggleLayout) return;
+      const delta = anchor.row.getBoundingClientRect().top - list.getBoundingClientRect().top - anchor.top;
+      if (Math.abs(delta) >= 1) {
+        markProgrammaticListScroll();
+        list.scrollTop += delta;
+      }
+      listScrollTop = Number(list.scrollTop) || 0;
+      lastUserListScrollTop = listScrollTop;
+    };
+    const cancelControlFocus = () => {
+      controlFocusVersion += 1;
+      pendingControlFocusSelector = "";
+    };
+    const cancelPanelReveal = () => {
+      cancelControlFocus();
+      commentNavigationVersion += 1;
+      viewportVersion += 1;
+      panelRevealThreadId = "";
+      pendingLocatedThreadId = "";
+      pendingFocusThreadId = "";
+      pendingCreatedThreadId = "";
+      pendingPanelFocusHandle = null;
+      pendingToggleLayout = null;
+      suppressPanelSyncUntil = 0;
+      root.querySelector(".zion-comments-list")?.classList.remove("is-positioning");
+      for (const handle of editorHandles.values()) {
+        const scroller = handle?.view?.scrollDOM;
+        if (scroller) scroller.__zionScrollRestoreVersion = (Number(scroller.__zionScrollRestoreVersion) || 0) + 1;
+      }
+    };
     const markProgrammaticListScroll = (duration = 180) => {
       programmaticListScrollUntil = Math.max(programmaticListScrollUntil, Date.now() + duration);
       markCommentListProgrammaticScroll(root.querySelector(".zion-comments-list"), duration);
@@ -3515,7 +3694,7 @@ function renderCommentsPanel(container) {
     };
     const syncSourceToCommentListScroll = (list) => {
       try {
-        if (!list || Date.now() <= Number(list.__zionProgrammaticScrollUntil || 0)) return;
+        if (focusMode || !list || Date.now() <= Number(list.__zionProgrammaticScrollUntil || 0)) return;
         const activeEditor = getSourceEditorForCommentsPanel();
         const activeView = activeEditor?.getView?.();
         const sessionId = getSourceSessionIdForCommentsPanel(activeEditor);
@@ -3536,12 +3715,14 @@ function renderCommentsPanel(container) {
     };
     const pausePanelSourceFollow = (reason, data = {}) => {
       try {
+        if (focusMode) return;
         if (!panelFollowsSourceScroll) return;
         panelFollowsSourceScroll = false;
         lockedSyncedThreadId = "";
           anchoredPanelFollowThreadId = "";
           anchoredPanelFollowSourceScrollTop = NaN;
           anchoredPanelFollowListScrollTop = NaN;
+          anchoredPanelFollowRowTop = NaN;
         const list = root.querySelector(".zion-comments-list");
         if (list) {
           listScrollTop = Number(list.scrollTop) || 0;
@@ -3551,6 +3732,7 @@ function renderCommentsPanel(container) {
     };
     const resumePanelSourceFollow = (reason, data = {}) => {
       try {
+        if (focusMode) return;
         const wasFollowing = panelFollowsSourceScroll;
         panelFollowsSourceScroll = true;
         suppressPanelSyncUntil = 0;
@@ -3561,6 +3743,7 @@ function renderCommentsPanel(container) {
           anchoredPanelFollowThreadId = syncedThreadId;
           anchoredPanelFollowSourceScrollTop = NaN;
           anchoredPanelFollowListScrollTop = NaN;
+          anchoredPanelFollowRowTop = NaN;
         }
         if (!data?.threadId) {
           requestAnimationFrame(() => {
@@ -3571,6 +3754,11 @@ function renderCommentsPanel(container) {
     };
       const updateActiveThreadClasses = (nextId) => {
         try {
+          if (focusMode) return;
+          if (navigationThreadIds.includes(nextId)) {
+            selectedThreadId = nextId;
+            updateNavigation();
+          }
           root.querySelectorAll(".zion-comments-row.is-active").forEach((row) => {
             if (row?.dataset?.threadId !== nextId) row.classList.remove("is-active");
           });
@@ -3586,6 +3774,9 @@ function renderCommentsPanel(container) {
           anchoredPanelFollowThreadId = id;
           anchoredPanelFollowSourceScrollTop = sourceScrollTop;
           anchoredPanelFollowListScrollTop = panelScrollTop;
+          const row = list.querySelector(`.zion-comments-row[data-thread-id="${cssEscape(id)}"]`);
+          anchoredPanelFollowRowTop = row
+            ? row.getBoundingClientRect().top - list.getBoundingClientRect().top + panelScrollTop : NaN;
           lastSourceSyncScrollTop = sourceScrollTop;
         } catch {}
       };
@@ -3602,37 +3793,45 @@ function renderCommentsPanel(container) {
       } catch {}
       const alignLocatedThreadToSourceViewport = (threadId, row) => {
         try {
+          if (focusMode) return false;
           const list = root.querySelector(".zion-comments-list");
           if (!list || !row) return false;
           const thread = readAllThreads().find((item) => item?.id === threadId) || null;
           if (!thread) return false;
-          const editor = getEditorForThread(thread) || getSourceEditorForCommentsPanel();
+          const editor = getSourceEditorForCommentsPanel();
           const view = editor?.getView?.();
+          if (editor?.panelId !== lastRenderedPanelId || getSessionId(editor) !== lastRenderedSessionId) return false;
           const anchor = view ? locateThreadAnchor(view, thread) : null;
           const scroller = view?.scrollDOM;
           if (!anchor || !scroller || typeof anchor.from !== "number") return false;
           const listRect = list.getBoundingClientRect?.();
           const rowRect = row.getBoundingClientRect?.();
           if (!listRect || !rowRect) return false;
-          const sourceCoords = view.coordsAtPos?.(anchor.from);
-          let sourceViewportTop = Number(sourceCoords?.top);
+          const sourceCoords = view.coordsAtPos?.(anchor.markerPos ?? anchor.from);
+          let sourceViewportTop = sourceCoords ? (sourceCoords.top + sourceCoords.bottom) / 2 : NaN;
           if (!Number.isFinite(sourceViewportTop)) {
-            const block = view.lineBlockAt?.(anchor.from);
             const scrollerRect = scroller.getBoundingClientRect?.();
-            const sourceTop = Number(block?.top) - Number(scroller.scrollTop || 0);
-            sourceViewportTop = Number(scrollerRect?.top) + sourceTop;
+            sourceViewportTop = Number(scrollerRect?.top) + getCommentAnchorY(view, anchor, thread.startLine) - Number(scroller.scrollTop || 0);
           }
           if (!Number.isFinite(sourceViewportTop)) return false;
-          const desiredTop = sourceViewportTop - Number(listRect.top || 0);
+          const headerRect = row.querySelector(".zion-comments-editor-header")?.getBoundingClientRect();
+          const headerOffset = headerRect ? headerRect.top - rowRect.top + headerRect.height / 2 : 18;
+          const desiredTop = sourceViewportTop - Number(listRect.top || 0) - headerOffset;
           const rowTopInList = Number(rowRect.top || 0) - Number(listRect.top || 0);
-          const maxVisibleTop = Math.max(0, list.clientHeight - Math.min(rowRect.height || row.offsetHeight || 0, list.clientHeight));
+          // Reserve a stable input area. Loading a long discussion must not
+          // change the reveal target just because its total height changed.
+          const maxVisibleTop = Math.max(0, list.clientHeight - Math.min(180, list.clientHeight * 0.4));
           const visibleTop = Math.max(0, Math.min(desiredTop, maxVisibleTop));
           const maxScroll = Math.max(0, (list.scrollHeight || 0) - (list.clientHeight || 0));
           const nextScrollTop = Math.max(0, Math.min(maxScroll, Math.round((list.scrollTop || 0) + rowTopInList - visibleTop)));
-          markProgrammaticListScroll(260);
-          list.scrollTop = nextScrollTop;
+          if (Math.abs((Number(list.scrollTop) || 0) - nextScrollTop) >= 1) {
+            markProgrammaticListScroll(260);
+            list.scrollTop = nextScrollTop;
+          }
           listScrollTop = nextScrollTop;
           lastUserListScrollTop = nextScrollTop;
+          lockedSyncedThreadId = threadId;
+          panelFollowsSourceScroll = true;
             captureAnchoredPanelFollowBaseline(threadId, list, view);
             suppressPanelSyncUntil = 0;
           return true;
@@ -3646,10 +3845,18 @@ function renderCommentsPanel(container) {
           if (!id) return false;
           const row = root.querySelector(`.zion-comments-row[data-thread-id="${cssEscape(id)}"]`);
           if (!row) return false;
+          if (focusMode) return true;
           const aligned = alignLocatedThreadToSourceViewport(id, row);
           if (!aligned) {
-            markProgrammaticListScroll(260);
-            row.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+            const list = root.querySelector(".zion-comments-list");
+            const bounds = list.getBoundingClientRect();
+            const rect = row.getBoundingClientRect();
+            const delta = rect.top < bounds.top ? rect.top - bounds.top
+              : Math.max(0, rect.top - (bounds.bottom - 100));
+            if (Math.abs(delta) >= 1) {
+              markProgrammaticListScroll(260);
+              list.scrollTop += delta;
+            }
               const thread = readAllThreads().find((item) => item?.id === id) || null;
               const editor = thread ? (getEditorForThread(thread) || getSourceEditorForCommentsPanel()) : getSourceEditorForCommentsPanel();
               captureAnchoredPanelFollowBaseline(id, root.querySelector(".zion-comments-list"), editor?.getView?.());
@@ -3676,6 +3883,17 @@ function renderCommentsPanel(container) {
         const onThreadLocated = (event) => {
           const threadId = String(event?.detail?.threadId || "");
           if (!threadId) return;
+          if (event?.detail?.source === "create") {
+            cancelControlFocus();
+            viewportVersion += 1;
+          } else {
+            cancelPanelReveal();
+          }
+          panelRevealThreadId = threadId;
+          pendingToggleLayout = null;
+          suppressPanelSyncUntil = 0;
+          restoredPanelTabUiUntil = 0;
+          selectedThreadId = threadId;
           resumePanelSourceFollow(`external:${String(event?.detail?.source || "located")}`, { threadId });
           updateActiveThreadClasses(threadId);
           pendingLocatedThreadId = threadId;
@@ -3693,7 +3911,8 @@ function renderCommentsPanel(container) {
     const isCommentEditorHandleStreaming = (handle) => {
       try {
         const sessionId = String(handle?.sessionId || "");
-        return !!(sessionId && window.zion?.state?.get?.(`chat.runs.${sessionId}`)?.streaming);
+        return !!(sessionId && (commentRunOperations.has(sessionId)
+          || window.zion?.state?.get?.(`chat.runs.${sessionId}`)?.streaming));
       } catch {
         return false;
       }
@@ -3764,6 +3983,9 @@ function renderCommentsPanel(container) {
       })); } catch {}
   const refreshRunAction = (payload) => {
     if (disposed) return;
+    if (payload?.sessionId?.startsWith("comment:") && payload.error) {
+      commentRunErrors.set(payload.sessionId, String(payload.error?.message || payload.error));
+    }
       for (const update of updateRunActions.values()) {
         try { update?.(payload); } catch {}
       }
@@ -3772,12 +3994,17 @@ function renderCommentsPanel(container) {
   try { disposables.push(window.zion?.events?.on?.("chat/runStarted", refreshRunAction)); } catch {}
   try { disposables.push(window.zion?.events?.on?.("chat/runFinished", refreshRunAction)); } catch {}
   try { disposables.push(window.zion?.events?.on?.("chat/aborted", refreshRunAction)); } catch {}
+  try { disposables.push(window.zion?.events?.on?.("chat/runWaiting", refreshRunAction)); } catch {}
   try { disposables.push(window.zion?.events?.on?.("chat/runError", refreshRunAction)); } catch {}
+  try { disposables.push(window.zion?.events?.on?.(COMMENT_RUN_STATE_EVENT, refreshRunAction)); } catch {}
   try { disposables.push(window.zion?.events?.on?.("i18n/changed", schedule)); } catch {}
     const scheduleViewportSync = (event) => {
-      if (disposed || syncScheduled) return;
+      if (disposed || focusMode || syncScheduled) return;
       const eventSessionId = String(event?.detail?.sessionId || "");
       if (eventSessionId && lastRenderedSessionId && eventSessionId !== lastRenderedSessionId) return;
+      const eventPanelId = String(event?.detail?.panelId || "");
+      if (eventPanelId && eventPanelId !== lastRenderedPanelId) return;
+      if (event?.detail?.view && event.detail.view !== sourceLayout?.view) return;
       const commentList = root.querySelector(".zion-comments-list");
       const panelUserIntentActive = isCommentPanelUserScrollActive(commentList);
       if (Date.now() <= programmaticSourceScrollUntil) {
@@ -3786,13 +4013,18 @@ function renderCommentsPanel(container) {
       if (panelUserIntentActive) {
         return;
       }
+      if (event?.detail?.geometryChanged && sourceLayout) {
+        scheduleRowLayout(commentList, sourceLayout.view, sourceLayout.threads, sourceLayout.anchorById);
+      }
       if (!panelFollowsSourceScroll) {
         panelFollowsSourceScroll = true;
         suppressPanelSyncUntil = 0;
       }
       syncScheduled = true;
+      const sourceKey = getPanelTabUiKey(lastRenderedPanelId, lastRenderedSessionId);
       window.requestAnimationFrame(() => {
         syncScheduled = false;
+        if (sourceKey !== getPanelTabUiKey(lastRenderedPanelId, lastRenderedSessionId)) return;
         syncListToSourceViewport();
       });
     };
@@ -3804,6 +4036,7 @@ function renderCommentsPanel(container) {
       try {
         if (!target) return false;
         if (root.contains(target)) return true;
+        if (target.closest?.(".zion-comments-overlay")) return true;
         return !!target.closest?.(".zion-comment-range[data-comment-id], .zion-comment-anchor");
       } catch {
         return false;
@@ -3811,8 +4044,13 @@ function renderCommentsPanel(container) {
     };
     const clearActiveThreadOnOutsideFocus = (event) => {
       if (disposed) return;
+      // A new pointer action or editor focus supersedes a queued button focus,
+      // including actions inside this panel or a newly opened menu.
+      if (event?.type === "pointerdown" || event?.target?.closest?.(".cm-editor, .zion-comments-overlay")
+        || !isCommentFocusTarget(event?.target)) cancelControlFocus();
       if (isCommentFocusTarget(event?.target)) return;
-      if (Date.now() < suppressOutsideActiveClearUntil) return;
+      if (event?.type === "focusin" && Date.now() < suppressOutsideActiveClearUntil) return;
+      cancelPanelReveal();
       try {
         const activeThread = getActiveThread();
         const activeSessionId = activeThread ? getThreadSessionId(activeThread) : "";
@@ -3834,29 +4072,6 @@ function renderCommentsPanel(container) {
         dispose: () => {
           document.removeEventListener("pointerdown", clearActiveThreadOnOutsideFocus, true);
           document.removeEventListener("focusin", clearActiveThreadOnOutsideFocus, true);
-        }
-      });
-    } catch {}
-    const closeHistoryPopover = (event) => {
-      if (!historyVisible) return;
-      if (event?.type === "keydown") {
-        if (event.key !== "Escape") return;
-        event.preventDefault();
-        event.stopPropagation();
-        pendingControlFocusSelector = ".js-comments-history";
-      } else if (event?.target && root.querySelector(".zion-comments-header")?.contains?.(event.target)) {
-        return;
-      }
-      historyVisible = false;
-      schedule({ force: true });
-    };
-    try {
-      document.addEventListener("pointerdown", closeHistoryPopover, true);
-      document.addEventListener("keydown", closeHistoryPopover, true);
-      disposables.push({
-        dispose: () => {
-          document.removeEventListener("pointerdown", closeHistoryPopover, true);
-          document.removeEventListener("keydown", closeHistoryPopover, true);
         }
       });
     } catch {}
@@ -3900,6 +4115,7 @@ function renderCommentsPanel(container) {
   return {
     dispose() {
       disposed = true;
+      closeActionMenu?.();
       cancelDeferredEditorMounts();
       try { rowResizeObserver?.disconnect?.(); } catch {}
       if (rowResizeAlignFrame) {
@@ -3917,6 +4133,9 @@ function renderCommentsPanel(container) {
 
   function render() {
     if (disposed) return;
+    let renderViewportVersion = ++viewportVersion;
+    closeActionMenu?.();
+    closeActionMenu = null;
     cancelDeferredEditorMounts();
     try { rowResizeObserver?.disconnect?.(); } catch {}
     rowResizeObserver = null;
@@ -3925,9 +4144,10 @@ function renderCommentsPanel(container) {
       rowResizeAlignFrame = 0;
     }
     const previousList = root.querySelector(".zion-comments-list");
+    const switchingFocusMode = previousList && previousList.classList.contains("is-focused") !== focusMode;
     const previousVisualAnchor = (() => {
       try {
-        if (!previousList) return null;
+        if (focusMode || !previousList || previousList.classList.contains("is-focused")) return null;
         const listRect = previousList.getBoundingClientRect();
         const rows = Array.from(previousList.querySelectorAll(".zion-comments-row[data-thread-id]"));
         const preferredRow = pendingToggleLayout?.threadId
@@ -3947,7 +4167,7 @@ function renderCommentsPanel(container) {
         return null;
       }
     })();
-    if (previousList) listScrollTop = previousList.scrollTop;
+    if (previousList && !previousList.classList.contains("is-focused")) listScrollTop = previousList.scrollTop;
       if (previousList) saveCurrentPanelTabUiState();
     const activeEditor = getSourceEditorForCommentsPanel();
     const activeView = activeEditor?.getView?.();
@@ -3956,22 +4176,38 @@ function renderCommentsPanel(container) {
       const nextUiKey = getPanelTabUiKey(panelId, sessionId);
       const prevUiKey = getPanelTabUiKey(lastRenderedPanelId, lastRenderedSessionId);
       const switchingPanelTab = !!prevUiKey && nextUiKey !== prevUiKey;
+      if (switchingPanelTab) {
+        const incomingThread = readAllThreads().find(item => item.id === pendingLocatedThreadId);
+        const incoming = incomingThread && getThreadSourceSessionId(incomingThread) === String(sessionId || "")
+          ? { located: pendingLocatedThreadId, focus: pendingFocusThreadId, created: pendingCreatedThreadId } : null;
+        cancelPanelReveal();
+        if (incoming) {
+          pendingLocatedThreadId = incoming.located;
+          pendingFocusThreadId = incoming.focus;
+          pendingCreatedThreadId = incoming.created;
+          panelRevealThreadId = incoming.located;
+        }
+        renderViewportVersion = viewportVersion;
+      }
         const restoredPanelTabUiThisRender = switchingPanelTab && restorePanelTabUiState(nextUiKey, activeView);
     lastRenderedSessionId = String(sessionId || "");
       lastRenderedPanelId = panelId;
+    const focusedEditor = !switchingPanelTab && !pendingFocusThreadId && !pendingControlFocusSelector
+      ? Array.from(editorHandles.values()).find(handle => handle?.view?.contentDOM === document.activeElement)
+      : null;
+    const focusScrollSnapshot = focusedEditor?.view.scrollSnapshot();
+    const focusedSelection = focusedEditor?.view.state.selection;
     let threads = getThreadsForSession(sessionId);
-      if (recentLocatedThreadId && !threads.some((item) => item?.id === recentLocatedThreadId)) {
-        recentLocatedThreadId = "";
-      }
       const preservedEditors = disposeCommentEditors({
         preserveStreaming: true,
         preserveThreadIds: new Set(
           threads
-            .filter((item) => expandedThreadIds.has(item.id))
+            .filter((item) => focusMode || previousList?.classList.contains("is-focused") || expandedThreadIds.has(item.id))
             .map((item) => item.id)
         )
       });
     root.replaceChildren();
+    root.classList.toggle("is-focused", focusMode);
 
     const anchorById = new Map();
       const sourceDocText = activeView?.state?.doc?.toString?.() || "";
@@ -3982,181 +4218,126 @@ function renderCommentsPanel(container) {
         );
     }
     threads = sortThreadsByDocumentOrder(threads, anchorById);
+    sourceLayout = { view: activeView, doc: activeView?.state?.doc, threads, anchorById };
     const stateActive = getActiveThread();
     const active = stateActive && threads.some((item) => item.id === stateActive.id) ? stateActive : null;
     const allThreads = threads;
     const openCount = allThreads.filter((item) => !item.resolved).length;
-      const streamingCount = allThreads.filter((item) => !item.resolved && isThreadStreaming(item)).length;
-      const completedCount = allThreads.filter((item) => {
-        if (item.resolved || isThreadStreaming(item)) return false;
-        return !!String(item.summary || item.body || "").trim();
-      }).length;
-      const resolvedCount = allThreads.filter((item) => !!item.resolved).length;
+    const resolvedCount = allThreads.length - openCount;
+    // Opening a source anchor must reveal its comment even in another filter.
+    const requestedThread = allThreads.find((item) => item.id === (
+      pendingFocusThreadId || pendingExpandThreadId || pendingLocatedThreadId
+    ));
+    if (requestedThread && filterKind !== "all") {
+      filterKind = requestedThread.resolved ? "resolved" : "open";
+    }
     const filteredThreads = allThreads.filter((item) => {
-      const anchor = anchorById.get(item.id);
-        if (filterKind === "streaming") return !item.resolved && isThreadStreaming(item);
-        if (filterKind === "completed") {
-          return !item.resolved && !isThreadStreaming(item) && !!String(item.summary || item.body || "").trim();
-        }
+      if (filterKind === "open") return !item.resolved;
+      if (filterKind === "resolved") return !!item.resolved;
       return true;
     });
-    const navigateThread = (direction) => {
-      if (!filteredThreads.length) return;
-      const activeId = String(active?.id || syncedThreadId || "");
-      let currentIndex = filteredThreads.findIndex((item) => String(item.id) === activeId);
-      if (currentIndex < 0) currentIndex = direction > 0 ? -1 : 0;
-      const nextIndex = (currentIndex + direction + filteredThreads.length) % filteredThreads.length;
-      const next = filteredThreads[nextIndex];
-      if (!next?.id) return;
-      historyVisible = false;
-      suppressPanelSyncUntil = 0;
-      syncedThreadId = next.id;
-      lockedSyncedThreadId = next.id;
-      lastSourceSyncScrollTop = NaN;
-      pendingRevealThreadId = next.id;
-      pendingLocatedThreadId = next.id;
-      setActiveThread(next.id);
-      try {
-        const editor = getEditorForThread(next) || activeEditor || getSourceEditorForCommentsPanel();
-        revealThreadAnchor(next, { focus: false, editor, smooth: false });
-      } catch {}
-      schedule({ force: true });
-    };
-
+    const previousIndex = Math.max(0, navigationThreadIds.indexOf(selectedThreadId));
+    navigationThreadIds = filteredThreads.map((item) => item.id);
+    if (requestedThread) selectedThreadId = requestedThread.id;
+    if (!navigationThreadIds.includes(selectedThreadId)) {
+      selectedThreadId = navigationThreadIds.includes(active?.id)
+        ? active.id : navigationThreadIds[Math.min(previousIndex, navigationThreadIds.length - 1)] || "";
+    }
     const header = document.createElement("div");
     header.className = "zion-comments-header";
-    const historyItems = allThreads.map((item) => {
-      const anchor = anchorById.get(item.id);
-      const status = item.resolved ? "resolved" : !anchor ? "lost" : getThreadRunStatus(item);
-      const dotClass = status === "resolved" ? "is-resolved" : status === "lost" ? "is-lost" : `is-${status}`;
-      const lineText = anchor ? `L${anchor.startLine + 1}${anchor.endLine > anchor.startLine ? `-${anchor.endLine + 1}` : ""}` : t("threadStatus.lost", "Anchor missing");
-      const title = compactText(item.title || item.quote || item.anchorText || t("row.fallback", "Comment"), 64);
-      return `
-          <button class="zion-comments-popover-item is-${dotClass.replace("is-", "")}" data-thread-id="${escapeHtml(item.id)}" type="button" title="${escapeHtml(t("history.jump", "Jump to comment"))}">
-          <span class="zion-comments-popover-dot ${dotClass}"></span>
-          <span class="zion-comments-popover-item-text">
-            <span class="zion-comments-popover-item-title">${escapeHtml(title)}</span>
-            <span class="zion-comments-popover-item-meta">${escapeHtml(`${lineText} · ${threadRunStatusTitle(status)}`)}</span>
-          </span>
-            <span class="zion-comments-popover-item-jump" aria-hidden="true">${iconSvg("chevron")}</span>
-        </button>`;
-    }).join("");
+    const filters = [
+      ["all", t("filter.all", "All comments"), allThreads.length],
+      ["open", t("filter.open", "Open comments"), openCount],
+      ["resolved", t("filter.resolved", "Resolved comments"), resolvedCount]
+    ];
+    const currentFilter = filters.find(([key]) => key === filterKind) || filters[0];
     header.innerHTML = `
-      <div class="zion-comments-header-left">
-        <button class="zion-comments-hdr-btn js-comments-history${historyVisible ? " is-active" : ""}" type="button" title="${escapeHtml(t("title", "Comments"))}" aria-haspopup="true" aria-expanded="${historyVisible ? "true" : "false"}">
-          ${iconSvg("history")}
-        </button>
-        <button class="zion-comments-hdr-btn js-comments-prev" type="button" title="${escapeHtml(t("nav.previous", "Previous comment"))}"${filteredThreads.length ? "" : " disabled"}>
-          ${iconSvg("previous")}
-        </button>
-        <button class="zion-comments-hdr-btn js-comments-next" type="button" title="${escapeHtml(t("nav.next", "Next comment"))}"${filteredThreads.length ? "" : " disabled"}>
-          ${iconSvg("next")}
-        </button>
-          <span class="zion-comments-count${openCount ? " is-open" : ""}" title="${escapeHtml(t("stats.open", "{count} open", { count: openCount }))}">${escapeHtml(String(openCount))}</span>
-      </div>
-      <div class="zion-comments-header-right">
-        <button class="zion-comments-hdr-btn js-comments-collapse-all" type="button" title="${escapeHtml(t("thread.collapse", "Collapse editor"))}">
-          ${iconSvg("fold")}
-        </button>
-        <button class="zion-comments-hdr-btn js-comments-expand-all" type="button" title="${escapeHtml(t("thread.expand", "Expand editor"))}">
-          ${iconSvg("unfold")}
-          </button>
-        </div>
-        <div class="zion-comments-stats" role="group" aria-label="${escapeHtml(t("header.subtitle", "Anchored comments in the source document"))}">
-          <button class="zion-comments-stat${filterKind === "all" ? " is-active" : ""}" data-stat-filter="all" type="button">
-            <strong>${escapeHtml(String(allThreads.length))}</strong><span>${escapeHtml(t("stats.all", "All {count}", { count: allThreads.length }).replace(String(allThreads.length), "").trim())}</span>
-          </button>
-          <button class="zion-comments-stat${streamingCount ? " is-streaming" : ""}${filterKind === "streaming" ? " is-active" : ""}" data-stat-filter="streaming" type="button" ${streamingCount ? "" : "disabled"}>
-            <strong>${escapeHtml(String(streamingCount))}</strong><span>${escapeHtml(t("stats.streaming", "{count} answering", { count: streamingCount }).replace(String(streamingCount), "").trim())}</span>
-          </button>
-          <button class="zion-comments-stat${filterKind === "completed" ? " is-active" : ""}" data-stat-filter="completed" type="button" ${completedCount ? "" : "disabled"}>
-            <strong>${escapeHtml(String(completedCount))}</strong><span>${escapeHtml(t("stats.completed", "{count} completed", { count: completedCount }).replace(String(completedCount), "").trim())}</span>
-          </button>
-          <button class="zion-comments-stat${filterKind === "resolved" ? " is-active" : ""}" data-stat-filter="resolved" type="button" ${resolvedCount ? "" : "disabled"}>
-            <strong>${escapeHtml(String(resolvedCount))}</strong><span>${escapeHtml(t("stats.resolved", "{count} resolved", { count: resolvedCount }).replace(String(resolvedCount), "").trim())}</span>
-          </button>
-        </div>`;
+      <button class="zion-comments-filter-trigger js-comments-filter" type="button" aria-haspopup="menu" aria-expanded="false" aria-label="${escapeHtml(t("filter.label", "Comment status"))}: ${escapeHtml(currentFilter[1])} ${currentFilter[2]}">
+        <span>${escapeHtml(currentFilter[1])}</span>
+        ${iconSvg("down")}
+      </button>`;
     root.appendChild(header);
-    const popover = document.createElement("div");
-    popover.className = `zion-comments-popover${historyVisible ? " is-visible" : ""}`;
-    popover.setAttribute("aria-label", t("history.jump", "Jump to comment"));
-    popover.innerHTML = `
-      <div class="zion-comments-popover-head">
-          <div>
-            <strong>${escapeHtml(t("title", "Comments"))}</strong>
-            <span>${escapeHtml(t("header.subtitle", "Anchored comments in the source document"))}</span>
-          </div>
-          <span class="zion-comments-popover-total">${escapeHtml(`${allThreads.length}`)}</span>
-      </div>
-        <div class="zion-comments-popover-list">${historyItems || `<div class="zion-comments-popover-empty">${escapeHtml(allThreads.length ? t("history.emptyFiltered", "No comments match this filter") : t("empty.title", "No comment threads yet"))}</div>`}</div>`;
-    header.appendChild(popover);
-    header.querySelector(".js-comments-history")?.addEventListener("click", (event) => {
-      event.stopPropagation();
-      historyVisible = !historyVisible;
-      pendingControlFocusSelector = historyVisible
-        ? ".zion-comments-popover-item"
-        : ".js-comments-history";
-      schedule({ force: true });
-    });
-    header.querySelector(".js-comments-prev")?.addEventListener("click", (event) => {
-      event.stopPropagation();
-      pendingControlFocusSelector = ".js-comments-prev";
-      resumePanelSourceFollow("nav-previous");
-      navigateThread(-1);
-    });
-    header.querySelector(".js-comments-next")?.addEventListener("click", (event) => {
-      event.stopPropagation();
-      pendingControlFocusSelector = ".js-comments-next";
-      resumePanelSourceFollow("nav-next");
-      navigateThread(1);
-    });
-    header.querySelector(".js-comments-collapse-all")?.addEventListener("click", (event) => {
-      event.stopPropagation();
-      pendingControlFocusSelector = ".js-comments-collapse-all";
-      expandedThreadIds.clear();
-          saveCurrentPanelTabUiState();
-      schedule({ force: true });
-    });
-    header.querySelector(".js-comments-expand-all")?.addEventListener("click", (event) => {
-      event.stopPropagation();
-      pendingControlFocusSelector = ".js-comments-expand-all";
-      for (const item of filteredThreads) expandedThreadIds.add(item.id);
-          saveCurrentPanelTabUiState();
-      schedule({ force: true });
-    });
-      header.querySelectorAll(".zion-comments-stat[data-stat-filter]").forEach((button) => {
-        button.addEventListener("click", (event) => {
-          event.stopPropagation();
-          if (button.disabled) return;
-          filterKind = String(button.dataset.statFilter || "all");
-          historyVisible = false;
-          pendingControlFocusSelector = `.zion-comments-stat[data-stat-filter="${cssEscape(filterKind)}"]`;
+    const togglePopup = (trigger, createPopup) => {
+      const wasOpen = trigger.getAttribute("aria-expanded") === "true";
+      closeActionMenu?.();
+      closeActionMenu = null;
+      if (!wasOpen) closeActionMenu = createPopup(trigger);
+    };
+    const filterButton = header.querySelector(".js-comments-filter");
+    filterButton.addEventListener("click", () => {
+      togglePopup(filterButton, (trigger) => showCommentActionMenu(trigger, filters.map(([key, label, count]) => ({
+        title: label, count, checked: filterKind === key, filterKey: key,
+        description: key === "resolved" ? t("filter.resolvedHint", "Keep discussions, hide source markers") : "",
+        run: () => {
+          cancelPanelReveal();
+          filterKind = key;
+          pendingControlFocusSelector = ".js-comments-filter";
           schedule({ force: true });
-      });
+        }
+      }))));
     });
-    header.querySelectorAll(".zion-comments-popover-item[data-thread-id]").forEach((button) => {
-      button.addEventListener("click", (event) => {
-        event.stopPropagation();
-        const id = String(button.dataset.threadId || "");
-        historyVisible = false;
-        resumePanelSourceFollow("history-item", { threadId: id });
-        setActiveThread(id);
-        pendingRevealThreadId = id;
-        pendingLocatedThreadId = id;
-        schedule({ force: true });
-      });
-    });
-
+    const navigation = document.createElement("div");
+    navigation.className = "zion-comments-navigation zion-comments-actions";
+    const position = document.createElement("span");
+    position.className = "zion-comments-position";
+    position.setAttribute("role", "status");
+    const navigate = (delta) => {
+      const index = navigationThreadIds.indexOf(selectedThreadId);
+      const nextId = navigationThreadIds[index + delta];
+      if (!nextId) return;
+      cancelPanelReveal();
+      selectedThreadId = nextId;
+      setActiveThread(nextId);
+      if (!focusMode) {
+        expandedThreadIds.add(nextId);
+        pendingLocatedThreadId = nextId;
+      }
+      pendingControlFocusSelector = delta < 0 ? ".js-comments-previous" : ".js-comments-next";
+      suppressPanelSyncUntil = 0;
+      schedule({ force: true });
+    };
+    const previousButton = makeAction("previous", () => navigate(-1), "", t("panel.previous", "Previous comment"));
+    previousButton.classList.add("js-comments-previous");
+    const nextButton = makeAction("next", () => navigate(1), "", t("panel.next", "Next comment"));
+    nextButton.classList.add("js-comments-next");
+    const toggleFocusMode = (threadId, focusSelector) => {
+      saveCurrentPanelTabUiState();
+      cancelPanelReveal();
+      selectedThreadId = threadId;
+      focusMode = !focusMode;
+      if (threadId) setActiveThread(threadId);
+      pendingToggleLayout = null;
+      suppressPanelSyncUntil = 0;
+      // Returning to the list restores its position, independent of source scrolling.
+      restoredPanelTabUiUntil = Date.now() + 1200;
+      pendingControlFocusSelector = focusSelector;
+      schedule({ force: true });
+    };
+    updateNavigation = () => {
+      const index = navigationThreadIds.indexOf(selectedThreadId);
+      position.textContent = `${index + 1} / ${navigationThreadIds.length}`;
+      position.setAttribute("aria-label", t("panel.position", `Comment ${index + 1} of ${navigationThreadIds.length}`, {
+        index: index + 1, count: navigationThreadIds.length
+      }));
+      previousButton.disabled = index <= 0;
+      nextButton.disabled = index < 0 || index >= navigationThreadIds.length - 1;
+    };
+    updateNavigation();
+    navigation.append(position, previousButton, nextButton);
+    header.appendChild(navigation);
     const body = document.createElement("div");
     body.className = "zion-comments-body";
     root.appendChild(body);
 
     const list = document.createElement("div");
-    list.className = "zion-comments-list";
+    list.className = `zion-comments-list${focusMode ? " is-focused" : ""}`;
+    layoutCurrentRows = () => scheduleRowLayout(list, activeView, threads, anchorById);
     const markListScrollIntent = () => {
+      cancelPanelReveal();
+      if (focusMode) return;
       markCommentUserScrollIntent(list, 900);
       programmaticListScrollUntil = 0;
-      recentLocatedThreadId = "";
+      pausePanelSourceFollow("comment-panel-scroll");
     };
     const markListKeyScrollIntent = (event) => {
       try {
@@ -4177,7 +4358,8 @@ function renderCommentsPanel(container) {
         // Preserve ownership for one continuous gesture. A fresh wheel gesture
         // over an editor deliberately belongs to that editor; any gesture that
         // began outside belongs to the panel even after crossing an editor.
-        if (!ownerActive) list.__zionWheelOwner = startedInEditor ? "editor" : "panel";
+        if (focusMode) list.__zionWheelOwner = "editor";
+        else if (!ownerActive) list.__zionWheelOwner = startedInEditor ? "editor" : "panel";
         else if (!startedInEditor) list.__zionWheelOwner = "panel";
         list.__zionWheelOwnerUntil = nowTs + COMMENT_WHEEL_GESTURE_IDLE_MS;
       } catch {}
@@ -4193,6 +4375,7 @@ function renderCommentsPanel(container) {
       } catch {}
     }, { passive: true });
     list.onscroll = () => {
+      if (focusMode) return;
       const nextTop = Number(list.scrollTop) || 0;
       listScrollTop = nextTop;
       const programmaticUntil = Math.max(
@@ -4201,8 +4384,7 @@ function renderCommentsPanel(container) {
       );
       const hasUserIntent = Date.now() <= Number(list.__zionUserScrollIntentUntil || 0);
       const scrollDelta = Math.abs(nextTop - lastUserListScrollTop);
-      const looksLikeProgrammaticJump = scrollDelta > Math.max(80, (list.clientHeight || 0) * 0.25);
-      if (hasUserIntent && !looksLikeProgrammaticJump && Date.now() > programmaticUntil && scrollDelta >= 2) {
+      if (hasUserIntent && Date.now() > programmaticUntil && scrollDelta >= 2) {
         syncSourceToCommentListScroll(list);
       }
       lastUserListScrollTop = nextTop;
@@ -4218,12 +4400,32 @@ function renderCommentsPanel(container) {
     if (allThreads.length && !filteredThreads.length) {
       const empty = document.createElement("div");
       empty.className = "zion-comments-empty";
-      empty.innerHTML = `<div class="zion-comments-empty-title">${escapeHtml(t("empty.title", "No comment threads yet"))}</div><div>${escapeHtml(t("header.subtitle", "Anchored comments in the source document"))}</div>`;
+      empty.innerHTML = `<div class="zion-comments-empty-title">${escapeHtml(t("filter.empty", "No comments match this filter"))}</div>`;
+      const showAll = document.createElement("button");
+      showAll.type = "button";
+      showAll.className = "zion-comments-empty-action";
+      showAll.textContent = t("filter.showAll", "Show all comments");
+      showAll.onclick = () => {
+        cancelPanelReveal();
+        filterKind = "all";
+        pendingControlFocusSelector = ".js-comments-filter";
+        schedule({ force: true });
+      };
+      empty.appendChild(showAll);
       list.appendChild(empty);
+    }
+    if (focusMode && !filteredThreads.length) {
+      const exitFocus = document.createElement("button");
+      exitFocus.type = "button";
+      exitFocus.className = "zion-comments-empty-action js-comments-exit-focus";
+      exitFocus.textContent = t("panel.exitFocus", "Exit focus mode");
+      exitFocus.onclick = () => toggleFocusMode(selectedThreadId, ".js-comments-filter");
+      list.querySelector(".zion-comments-empty")?.appendChild(exitFocus);
     }
     const deferredEditorMounts = [];
     const eagerExpandedThreadId = String(
-      pendingFocusThreadId
+      (focusMode && selectedThreadId)
+      || pendingFocusThreadId
       || (
         active?.id
         && (expandedThreadIds.has(active.id) || pendingExpandThreadId === active.id)
@@ -4251,16 +4453,18 @@ function renderCommentsPanel(container) {
       )?.id
       || ""
     );
-    for (const item of filteredThreads) {
+    const visibleThreads = focusMode
+      ? filteredThreads.filter((item) => item.id === selectedThreadId) : filteredThreads;
+    for (const item of visibleThreads) {
       const anchor = anchorById.get(item.id);
         const status = item.resolved ? "resolved" : !anchor ? "lost" : "open";
-      const isActive = item.id === active?.id;
+      const isActive = item.id === (focusMode ? selectedThreadId : active?.id);
         const isSynced = item.id === syncedThreadId;
         if (pendingExpandThreadId === item.id) {
-          expandedThreadIds.add(item.id);
+          if (!focusMode) expandedThreadIds.add(item.id);
           pendingExpandThreadId = "";
         }
-        const isExpanded = expandedThreadIds.has(item.id);
+        const isExpanded = focusMode || expandedThreadIds.has(item.id);
       const row = document.createElement("article");
       row.dataset.threadId = item.id;
         row.className = `zion-comments-row zion-comments-card is-${status}${isActive ? " is-active" : ""}${isSynced ? " is-synced" : ""}${isExpanded ? " is-expanded" : ""}${item.resolved ? " is-resolved" : ""}${!anchor ? " is-orphan" : ""}`;
@@ -4271,16 +4475,23 @@ function renderCommentsPanel(container) {
           const nowTs = Date.now();
           if (nowTs - lastItemRevealAt < 80) return;
           lastItemRevealAt = nowTs;
+          cancelPanelReveal();
           resumePanelSourceFollow("comment-item-reveal-source", { threadId: item.id });
           suppressPanelSyncUntil = 0;
           suppressOutsideActiveClearUntil = Date.now() + 700;
-          focusEditorSource(item, { reveal: true });
-          requestAnimationFrame(() => {
-            const sourceEditor = getEditorForThread(item);
-            revealThreadAnchor(item, { focus: true, editor: sourceEditor, smooth: false });
-              requestAnimationFrame(() => {
-                try { alignLocatedThreadToSourceViewport(item.id, row); } catch {}
-              });
+          const navigationVersion = commentNavigationVersion;
+          const sourceControlFocusVersion = controlFocusVersion;
+          // Activating the source and positioning its anchor have one owner.
+          // The callback also runs after an asynchronous source-tab activation.
+          focusEditorSource(item, {
+            reveal: false,
+            isCurrent: () => !disposed && navigationVersion === commentNavigationVersion
+              && sourceControlFocusVersion === controlFocusVersion,
+            onFocused: (sourceEditor) => {
+              if (disposed || navigationVersion !== commentNavigationVersion) return;
+              revealThreadAnchor(item, { focus: false, editor: sourceEditor, smooth: false });
+              signalCommentThreadLocated(item.id, "comment-item");
+            }
           });
         };
         row.addEventListener("pointerdown", (event) => {
@@ -4316,7 +4527,7 @@ function renderCommentsPanel(container) {
           quote.title = t("thread.revealSource", "Reveal source");
         quote.innerHTML = `
           ${renderThreadStatusDot(item)}
-            <button type="button" class="zion-comments-quote-toggle" aria-label="${escapeHtml(isExpanded ? t("thread.collapse", "Collapse editor") : t("thread.expand", "Expand editor"))}" title="${escapeHtml(isExpanded ? t("thread.collapse", "Collapse editor") : t("thread.expand", "Expand editor"))}">${iconSvg("chevron")}</button>
+            ${focusMode ? "" : `<button type="button" class="zion-comments-quote-toggle" aria-expanded="${isExpanded}" aria-label="${escapeHtml(isExpanded ? t("thread.collapse", "Collapse editor") : t("thread.expand", "Expand editor"))}" title="${escapeHtml(isExpanded ? t("thread.collapse", "Collapse editor") : t("thread.expand", "Expand editor"))}">${iconSvg("chevron")}</button>`}
           ${renderCommentStateBadge(status)}
           <span class="zion-comments-quote-text">${escapeHtml(compactText(item.quote || item.anchorText || "", 160))}</span>`;
         editorHeader.appendChild(quote);
@@ -4328,6 +4539,7 @@ function renderCommentsPanel(container) {
         let mountExpandedEditor = null;
           const expandThread = () => {
             if (expandedThreadIds.has(item.id)) return;
+            selectedThreadId = item.id;
             expandedThreadIds.add(item.id);
             setActiveThread(item.id);
                 saveCurrentPanelTabUiState();
@@ -4335,10 +4547,23 @@ function renderCommentsPanel(container) {
           };
           const collapseThread = () => {
             if (!expandedThreadIds.has(item.id)) return;
+            selectedThreadId = item.id;
             expandedThreadIds.delete(item.id);
             setActiveThread(item.id);
                 saveCurrentPanelTabUiState();
             schedule({ force: true });
+          };
+          const preserveTogglePosition = () => {
+            const listRect = list.getBoundingClientRect();
+            const headerRect = editorHeader.getBoundingClientRect();
+            const sourceScrollTop = Number(activeView?.scrollDOM?.scrollTop) || 0;
+            pendingToggleLayout = {
+              threadId: item.id,
+              headerOffset: Number(headerRect.top) - Number(listRect.top),
+              sourceScrollTop
+            };
+            lastSourceSyncScrollTop = sourceScrollTop;
+            suppressPanelSyncUntil = Date.now() + 500;
           };
             const quoteToggle = quote.querySelector(".zion-comments-quote-toggle");
             quoteToggle?.addEventListener("pointerdown", (event) => {
@@ -4347,49 +4572,125 @@ function renderCommentsPanel(container) {
             quoteToggle?.addEventListener("click", (event) => {
             try { event.preventDefault(); } catch {}
             try { event.stopPropagation(); } catch {}
+            cancelPanelReveal();
             pendingControlFocusSelector = `.zion-comments-row[data-thread-id="${cssEscape(item.id)}"] .zion-comments-quote-toggle`;
-            const listRect = list.getBoundingClientRect();
-            const headerRect = editorHeader.getBoundingClientRect();
-            const sourceScrollTop = Number(activeView?.scrollDOM?.scrollTop) || 0;
-            pendingToggleLayout = {
-              threadId: String(item.id || ""),
-              headerOffset: Number(headerRect.top) - Number(listRect.top),
-              sourceScrollTop
-            };
-            lastSourceSyncScrollTop = sourceScrollTop;
-            suppressPanelSyncUntil = Date.now() + 500;
+            preserveTogglePosition();
             if (expandedThreadIds.has(item.id)) collapseThread();
             else expandThread();
             });
-        const runAction = makeAction("play", () => {
-            if (!isExpanded) {
-              expandThread();
-              return;
-            }
-          if (isThreadStreaming(item)) stopThread(item);
-          else {
-            if (!threadEditorHandle) mountExpandedEditor?.();
-            runThread(item, threadEditorHandle);
+        const runAction = makeAction("send", () => {
+          if (isThreadStreaming(item)) {
+            stopThread(item);
+            return;
           }
+          if (!isExpanded) return;
+          if (!threadEditorHandle) mountExpandedEditor?.();
+          runThread(item, threadEditorHandle);
         }, "primary", t("run.start", "Start Chat"));
+        const runError = document.createElement("div");
+        runError.className = "zion-comments-run-error";
+        runError.setAttribute("role", "alert");
+        runError.hidden = true;
+        detail.appendChild(runError);
+        const waitingHint = document.createElement("div");
+        waitingHint.className = "zion-comments-run-waiting";
+        waitingHint.setAttribute("role", "status");
+        waitingHint.hidden = true;
+        detail.appendChild(waitingHint);
+        const stopWaitingAction = makeAction("stop", () => stopThread(item), "zion-editor-chat-runstop-button is-stop", t("run.stop", "Stop Answer"));
         const updateRunAction = () => {
           const streaming = isThreadStreaming(item);
-          runAction.innerHTML = iconSvg(streaming ? "stop" : "play");
-          runAction.title = streaming ? t("run.stop", "Stop Answer") : t("run.start", "Start Chat");
+          const waiting = window.zion?.state?.get?.(`chat.runs.${getThreadSessionId(item)}`)?.waiting;
+          const label = streaming ? t("run.stop", "Stop Answer")
+            : waiting ? t("run.resume", "Send reply") : t("run.send", "Send");
+          runAction.innerHTML = iconSvg(streaming ? "stop" : "send");
+          runAction.disabled = false;
+          runAction.hidden = !isExpanded && !streaming;
+          runAction.title = label;
+          stopWaitingAction.hidden = streaming || !waiting;
+          stopWaitingAction.innerHTML = iconSvg("stop");
           runAction.setAttribute("aria-label", runAction.title);
-          runAction.className = `zion-comments-action ${streaming ? "danger" : "primary"}`;
+          runAction.className = `zion-comments-action js-comments-run ${streaming ? "zion-editor-chat-runstop-button is-stop" : "primary"}`;
+          const error = commentRunErrors.get(getThreadSessionId(item)) || "";
+          runError.textContent = error;
+          runError.hidden = !error;
+          waitingHint.textContent = waiting?.reason || t("status.waiting", "Waiting for your reply");
+          waitingHint.hidden = !waiting || !!error;
         };
+        actions.append(runAction, stopWaitingAction);
         updateRunAction();
         updateRunActions.set(item.id, updateRunAction);
-        actions.appendChild(runAction);
-        actions.appendChild(makeAction(item.resolved ? "undo" : "check", () => {
-          patchThread(item.id, { resolved: !item.resolved });
-          setActiveThread(item.id);
-        }, "", item.resolved ? t("thread.reopen", "Reopen comment") : t("thread.resolve", "Mark as resolved")));
-        actions.appendChild(makeAction("external", () => {
-          if (isExpanded && !threadEditorHandle) mountExpandedEditor?.();
-          promoteThread(item, threadEditorHandle);
-        }, "", t("thread.promote", "Promote to standalone session")));
+        const itemFocusAction = makeAction("focus", () => {
+          toggleFocusMode(item.id, `.zion-comments-row[data-thread-id="${cssEscape(item.id)}"] .js-comments-item-focus`);
+        }, "", focusMode ? t("panel.exitFocus", "Exit focus mode") : t("thread.focus", "Focus this comment"));
+        itemFocusAction.classList.add("js-comments-item-focus");
+        itemFocusAction.setAttribute("aria-pressed", String(focusMode));
+        actions.appendChild(itemFocusAction);
+        const moreAction = makeAction("more", () => {
+          if (moreAction.getAttribute("aria-expanded") === "true") {
+            closeActionMenu?.();
+            closeActionMenu = null;
+            return;
+          }
+          closeActionMenu?.();
+          closeActionMenu = showCommentActionMenu(moreAction, [
+            {
+              icon: "source", title: t("thread.revealSource", "Reveal source"), disabled: !activeAnchor,
+              run: () => revealSourceFromItem(null)
+            },
+            {
+              icon: "external", title: t("thread.promote", "Promote to standalone session"),
+              run: () => {
+                if (isExpanded && !threadEditorHandle) mountExpandedEditor?.();
+                promoteThread(item, threadEditorHandle);
+              }
+            },
+            {
+              actionKey: "resolve",
+              icon: item.resolved ? "undo" : "check",
+              title: item.resolved ? t("thread.reopen", "Reopen comment") : t("thread.resolve", "Mark as resolved"),
+              description: item.resolved ? "" : t("filter.resolvedHint", "Keep discussions, hide source markers"),
+              run: () => {
+                cancelPanelReveal();
+                pendingControlFocusSelector = filterKind === "all"
+                  ? `.zion-comments-row[data-thread-id="${cssEscape(item.id)}"] .js-comments-more`
+                  : ".js-comments-filter";
+                patchThread(item.id, { resolved: !item.resolved });
+                setActiveThread(item.id);
+                schedule({ force: true });
+              }
+            },
+            {
+              actionKey: "delete",
+              icon: "trash",
+              title: t("thread.delete", "Delete comment"),
+              danger: true,
+              run: () => {
+                const result = deleteThread(item.id);
+                if (!result?.ok) {
+                  window.zion?.notification?.show?.(
+                    t("thread.deleteFailed", "Could not delete the comment. Please retry."),
+                    { type: "error" }
+                  );
+                  return;
+                }
+                cancelPanelReveal();
+                const sessionId = getThreadSessionId(item);
+                if (isThreadStreaming(item) || window.zion?.state?.get?.(`chat.runs.${sessionId}`)?.waiting) stopThread(item);
+                try { editorHandles.get(item.id)?.dispose?.(); } catch {}
+                editorHandles.delete(item.id);
+                expandedThreadIds.delete(item.id);
+                if (window.zion?.state?.get?.(ACTIVE_KEY) === item.id) setActiveThread("");
+                pendingControlFocusSelector = ".js-comments-filter";
+                schedule({ force: true });
+              }
+            }
+          ]);
+        }, "", t("thread.more", "More actions"));
+        moreAction.classList.add("js-comments-more");
+        moreAction.setAttribute("aria-haspopup", "menu");
+        moreAction.setAttribute("aria-expanded", "false");
+        actions.appendChild(moreAction);
 
         const editorHost = document.createElement("div");
         editorHost.className = "zion-comments-editor";
@@ -4397,33 +4698,23 @@ function renderCommentsPanel(container) {
         const editorThread = applyThreadPayload(item, threadPayloadCache.get(String(item?.id || "")));
         const renderSummary = (sourceThread) => {
           const summaryText = getThreadSummaryText(sourceThread, item.quote || item.anchorText || "");
-          const latestAt = getThreadLatestAt(sourceThread);
-          const latestText = formatCompactTime(latestAt);
-          const latestTitle = formatThreadTimeTitle(latestAt);
-          const isUpdating = isThreadSummaryUpdating(sourceThread);
-          const updatedLabel = latestText
-            ? t("threadMeta.updated", "Updated {time}", { time: latestText }).replace("{time}", latestText)
-            : "";
           const summary = createThreadSummaryView(
             summaryText || t("thread.emptySummary", "No comment yet. Expand to start the conversation."),
             !summaryText
           );
-          editorHost.replaceChildren(summary);
-          if (isUpdating || updatedLabel) {
-            const meta = document.createElement("div");
-            meta.className = `zion-comments-summary-meta${isUpdating ? " is-updating" : ""}`;
-            if (isUpdating) {
-              const spinner = document.createElement("span");
-              spinner.className = "zion-comments-summary-spinner";
-              spinner.setAttribute("aria-hidden", "true");
-              meta.appendChild(spinner);
-              meta.appendChild(document.createTextNode(t("threadMeta.updating", "Updating summary...")));
-            } else {
-              meta.textContent = updatedLabel;
-              if (latestTitle) meta.title = latestTitle;
+          summary.title = t("thread.expand", "Expand editor");
+          summary.onclick = (event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            cancelPanelReveal();
+            pendingFocusThreadId = item.id;
+            if (isExpanded) mountExpandedEditor?.();
+            else {
+              preserveTogglePosition();
+              expandThread();
             }
-            editorHost.appendChild(meta);
-          }
+          };
+          editorHost.replaceChildren(summary);
         };
         if (isExpanded) {
           const preservedHandle = preservedEditors.get(item.id) || null;
@@ -4432,7 +4723,7 @@ function renderCommentsPanel(container) {
               threadEditorHandle
               || disposed
               || !editorHost.isConnected
-              || !expandedThreadIds.has(item.id)
+              || (!focusMode && !expandedThreadIds.has(item.id))
             ) {
               return threadEditorHandle;
             }
@@ -4445,7 +4736,7 @@ function renderCommentsPanel(container) {
             threadEditorHandle = createThreadEditor(editorHost, hydratedThread, (bodyText) => {
               patchThread(item.id, { body: bodyText }, { silent: true });
             }, (handle) => runThread(item, handle), () => {
-              scheduleRowLayout(list, activeView, threads, anchorById);
+              layoutCurrentRows();
             }, (reason, data = {}) => {
               if (reason === "comment-thread-scroll") {
                 detachCommentRunTailFollow(reason, {
@@ -4466,7 +4757,7 @@ function renderCommentsPanel(container) {
             const restoredThreadScrollTop = Number(
               panelTabUiState.get(nextUiKey)?.threadEditorScrollTops?.[item.id]
             );
-            if (Number.isFinite(restoredThreadScrollTop)) {
+            if (pendingFocusThreadId !== item.id && Number.isFinite(restoredThreadScrollTop)) {
               restoreThreadEditorScrollTop(threadEditorHandle, restoredThreadScrollTop);
             }
             if (!lastCommentsEditorHandle || isActive) {
@@ -4474,7 +4765,8 @@ function renderCommentsPanel(container) {
             }
             if (pendingFocusThreadId === item.id && threadEditorHandle?.view) {
               pendingFocusThreadId = "";
-              scheduleFocusCommentThreadEditor(threadEditorHandle, { forceFocus: true });
+              if (pendingCreatedThreadId === item.id) pendingPanelFocusHandle = threadEditorHandle;
+              else scheduleFocusCommentThreadEditor(threadEditorHandle, { forceFocus: true });
             }
             scheduleRowLayout(list, activeView, threads, anchorById);
             return threadEditorHandle;
@@ -4482,6 +4774,14 @@ function renderCommentsPanel(container) {
           if (preservedHandle) {
             threadEditorHandle = preservedHandle;
             try { editorHost.appendChild(preservedHandle.view.dom); } catch {}
+            const savedScroll = panelTabUiState.get(nextUiKey)?.threadEditorScrollTops?.[item.id];
+            if (pendingFocusThreadId !== item.id && Number.isFinite(savedScroll)
+              && (switchingPanelTab || switchingFocusMode)) restoreThreadEditorScrollTop(preservedHandle, savedScroll);
+            if (pendingFocusThreadId === item.id) {
+              pendingFocusThreadId = "";
+              if (pendingCreatedThreadId === item.id) pendingPanelFocusHandle = preservedHandle;
+              else scheduleFocusCommentThreadEditor(preservedHandle, { forceFocus: true });
+            }
           } else if (item.id === eagerExpandedThreadId || isThreadStreaming(item)) {
             mountExpandedEditor();
           } else {
@@ -4508,22 +4808,40 @@ function renderCommentsPanel(container) {
             scheduleRowLayout(list, activeView, threads, anchorById);
           });
         }
-        editorHandles.set(item.id, threadEditorHandle);
+        const retainedHandle = threadEditorHandle || preservedEditors.get(item.id);
+        if (retainedHandle) editorHandles.set(item.id, retainedHandle);
+        else editorHandles.delete(item.id);
         setEditorFrameExpanded(row, editorFrame, threadEditorHandle, isExpanded);
         if (isExpanded && threadEditorHandle && (!lastCommentsEditorHandle || isActive)) {
           lastCommentsEditorHandle = threadEditorHandle;
         }
     }
     scheduleDeferredEditorMounts(deferredEditorMounts);
+    // Reusing an EditorView still drops DOM focus when its old row is removed.
+    // Restore the input that owned focus, without scrolling or moving its caret.
+    if (focusedEditor && root.contains(focusedEditor.view.dom) && !pendingControlFocusSelector) {
+      const view = focusedEditor.view;
+      view.dispatch({ selection: focusedSelection, effects: focusScrollSnapshot });
+      view.focus();
+      // Removing a row collapses the browser range while CodeMirror still
+      // caches its old range. Restore both sides through its public DOM mapping.
+      const selection = view.dom.ownerDocument.getSelection();
+      if (selection) {
+        const anchor = view.domAtPos(focusedSelection.main.anchor);
+        const head = view.domAtPos(focusedSelection.main.head);
+        selection.setBaseAndExtent(anchor.node, anchor.offset, head.node, head.offset);
+      }
+    }
       alignCommentRowsToAnchors(list, activeView, threads, anchorById, "render");
       updateCommentListScrollRange(list, activeView, "render-range");
       markProgrammaticListScroll(180);
-      list.scrollTop = listScrollTop;
+      list.scrollTop = focusMode ? 0 : listScrollTop;
       if (
-        previousVisualAnchor?.threadId
+        !focusMode
+        && previousVisualAnchor?.threadId
         && !switchingPanelTab
-        && !pendingRevealThreadId
         && !pendingLocatedThreadId
+        && !panelRevealThreadId
       ) {
         try {
           const anchoredRow = list.querySelector(
@@ -4590,12 +4908,11 @@ function renderCommentsPanel(container) {
         }
       };
       restoreToggleLayoutAnchor();
-      if (typeof window.ResizeObserver === "function") {
+      if (!focusMode && typeof window.ResizeObserver === "function") {
         const observedList = list;
         rowResizeObserver = new window.ResizeObserver((entries) => {
           if (
             disposed
-            || !recentLocatedThreadId
             || !observedList.isConnected
             || !entries?.length
           ) {
@@ -4608,56 +4925,46 @@ function renderCommentsPanel(container) {
         }
       }
       lastUserListScrollTop = Number(list.scrollTop) || 0;
-      if (pendingControlFocusSelector) {
-        const focusSelector = pendingControlFocusSelector;
-        pendingControlFocusSelector = "";
-        requestAnimationFrame(() => {
-          try {
-            const target = root.querySelector(focusSelector)
-              || root.querySelector(".js-comments-history");
-            target?.focus?.({ preventScroll: true });
-          } catch {}
-        });
-      }
-    const finalLayoutAlignId = String(
-      pendingRevealThreadId
-      || pendingLocatedThreadId
-      || recentLocatedThreadId
-      || ""
-    );
-    if (pendingRevealThreadId) {
-      const revealId = pendingRevealThreadId;
-      pendingRevealThreadId = "";
-      try {
-        requestAnimationFrame(() => {
-          try {
-            const row = list.querySelector(`.zion-comments-row[data-thread-id="${cssEscape(revealId)}"]`);
-            if (pendingLocatedThreadId === revealId) {
-              if (pulseLocatedThread(revealId)) {
-                pendingLocatedThreadId = "";
-                return;
-              }
-            }
-            row?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
-          } catch {}
-        });
-      } catch {}
-    }
-    if (pendingLocatedThreadId) {
-      const locatedId = pendingLocatedThreadId;
-      try {
-        requestAnimationFrame(() => {
-          if (pulseLocatedThread(locatedId)) pendingLocatedThreadId = "";
-        });
-      } catch {}
+      const controlFocusSelector = pendingControlFocusSelector;
+      const renderControlFocusVersion = controlFocusVersion;
+    panelRevealThreadId = pendingLocatedThreadId || panelRevealThreadId;
+    pendingLocatedThreadId = "";
+    const enteringThreadId = pendingCreatedThreadId;
+    pendingCreatedThreadId = "";
+    if (enteringThreadId) list.classList.add("is-positioning");
+    if (rowResizeAlignFrame) {
+      window.cancelAnimationFrame(rowResizeAlignFrame);
+      rowResizeAlignFrame = 0;
     }
       requestAnimationFrame(() => {
-          if (disposed || !list.isConnected || !root.contains(list)) return;
+          if (disposed || !list.isConnected || !root.contains(list) || renderViewportVersion !== viewportVersion) return;
+        const visualAnchor = captureListVisualAnchor(list);
         alignCommentRowsToAnchors(list, activeView, threads, anchorById, "render-frame");
         updateCommentListScrollRange(list, activeView, "render-frame-range");
+        restoreListVisualAnchor(list, visualAnchor);
+        if (panelRevealThreadId) {
+          const revealId = panelRevealThreadId;
+          pulseLocatedThread(revealId);
+          panelRevealThreadId = "";
+        }
+        list.classList.remove("is-positioning");
+        // A browser cannot focus an input while its positioning list is hidden.
+        // Commit focus after revealing it; the usual hydration/user-intent
+        // version still cancels this request if the user takes over.
+        if (pendingPanelFocusHandle && list.contains(pendingPanelFocusHandle.view.dom)) {
+          const handle = pendingPanelFocusHandle;
+          pendingPanelFocusHandle = null;
+          scheduleFocusCommentThreadEditor(handle, { forceFocus: true, prepareReply: false });
+        }
+        if (enteringThreadId) {
+          const row = list.querySelector(`.zion-comments-row[data-thread-id="${cssEscape(enteringThreadId)}"]`);
+          row?.classList.add("is-entering");
+          row?.addEventListener("animationend", () => row.classList.remove("is-entering"), { once: true });
+        }
         if (toggleLayoutForRender && pendingToggleLayout === toggleLayoutForRender) {
           restoreToggleLayoutAnchor();
           requestAnimationFrame(() => {
+            if (disposed || !list.isConnected || renderViewportVersion !== viewportVersion) return;
             alignCommentRowsToAnchors(list, activeView, threads, anchorById, "toggle-settle");
             updateCommentListScrollRange(list, activeView, "toggle-settle-range");
             restoreToggleLayoutAnchor(true);
@@ -4665,12 +4972,17 @@ function renderCommentsPanel(container) {
         } else if (!restoredPanelTabUiThisRender && Date.now() > restoredPanelTabUiUntil) {
           syncListToSourceViewport();
         }
-        if (finalLayoutAlignId) {
-          requestAnimationFrame(() => {
-            try {
-              pulseLocatedThread(finalLayoutAlignId);
-            } catch {}
-          });
+        // Commit control focus with the final position, never against a newer
+        // render, menu, pointer action, or editor focus.
+        if (controlFocusSelector && renderControlFocusVersion === controlFocusVersion
+          && pendingControlFocusSelector === controlFocusSelector) {
+          pendingControlFocusSelector = "";
+          try {
+            const target = root.querySelector(`${controlFocusSelector}:not(:disabled)`)
+              || root.querySelector(".zion-comments-navigation button:not(:disabled)")
+              || root.querySelector(".js-comments-filter");
+            target?.focus?.({ preventScroll: true });
+          } catch {}
         }
       });
 
@@ -4678,7 +4990,7 @@ function renderCommentsPanel(container) {
 
     function syncListToSourceViewport() {
       try {
-        if (disposed) return;
+        if (disposed || focusMode) return;
         const list = root.querySelector(".zion-comments-list");
         if (!list) return;
         if (isCommentPanelUserScrollActive(list)) {
@@ -4686,7 +4998,7 @@ function renderCommentsPanel(container) {
           lastUserListScrollTop = listScrollTop;
           return;
         }
-        if (pendingRevealThreadId || pendingLocatedThreadId) {
+        if (pendingLocatedThreadId || panelRevealThreadId) {
           listScrollTop = list.scrollTop;
           lastUserListScrollTop = Number(list.scrollTop) || 0;
           return;
@@ -4707,12 +5019,11 @@ function renderCommentsPanel(container) {
         if (!activeView || String(sessionId || "") !== String(lastRenderedSessionId || "")) {
           return;
         }
-        let threads = getThreadsForSession(sessionId);
-        const anchorById = new Map();
-        for (const item of threads) anchorById.set(item.id, locateThreadAnchor(activeView, item));
-        threads = sortThreadsByDocumentOrder(threads, anchorById);
-        alignCommentRowsToAnchors(list, activeView, threads, anchorById, "sync-before");
-        updateCommentListScrollRange(list, activeView, "sync-range");
+        if (!sourceLayout || sourceLayout.view !== activeView || sourceLayout.doc !== activeView.state.doc) {
+          schedule();
+          return;
+        }
+        const { threads, anchorById } = sourceLayout;
         let nextId = pickThreadForViewport(activeView, threads, anchorById);
         if (lockedSyncedThreadId) {
           const lockedAnchor = anchorById.get(lockedSyncedThreadId);
@@ -4723,6 +5034,7 @@ function renderCommentsPanel(container) {
               anchoredPanelFollowThreadId = "";
               anchoredPanelFollowSourceScrollTop = NaN;
               anchoredPanelFollowListScrollTop = NaN;
+              anchoredPanelFollowRowTop = NaN;
           }
         }
         const previous = syncedThreadId;
@@ -4752,8 +5064,14 @@ function renderCommentsPanel(container) {
                 sourceDelta: Math.round(sourceDelta)
               });
             }
+            const followedRow = hasAnchoredBaseline
+              ? list.querySelector(`.zion-comments-row[data-thread-id="${cssEscape(anchoredPanelFollowThreadId)}"]`) : null;
+            const currentRowTop = followedRow
+              ? followedRow.getBoundingClientRect().top - list.getBoundingClientRect().top + beforeScrollTop : NaN;
+            const rowLayoutDelta = Number.isFinite(currentRowTop) && Number.isFinite(anchoredPanelFollowRowTop)
+              ? currentRowTop - anchoredPanelFollowRowTop : 0;
             const nextScrollTop = hasAnchoredBaseline
-              ? Math.max(0, Math.min(maxScrollTop, anchoredPanelFollowListScrollTop + (sourceScrollTop - anchoredPanelFollowSourceScrollTop)))
+              ? Math.max(0, Math.min(maxScrollTop, anchoredPanelFollowListScrollTop + rowLayoutDelta + (sourceScrollTop - anchoredPanelFollowSourceScrollTop)))
               : Math.max(0, Math.min(maxScrollTop, hasSourceDelta ? beforeScrollTop + sourceDelta : sourceScrollTop));
             if (Math.abs(nextScrollTop - beforeScrollTop) >= 1) {
               markProgrammaticListScroll(120);
@@ -4774,6 +5092,113 @@ function renderCommentsPanel(container) {
     }
 }
 
+function mountCommentPopup(trigger, popup, focusSelector = "button:not(:disabled)") {
+  popup.classList.add("zion-comments-overlay");
+  trigger.setAttribute("aria-expanded", "true");
+  let closed = false;
+  const close = (restoreFocus = false) => {
+    if (closed) return;
+    closed = true;
+    popup.remove();
+    trigger.setAttribute("aria-expanded", "false");
+    document.removeEventListener("pointerdown", onOutside, true);
+    document.removeEventListener("focusin", onOutside, true);
+    document.removeEventListener("keydown", onKey, true);
+    document.removeEventListener("scroll", onScroll, true);
+    window.removeEventListener("resize", onResize);
+    if (restoreFocus && trigger.isConnected) trigger.focus({ preventScroll: true });
+  };
+  const onOutside = (event) => {
+    if (!popup.contains(event.target) && !trigger.contains(event.target)) close();
+  };
+  const onScroll = (event) => {
+    if (!popup.contains(event.target)) close();
+  };
+  const onResize = () => close();
+  const onKey = (event) => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      close(true);
+      return;
+    }
+    if (event.key === "Tab") {
+      close(true);
+      return;
+    }
+    if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const buttons = Array.from(popup.querySelectorAll("button:not(:disabled)"));
+    if (!buttons.length) return;
+    const current = buttons.indexOf(document.activeElement);
+    const index = event.key === "Home" ? 0 : event.key === "End" ? buttons.length - 1
+      : (current + (event.key === "ArrowDown" ? 1 : -1) + buttons.length) % buttons.length;
+    buttons[index].focus({ preventScroll: true });
+  };
+  document.body.appendChild(popup);
+  const rect = trigger.getBoundingClientRect();
+  const below = window.innerHeight - rect.bottom - 12;
+  const above = rect.top - 12;
+  const bounds = popup.getBoundingClientRect();
+  const opensAbove = bounds.height > below && above > below;
+  popup.style.maxHeight = `${Math.max(0, opensAbove ? above : below)}px`;
+  const height = Math.min(bounds.height, Math.max(0, opensAbove ? above : below));
+  popup.style.left = `${Math.max(8, Math.min(rect.right - bounds.width, window.innerWidth - bounds.width - 8))}px`;
+  popup.style.top = `${Math.max(8, opensAbove ? rect.top - height - 4 : rect.bottom + 4)}px`;
+  document.addEventListener("pointerdown", onOutside, true);
+  document.addEventListener("focusin", onOutside, true);
+  document.addEventListener("keydown", onKey, true);
+  document.addEventListener("scroll", onScroll, true);
+  window.addEventListener("resize", onResize);
+  (popup.querySelector('[aria-checked="true"]') || popup.querySelector(focusSelector) || popup).focus({ preventScroll: true });
+  return close;
+}
+
+function showCommentActionMenu(trigger, items) {
+  const menu = document.createElement("div");
+  menu.className = "zion-comments-menu";
+  menu.setAttribute("role", "menu");
+  menu.setAttribute("aria-label", trigger.title || trigger.getAttribute("aria-label") || "");
+  let close;
+  for (const item of items) {
+    const button = makeAction(item.icon || "check", () => {
+      close?.(true);
+      item.run();
+    }, "", item.title);
+    button.className = `zion-comments-menu-item${item.danger ? " is-danger" : ""}`;
+    button.setAttribute("role", typeof item.checked === "boolean" ? "menuitemradio" : "menuitem");
+    if (typeof item.checked === "boolean") {
+      button.setAttribute("aria-checked", String(item.checked));
+      button.firstElementChild?.classList.add("zion-comments-menu-check");
+    }
+    if (item.filterKey) button.dataset.statFilter = item.filterKey;
+    if (item.actionKey) button.dataset.commentAction = item.actionKey;
+    button.tabIndex = -1;
+    button.disabled = !!item.disabled;
+    const label = document.createElement("span");
+    label.className = "zion-comments-menu-label";
+    const title = document.createElement("span");
+    title.textContent = item.title;
+    label.appendChild(title);
+    if (item.description) {
+      const description = document.createElement("small");
+      description.textContent = item.description;
+      label.appendChild(description);
+    }
+    button.appendChild(label);
+    if (typeof item.count === "number") {
+      const count = document.createElement("span");
+      count.className = "zion-comments-filter-count";
+      count.textContent = String(item.count);
+      button.appendChild(count);
+    }
+    menu.appendChild(button);
+  }
+  close = mountCommentPopup(trigger, menu, '[aria-checked="true"], button:not(:disabled)');
+  return close;
+}
+
 function makeAction(iconName, onClick, kind = "", title = "") {
   const button = document.createElement("button");
   button.type = "button";
@@ -4781,7 +5206,9 @@ function makeAction(iconName, onClick, kind = "", title = "") {
   button.innerHTML = iconSvg(iconName);
   button.title = title || iconName;
   button.setAttribute("aria-label", title || iconName);
-  button.onclick = () => {
+  button.onclick = (event) => {
+    event.preventDefault();
+    event.stopPropagation();
     try { onClick?.(); } catch (err) { console.error("[comments] action failed", err); }
   };
   return button;
@@ -4812,13 +5239,18 @@ function shouldRevealSourceFromCommentItemPointer(event, expanded) {
 
 function iconSvg(name) {
   const map = {
+    comment: "comment-discussion",
+    reply: "comment",
+    send: "send",
+    more: "ellipsis",
+    list: "list-unordered",
+    source: "go-to-file",
     play: "play",
     stop: "debug-stop",
     check: "check",
     undo: "discard",
-    expand: "screen-full",
-    collapse: "screen-normal",
-    external: "arrow-up-right",
+    focus: "focus",
+    external: "link-external",
     trash: "trash",
     history: "history",
     search: "search",
@@ -4826,11 +5258,12 @@ function iconSvg(name) {
     unfold: "unfold-vertical",
     previous: "chevron-up",
     next: "chevron-down",
+    down: "chevron-down",
     chevron: "chevron-right"
   };
   const codicon = map[name] || "play";
   try {
-    const html = window.zionIcons?.htmlFromCodicon?.(codicon);
+    const html = window.zionIcons?.has?.(codicon) ? window.zionIcons.htmlFromCodicon?.(codicon) : "";
     if (html) return html;
   } catch {}
   return `<span class="codicon codicon-${codicon}" aria-hidden="true"></span>`;
@@ -4848,13 +5281,16 @@ function revealThreadAnchor(thread, opts = {}) {
       } catch {}
       return;
     }
-    view.dispatch({ selection: { anchor: anchor.from }, scrollIntoView: true });
+    view.dispatch({ selection: { anchor: anchor.from }, scrollIntoView: false });
     try {
       const scroller = view.scrollDOM;
       const block = view.lineBlockAt?.(anchor.from);
       if (scroller && block && Number.isFinite(Number(block.top))) {
         const targetTop = Math.max(0, Number(block.top) - Math.max(24, Math.floor((scroller.clientHeight || 0) * 0.22)));
-        scroller.scrollTo?.({ top: targetTop, behavior: opts.smooth === false ? "auto" : "smooth" });
+        const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
+        const behavior = opts.smooth === false || reducedMotion ? "auto" : "smooth";
+        if (scroller.scrollTo) scroller.scrollTo({ top: targetTop, behavior });
+        else scroller.scrollTop = targetTop;
       }
     } catch {}
     if (opts.focus !== false) view.focus?.();
@@ -4865,8 +5301,11 @@ function revealThreadAnchor(thread, opts = {}) {
 }
 
 function stopThread(thread) {
+  const sessionId = getThreadSessionId(thread);
+  const operation = commentRunOperations.get(sessionId);
+  if (operation) operation.cancelled = true;
   try {
-    window.zion?.commands?.executeCommand?.("chat.stop", getThreadSessionId(thread));
+    window.zion?.commands?.executeCommand?.("chat.stop", sessionId);
   } catch {}
 }
 
@@ -4929,7 +5368,7 @@ function getLiveThreadBodyForSession(sessionId) {
   const sid = String(sessionId || "");
   if (!sid) return null;
   try {
-    const handle = lastCommentsEditorHandle;
+    const handle = commentEditorHandlesBySession.get(sid);
     if (handle?.sessionId === sid && handle?.view?.state?.doc) {
       return handle.view.state.doc.toString();
     }
@@ -5055,27 +5494,61 @@ async function promoteThread(thread, handle) {
 function scheduleFocusCommentThreadEditor(handle, opts = {}) {
   if (!handle?.view) return false;
   const forceFocus = opts?.forceFocus !== false;
-  const focus = () => {
-    try { handle?.proxy?.focus?.(); } catch {}
-    return focusThreadUserPrompt(handle.view, { forceFocus, schedule: false });
-  };
-  focus();
-  try {
-    requestAnimationFrame(() => {
-      focus();
-      requestAnimationFrame(focus);
-    });
-  } catch {
-    setTimeout(focus, 0);
-  }
-  try { setTimeout(focus, 80); } catch {}
+  const view = handle.view;
+  const scroller = view.scrollDOM;
+  const version = (Number(scroller.__zionScrollRestoreVersion) || 0) + 1;
+  scroller.__zionScrollRestoreVersion = version;
+  // Hydrate before preparing a reply. An explicit focus request owns this
+  // viewport; old restore timers and later user interactions must not fight it.
+  Promise.resolve(handle.ready).then(() => {
+    if (!view.dom.isConnected || view.destroyed || scroller.__zionScrollRestoreVersion !== version) return;
+    if (opts.prepareReply === false) {
+      // Newly created comments already have their prompt and caret. Focus
+      // without modifying the document or scheduling another scroll measure.
+      if (forceFocus) view.focus();
+      return;
+    }
+    const streaming = commentRunOperations.has(handle.sessionId)
+      || window.zion?.state?.get?.(`chat.runs.${handle.sessionId}`)?.streaming;
+    if (streaming) {
+      revealCommentEditorPosition(view, view.state.selection.main.head);
+      if (forceFocus) view.focus();
+    } else {
+      focusThreadUserPrompt(view, { forceFocus, schedule: false });
+    }
+  }).catch(() => {});
   return true;
+}
+
+function revealCommentEditorPosition(view, pos) {
+  const scroller = view.scrollDOM;
+  const version = Number(scroller.__zionScrollRestoreVersion) || 0;
+  view.requestMeasure({
+    key: scroller,
+    read() {
+      const coords = view.coordsAtPos(pos);
+      const bounds = scroller.getBoundingClientRect();
+      if (!coords || !bounds.height) return null;
+      const delta = coords.top < bounds.top + 12 ? coords.top - bounds.top - 12
+        : Math.max(0, coords.bottom - bounds.bottom + 24);
+      return Math.max(0, Math.min(
+        scroller.scrollHeight - scroller.clientHeight,
+        (Number(scroller.scrollTop) || 0) + delta
+      ));
+    },
+    write(top) {
+      if (top == null || !view.dom.isConnected || view.destroyed
+        || (Number(scroller.__zionScrollRestoreVersion) || 0) !== version
+        || view.state.selection.main.head !== pos) return;
+      scroller.__zionProgrammaticScrollUntil = Date.now() + 180;
+      if (Math.abs((Number(scroller.scrollTop) || 0) - top) >= 1) scroller.scrollTop = top;
+    }
+  });
 }
 
 export function focusThreadUserPrompt(view, opts = {}) {
   if (!view) return false;
   const forceFocus = !!opts?.forceFocus;
-  const shouldSchedule = opts?.schedule !== false;
   const shouldKeepFocus = () => {
     if (forceFocus) return true;
     try {
@@ -5114,29 +5587,18 @@ export function focusThreadUserPrompt(view, opts = {}) {
       const text = line.text || "";
       const match = /^\s*user\s*/.exec(text);
       const pos = line.from + (match ? match[0].length : text.length);
-      view.dispatch({ selection: { anchor: pos }, scrollIntoView: true });
+      view.dispatch({ selection: { anchor: pos }, scrollIntoView: false });
       if (keepFocus) view.focus?.();
+      revealCommentEditorPosition(view, pos);
       return true;
     } catch {}
     return false;
   };
-  const focused = focus();
-  if (shouldSchedule) {
-    try {
-      requestAnimationFrame(() => requestAnimationFrame(focus));
-    } catch {
-      setTimeout(focus, 0);
-    }
-  }
-  return focused;
+  return focus();
 }
 
 const summarizeInflight = new Set();
 const titleInflight = new Set();
-
-function isThreadSummaryUpdating(thread) {
-  return summarizeInflight.has(String(thread?.id || ""));
-}
 
 function refreshFoldedSummaryState(threadId) {
   try {
@@ -5243,8 +5705,9 @@ async function autoRenameThreadTitle(thread, transcriptText) {
 
     const title = cleanThreadTitle(out);
     if (!title) return;
-    const latest = readAllThreads().find((item) => item?.id === id) || thread;
-    if (latest?.titleAuto === false) return;
+    const latest = readAllThreads().find((item) => item?.id === id);
+    if (!latest || latest.titleAuto === false
+      || String(getLiveThreadBodyForSession(getThreadSessionId(latest)) ?? latest.body ?? "").trim() !== transcript) return;
     patchThread(id, { title, titleAuto: true, titleUpdatedAt: now() }, { silent: true });
   } catch {
     // 自动标题是尽力而为的增强，失败不影响评论会话。
@@ -5596,6 +6059,8 @@ async function summarizeThreadAnswer(thread, transcriptText) {
 
     const summary = String(out || "").trim();
     if (!summary) return;
+    const latest = readAllThreads().find(item => item?.id === id);
+    if (!latest || String(getLiveThreadBodyForSession(getThreadSessionId(latest)) ?? latest.body ?? "").trim() !== transcript) return;
     patchThread(id, { summary, summaryUpdatedAt: now() }, { silent: true });
   } catch {
     // 总结是尽力而为的增强，失败时静默忽略，不影响评论会话本身。
@@ -5611,6 +6076,12 @@ async function runThread(thread, handle) {
   if (!thread || !view || !editor) return;
   const startText = view.state.doc.toString();
   const threadSessionId = getThreadSessionId(thread);
+  if (commentRunOperations.has(threadSessionId) || isThreadStreaming(thread)) return;
+  const operation = { phase: "preparing", cancelled: false };
+  commentRunOperations.set(threadSessionId, operation);
+  commentRunErrors.delete(threadSessionId);
+  const notifyRunState = () => window.zion?.events?.emit?.(COMMENT_RUN_STATE_EVENT, { sessionId: threadSessionId });
+  notifyRunState();
   if (!thread.threadSessionId || thread.threadSessionId !== threadSessionId) {
     patchThread(thread.id, { threadSessionId }, { silent: true });
   }
@@ -5620,9 +6091,8 @@ async function runThread(thread, handle) {
       window.zion?.state?.set?.(`chat.followLatest.${threadSessionId}`, false);
       window.zion?.state?.set?.(`chat.followSuppressUntil.${threadSessionId}`, Date.now() + 300);
     } catch {}
-    const contextMessages = await buildThreadContextMessages(thread);
     const threadLogTitle = getThreadLogTitle(thread);
-    await window.zion?.commands?.executeCommand?.("chat.run", {
+    const result = await window.zion?.commands?.executeCommand?.("chat.run", {
       editor,
       sessionId: threadSessionId,
       panelId: handle?.panelId || `comments:${thread.id}`,
@@ -5642,14 +6112,14 @@ async function runThread(thread, handle) {
         parentSessionId: String(thread?.parentSessionId || thread?.sessionId || "")
       },
       skipSessionPersistence: true,
-      autoInsertUserPrompt: false,
+      autoInsertUserPrompt: true,
       autoFocusUserPrompt: false,
       autoScrollAssistant: false,
       followLatest: false,
       moveSelectionToAssistant: false,
       usageSessionId: thread.parentSessionId || thread.sessionId,
       requestSource: "comments",
-      contextMessages
+      prepareContextMessages: () => buildThreadContextMessages(thread)
     });
     try {
       window.zion?.commands?.executeCommand?.("zion.chatCards.snapshotSession", {
@@ -5660,6 +6130,11 @@ async function runThread(thread, handle) {
       restoreSessionAnnotations(threadSessionId, handle?.panelId || `comments:${thread.id}`, annotations);
     } catch {}
     patchThread(thread.id, { body: view.state.doc.toString(), threadSessionId }, { silent: true });
+    const runState = window.zion?.state?.get?.(`chat.runs.${threadSessionId}`);
+    if (result?.error) commentRunErrors.set(threadSessionId, String(result.error?.message || result.error));
+    const completed = !operation.cancelled && !runState?.error && !runState?.aborted && !runState?.waiting
+      && (result?.status === "completed" || (!result?.status && runState?.awaiting === true));
+    if (!completed) return;
     try {
       const transcript = extractThreadTranscript(view, thread);
       const latest = readAllThreads().find((item) => item?.id === thread.id) || thread;
@@ -5667,9 +6142,11 @@ async function runThread(thread, handle) {
       Promise.resolve().then(() => summarizeThreadAnswer(latest, transcript));
     } catch {}
   } catch (err) {
-    const msg = `\n\nsystem 评论线程运行失败：${err?.message || String(err || "unknown")}`;
-    view.dispatch({ changes: { from: view.state.doc.length, to: view.state.doc.length, insert: msg } });
-    patchThread(thread.id, { body: view.state.doc.toString() });
+    commentRunErrors.set(threadSessionId, err?.message || String(err || "unknown"));
+    patchThread(thread.id, { body: view.state.doc.toString() }, { silent: true });
+  } finally {
+    if (commentRunOperations.get(threadSessionId) === operation) commentRunOperations.delete(threadSessionId);
+    notifyRunState();
   }
 }
 
@@ -5684,6 +6161,7 @@ function escapeHtml(value) {
 export async function activate(ctx) {
   const disposables = [];
   resetThreadStorageRuntime();
+  restorePendingThreadDrafts();
   try { await migrateLegacyThreadPayloadStorage(); } catch {}
   try { await hydrateThreadRecordArchive({ emitChanged: false }); } catch {}
   try {
@@ -5763,6 +6241,73 @@ export async function activate(ctx) {
       return [];
     }
   }));
+  disposables.push(window.zion.commands.registerCommand("comments.ensureRuntimeSession", async ({ sessionId, model, signal }) => {
+    signal?.throwIfAborted();
+    const thread = readAllThreads().find(item => getThreadSessionId(item) === sessionId);
+    if (!thread) throw new Error("评论不存在，无法发起会话。");
+    // Create only: a concurrent first send must never replace another window's
+    // saved model, transcript or cards. The server enforces document ownership.
+    const result = await writeRemoteSession(sessionId, {
+      meta: {
+        id: sessionId,
+        title: getThreadLogTitle(thread),
+        parentSessionId: String(thread.parentSessionId || thread.sessionId || ""),
+        commentId: String(thread.id),
+        ...(model ? { model } : {})
+      },
+      reason: "comment-created"
+    }, { expectedSessionRevision: 0, signal });
+    signal?.throwIfAborted();
+    if (result?.ok || (result?.conflict && Number(result.session_revision) > 0)) return true;
+    throw new Error("评论会话创建失败，请重试。");
+  }));
+  disposables.push(window.zion.commands.registerCommand("comments.createRuntimeProjection", async ({ runRecord, documentAnchor }) => {
+    const sid = String(runRecord?.sessionId || "");
+    const thread = readAllThreads().find(item => getThreadSessionId(item) === sid);
+    if (!thread) throw new Error("评论不存在，无法恢复回答。");
+    await loadThreadPayload(thread);
+    const latest = readAllThreads().find(item => item.id === thread.id);
+    const handle = () => commentEditorHandlesBySession.get(sid);
+    const projection = createCommentRuntimeProjection({
+      zion: window.zion, thread: { ...latest, threadSessionId: sid }, runRecord, documentAnchor,
+      readBody: () => {
+        const current = readAllThreads().find(item => item.id === thread.id);
+        return current ? (handle()?.view?.state?.doc?.toString() ?? current.body ?? "") : null;
+      },
+      getView: () => handle()?.view,
+      save: async snapshot => {
+        if (window.zion?.state?.get?.("workbench.accessChanged")) throw new Error("账户已变化，评论同步已停止。");
+        const view = handle()?.view;
+        if (view && snapshot.body !== view.state.doc.toString()) {
+          const previous = view.state.doc.toString(), next = snapshot.body;
+          let from = 0, suffix = 0;
+          while (from < previous.length && from < next.length && previous[from] === next[from]) from++;
+          while (suffix < previous.length - from && suffix < next.length - from
+            && previous[previous.length - 1 - suffix] === next[next.length - 1 - suffix]) suffix++;
+          view.dispatch({ changes: { from, to: previous.length - suffix, insert: next.slice(from, next.length - suffix) } });
+        }
+        setSessionAnnotations(sid, snapshot.chatAnnotations);
+        restoreSessionAnnotations(sid, `comments:${thread.id}`, snapshot.chatAnnotations);
+        const saved = patchThread(thread.id, snapshot, { silent: true });
+        if (!saved || !await persistThreadPayload(saved)) throw new Error(t("thread.saveFailed", "Comment could not be saved."));
+      }
+    });
+    try {
+      await projection.ready;
+      return projection;
+    } catch (error) {
+      projection.dispose();
+      throw error;
+    }
+  }));
+  disposables.push(window.zion.commands.registerCommand("comments.listRuntimeRuns", async () => {
+    const records = [];
+    for (const thread of readAllThreads()) {
+      const payload = await loadThreadPayload(thread);
+      if (payload.runtimeRun?.id) records.push(payload.runtimeRun);
+    }
+    return records;
+  }));
   disposables.push(window.zion.commands.registerCommand("comments.createFromSelection", () => {
     return createThreadFromEditor(window.zion?.window?.activeEditor || null);
   }));
@@ -5825,7 +6370,7 @@ export async function activate(ctx) {
     if (kb) disposables.push(kb);
   } catch {}
   try {
-    const persistEvents = ["chat/toolCall", "chat/toolResult", "chat/reasoningStart", "chat/reasoningToken", "chat/reasoningEnd", "chat/runFinished", "chat/runError", "chat/aborted"];
+    const persistEvents = ["chat/toolCall", "chat/toolResult", "chat/reasoningStart", "chat/reasoningToken", "chat/reasoningEnd", "chat/runFinished", "chat/runWaiting", "chat/runError", "chat/aborted"];
     for (const eventName of persistEvents) {
       const disp = window.zion?.events?.on?.(eventName, (payload) => {
         schedulePersistThreadAnnotations(payload?.sessionId);
@@ -5839,6 +6384,9 @@ export async function activate(ctx) {
         const disp = window.zion?.events?.on?.(eventName, (payload) => {
           const sid = String(payload?.sessionId || "");
             if (eventName === "chat/runStarted" && sid) {
+              const operation = commentRunOperations.get(sid);
+              if (operation) operation.phase = "running";
+              window.zion?.events?.emit?.(COMMENT_RUN_STATE_EVENT, { sessionId: sid });
               detachedCommentTailFollowSessions.delete(sid);
               commentAnchorPreserveSessions.delete(sid);
               if (sid.startsWith("comment:")) {
@@ -5885,8 +6433,8 @@ export async function activate(ctx) {
           annotationPersistTimers.delete(sid);
           persistThreadAnnotations(sid);
         }
-        const handle = lastCommentsEditorHandle;
-        if (handle?.sessionId) {
+        for (const handle of commentEditorHandlesBySession.values()) {
+          handle.flush?.();
           try {
             window.zion?.commands?.executeCommand?.("zion.chatCards.snapshotSession", {
               sessionId: handle.sessionId,

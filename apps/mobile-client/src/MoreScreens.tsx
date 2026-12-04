@@ -38,6 +38,9 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { PluginDataFiles } from "./PluginDataFiles";
+import { AdcFiles } from "./AdcFiles";
+import { AdcFileSourcePicker } from "./AdcFileSourcePicker";
+import { listAdcWorkspaces } from "./adc-workspace";
 import { AccountPanel } from "../../../packages/account-ui/src/AccountPanel";
 import { accountCan, currentAccountSession } from "../../../packages/account-ui/src/client";
 import { runtimeBaseUrl } from "./api";
@@ -215,19 +218,30 @@ function FileBrowser({
     queryKey: ["interaction-profiles"],
     queryFn: listInteractionProfiles,
   });
+  const workspaces = useQuery({ queryKey: ["adc-workspaces"], queryFn: listAdcWorkspaces });
+  const addSource = <AdcFileSourcePicker onOpened={value => {
+    setSelectedSessionId(`adc:${value.id}`); void workspaces.refetch();
+  }} />;
+  const sources: TerminalSession[] = [
+    ...(sessions.data || []),
+    ...(workspaces.data || []).map(workspace => ({
+      id: `adc:${workspace.id}`, name: workspace.label || workspace.rootPath,
+      cwd: workspace.rootPath, provider: "adc" as const, workspaceSessionId: workspace.id
+    }))
+  ];
   const [selectedSessionId, setSelectedSessionId] = useState(terminalSessionId);
   const preferredIds = profiles.data
     ?.find((profile) => profile.id === "interactive.default")
     ?.policy?.allowedTerminalSessionIds || [];
   const preferredSessions = preferredIds.length
-    ? (sessions.data || []).filter((session) => preferredIds.includes(terminalId(session)))
-    : (sessions.data || []);
-  const selectedCandidate = sessions.data
+    ? sources.filter((session) => session.provider === "adc" || preferredIds.includes(terminalId(session)))
+    : sources;
+  const selectedCandidate = sources
     ?.find((session) => terminalId(session) === selectedSessionId);
   const selected = selectedCandidate && (
     terminalSessionId
     || !preferredIds.length
-    || preferredIds.includes(terminalId(selectedCandidate))
+    || selectedCandidate.provider === "adc" || preferredIds.includes(terminalId(selectedCandidate))
   )
     ? selectedCandidate
     : preferredSessions[0];
@@ -248,25 +262,40 @@ function FileBrowser({
   const files = useQuery({
     queryKey: ["files", selectedId, path],
     queryFn: () => listFiles(selectedId, path),
-    enabled: Boolean(selectedId && path),
+    enabled: Boolean(selectedId && path && selected?.provider !== "adc"),
   });
   const content = useQuery({
     queryKey: ["file", selectedId, openFile],
     queryFn: () => readFile(selectedId, openFile),
-    enabled: Boolean(selectedId && openFile),
+    enabled: Boolean(selectedId && openFile && selected?.provider !== "adc"),
   });
 
-  if (sessions.isLoading) return <LoadingState label="正在查找工作区" />;
-  if (sessions.isError) return <ErrorState error={sessions.error} onRetry={() => void sessions.refetch()} />;
+  if (sessions.isLoading && workspaces.isLoading) return <LoadingState label="正在查找工作区" />;
+  if (sessions.isError && !workspaces.data?.length) return <>{addSource}
+    <ErrorState error={sessions.error} onRetry={() => void sessions.refetch()} /></>;
   if (!selected) {
     return (
-      <EmptyState
+      <>{addSource}<EmptyState
         icon={FolderOpen}
         title="没有文件来源"
-        description="创建终端后即可浏览当前工作区文件。"
-      />
+        description="打开 ADC 工作区或创建终端后即可浏览文件。"
+      /></>
     );
   }
+  const workspace = workspaces.data?.find(value => value.id === selected.workspaceSessionId);
+  const sourcePicker = <>{addSource}<div className="resource-picker"><label><span>文件来源</span>
+    <select value={selectedId} onChange={event => setSelectedSessionId(event.target.value)}>
+      {selectableSessions.map(source => <option value={terminalId(source)} key={terminalId(source)}>
+        {source.name || source.cwd || terminalId(source)}
+      </option>)}
+    </select>
+  </label></div></>;
+  if (selected.provider === "adc") return <>{sourcePicker}
+    {workspaces.isLoading ? <LoadingState label="正在查找 ADC 工作区" /> : workspace ?
+      <AdcFiles key={workspace.id} workspace={workspace} /> :
+      <ErrorState error={workspaces.error || new Error("ADC 工作区已失效，请重新打开。")}
+        onRetry={() => void workspaces.refetch()} />}
+  </>;
   if (openFile) {
     const markdown = /\.mdx?$/i.test(openFile);
     return (
@@ -290,13 +319,14 @@ function FileBrowser({
   }
   return (
     <>
+      {addSource}
       <div className="resource-picker">
         <label>
           <span>终端</span>
           <select
             value={selectedId}
             onChange={(event) => {
-              const next = sessions.data?.find((session) => terminalId(session) === event.target.value);
+              const next = sources.find((session) => terminalId(session) === event.target.value);
               setSelectedSessionId(event.target.value);
               setPath(String(next?.cwd || next?.initial_cwd || "~"));
               setOpenFile("");

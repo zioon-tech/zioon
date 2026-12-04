@@ -1,32 +1,173 @@
 /* ===== TOC Panel (dev.toc) ===== */
 .zion-toc-sidepanel {
-  background: var(--ext-toc-bg, var(--bg));
+  box-sizing: border-box;
+  background: var(--ext-toc-bg, var(--editor-bg, var(--bg)));
   color: var(--ext-toc-fg, var(--fg));
+  border-right: 1px solid var(--ext-toc-border, var(--border));
   font-family: var(--font-sans);
-  font-size: 13px;
-  line-height: 1.5;
+  font-size: 12px;
+  line-height: 20px;
 }
-.zion-toc-sidepanel .zion-toc-list {
+.zion-toc-sidepanel .zion-toc-list,
+#zion-toc-panel .zion-toc-list {
+  box-sizing: border-box;
+  padding: 6px 8px 12px;
   background: transparent;
   color: inherit;
 }
-.zion-toc-sidepanel .toc-label {
+.zion-toc-sidepanel .toc-row,
+#zion-toc-panel .toc-row {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  min-height: 28px;
+  padding: 4px 6px;
+  padding-left: calc(6px + var(--toc-depth, 0) * 12px);
+  gap: 4px;
+  border-radius: 5px;
+  cursor: pointer;
+  font-size: 12px;
+  line-height: 20px;
+  color: var(--ext-toc-fg, var(--fg));
+  transition: background 120ms ease, color 120ms ease;
+}
+.zion-toc-sidepanel .toc-row:hover,
+#zion-toc-panel .toc-row:hover {
+  background: var(--ext-toc-hover, var(--hover-bg));
+  color: var(--fg);
+}
+.zion-toc-sidepanel .toc-row[aria-current="location"],
+#zion-toc-panel .toc-row[aria-current="location"] {
+  background: var(--active-bg, color-mix(in srgb, var(--accent) 8%, transparent));
+  color: var(--ext-toc-active-fg, var(--accent));
+  font-weight: 500;
+}
+.zion-toc-sidepanel .toc-row:focus-visible,
+.zion-toc-sidepanel button:focus-visible,
+#zion-toc-panel .toc-row:focus-visible {
+  outline: 1px solid var(--ext-toc-active-fg, var(--accent));
+  outline-offset: -1px;
+}
+.zion-toc-sidepanel .toc-row[data-toc-depth="0"] {
+  font-weight: 500;
+}
+.zion-toc-sidepanel .toc-row[data-toc-kind="block"] {
+  min-height: 30px;
+  padding-top: 5px;
+  padding-bottom: 5px;
+}
+.zion-toc-sidepanel .toc-label,
+#zion-toc-panel .toc-label {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   color: inherit;
-  font-size: 13px;
-  line-height: 1.5;
+  font-size: inherit;
+  line-height: inherit;
   letter-spacing: 0;
 }
-.zion-toc-sidepanel .toc-row {
-  border-radius: 7px;
-  color: var(--ext-toc-fg, var(--fg));
-  transition: color 120ms ease;
+.zion-toc-sidepanel [data-toc-kind="block"] .toc-label {
+  display: flex;
+  align-items: center;
+  gap: 5px;
 }
-.zion-toc-sidepanel .toc-row:hover {
+.zion-toc-sidepanel .toc-gutter {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 16px;
+  width: 16px;
+  height: 20px;
+}
+.zion-toc-sidepanel .toc-expander {
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  min-width: 0;
+  height: 20px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 3px;
   background: transparent;
-  color: var(--ext-toc-active-fg, var(--accent));
+  color: inherit;
+  cursor: pointer;
+  opacity: .6;
+  transition: opacity 120ms ease, background 120ms ease;
 }
-.zion-toc-sidepanel button:hover {
-  background: var(--ext-toc-hover, color-mix(in srgb, var(--fg) 7%, transparent)) !important;
+.zion-toc-sidepanel .toc-row:hover .toc-expander,
+.zion-toc-sidepanel .toc-row:focus-within .toc-expander {
+  opacity: 1;
+}
+.zion-toc-sidepanel .toc-expander:hover {
+  background: var(--ext-toc-hover, var(--hover-bg));
+}
+.zion-toc-sidepanel .toc-role-marker {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 12px;
+  height: 16px;
+  flex: 0 0 12px;
+}
+.zion-toc-sidepanel .toc-preview {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.zion-toc-sidepanel .toc-empty {
+  padding: 8px 6px;
+  color: var(--ext-toc-fg, var(--dim));
+}
+.zion-toc-toolbar {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  flex: 0 0 auto;
+  width: 100%;
+  gap: 4px;
+  padding: 8px 8px 6px;
+}
+.zion-toc-toolbar > button {
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 26px;
+  width: 26px;
+  height: 26px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: var(--ext-toc-btn-bg, transparent);
+  color: var(--ext-toc-fg, var(--dim));
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
+}
+.zion-toc-toolbar > button:hover {
+  background: var(--ext-toc-hover, var(--hover-bg));
+  color: var(--fg);
+}
+.zion-toc-toolbar > button:last-child {
+  margin-left: auto;
+}
+.zion-toc-resizer::after {
+  content: "";
+  position: absolute;
+  inset: 0 2px;
+  background: transparent;
+  transition: background 120ms ease;
+}
+.zion-toc-resizer:hover::after {
+  background: var(--ext-toc-active-fg, var(--accent));
 }
 
 #zion-toc-panel {
@@ -49,19 +190,6 @@
 }
 #zion-toc-panel button:hover {
   background: var(--ext-toc-hover, var(--border));
-}
-#zion-toc-panel .toc-row {
-  display: flex;
-  align-items: center;
-  padding: 5px 4px;
-  cursor: pointer;
-  font-size: 13px;
-  background: transparent;
-  transition: color 120ms ease;
-}
-#zion-toc-panel .toc-row:hover {
-  background: transparent;
-  color: var(--ext-toc-active-fg, var(--accent));
 }
 #zion-toc-panel .toc-bullet {
   opacity: 0.9;
@@ -416,65 +544,4 @@
 @keyframes toc-pulse {
   0%, 100% { transform: scale(1); opacity: 0.6; box-shadow: 0 0 0 0 color-mix(in srgb, var(--ext-toc-role-assistant, var(--accent)) 36%, transparent); }
   50% { transform: scale(1.3); opacity: 1; box-shadow: 0 0 0 4px color-mix(in srgb, var(--ext-toc-role-assistant, var(--accent)) 0%, transparent); }
-}
-
-/* ========================================
-   Visual System V2 Sample - TOC
-   Soft rows and quiet toolbar buttons, no left item indicator.
-   ======================================== */
-
-.zion-toc-sidepanel {
-  background: var(--surface-panel, var(--ext-toc-bg, var(--bg)));
-}
-
-.zion-toc-sidepanel .zion-toc-list,
-#zion-toc-panel .zion-toc-list {
-  padding: 6px;
-}
-
-.zion-toc-sidepanel .toc-row,
-#zion-toc-panel .toc-row {
-  min-height: 28px;
-  padding: 3px 7px;
-  border-radius: 8px;
-  color: color-mix(in srgb, var(--fg) 76%, transparent);
-  transition:
-    background var(--transition-fast),
-    color var(--transition-fast);
-}
-
-.zion-toc-sidepanel .toc-row:hover,
-#zion-toc-panel .toc-row:hover {
-  background: var(--hover-bg);
-  color: var(--fg);
-}
-
-.zion-toc-sidepanel .toc-row.is-active,
-#zion-toc-panel .toc-row.is-active {
-  background: var(--active-bg);
-  color: var(--accent);
-}
-
-.zion-toc-sidepanel button,
-#zion-toc-panel button {
-  min-width: 26px;
-  height: 26px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  border: 1px solid transparent;
-  border-radius: 8px;
-  background: transparent;
-  color: color-mix(in srgb, var(--fg) 62%, transparent);
-  transition:
-    background var(--transition-fast),
-    color var(--transition-fast),
-    border-color var(--transition-fast);
-}
-
-.zion-toc-sidepanel button:hover,
-#zion-toc-panel button:hover {
-  background: var(--hover-bg) !important;
-  color: var(--fg);
-  border-color: transparent;
 }

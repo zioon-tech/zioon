@@ -10,6 +10,8 @@ import {
 } from "../../../src/runtime/workbench-pwa-upgrade.ts";
 import { workbenchNavigationId } from "../../../src/runtime/workbench-performance.ts";
 import { createSessionReadScheduler } from "./read-scheduler.js";
+import { sharedWorkbenchDocument } from "../../../src/runtime/workbench-space.ts";
+import { needsFileExecutionContext, restoreToolExecutionContexts } from "../../../src/chat/tool-execution-context.mjs";
 
 const WORKBENCH_STATE_PROTOCOL = "6";
 const reads = createSessionReadScheduler();
@@ -64,7 +66,7 @@ async function request(path, options = {}) {
     }
     const text = await response.text();
     timing.responseEndMs = Math.round((performance.now() - started) * 10) / 10;
-    timing.decodedBytes = new TextEncoder().encode(text).byteLength;
+    timing.decodedBytes = new globalThis.TextEncoder().encode(text).byteLength;
     let body;
     try { body = JSON.parse(text); } catch { body = null; }
     if (!response.ok) {
@@ -132,7 +134,7 @@ export async function readRemoteStatus() {
 }
 
 export async function searchRemoteSessions({ query = "", limit = 50, offset = 0 } = {}) {
-  const params = new URLSearchParams({
+  const params = new globalThis.URLSearchParams({
     q: String(query), limit: String(limit), offset: String(offset)
   });
   return request(`/v1/workbench-state/sessions?${params}`, { method: "GET" });
@@ -217,13 +219,26 @@ export async function updateRemoteRuntimeSession(sessionId, patch) {
 
 // Hydrate the caller's frozen snapshot, never substitute a newer document body.
 // Hash mismatches fail explicitly so an edit cannot silently change model input.
-export async function hydrateRemoteAnnotations(annotations) {
+export async function hydrateRemoteAnnotations(annotations, { sessionId: targetSessionId = "", filterSharedHistory = true } = {}) {
+  const shared = sharedWorkbenchDocument(targetSessionId);
+  if (shared && filterSharedHistory && ["tools", "thinking"].some(kind => annotations?.[kind]?.length)) {
+    const visible = (await readRemoteSessionMetadata(shared.localId))?.meta?.annotations || {};
+    annotations = { ...annotations, ...Object.fromEntries(["tools", "thinking"].map(kind => {
+      const allowed = new Map((visible[kind] || []).map(card => [String(card.id), card.runId]));
+      return [kind, (annotations?.[kind] || []).filter(card =>
+        allowed.has(String(card.id)) && allowed.get(String(card.id)) === card.runId)];
+    })) };
+  }
+  const sourceSessionId = item => {
+    const id = item.bodyRef ? item.bodySessionId : item.detailSessionId;
+    return shared && id === shared.documentId ? shared.localId : id;
+  };
   const groups = new Map();
   for (const kind of ["tools", "thinking"]) {
     for (const item of annotations?.[kind] || []) {
       const ref = item.bodyRef || item.detailRef;
       if (!ref) continue;
-      const sessionId = item.bodyRef ? item.bodySessionId : item.detailSessionId;
+      const sessionId = sourceSessionId(item);
       if (!sessionId) throw new Error("Card detail source is missing");
       if (item.bodyRef && item.bodyKind !== kind) throw new Error("Card detail identity is invalid");
       if (!groups.has(sessionId)) groups.set(sessionId, []);
@@ -250,7 +265,7 @@ export async function hydrateRemoteAnnotations(annotations) {
     next[kind] = annotations[kind].map(item => {
       const ref = item.bodyRef || item.detailRef;
       if (!ref) return item;
-      const sessionId = item.bodyRef ? item.bodySessionId : item.detailSessionId;
+      const sessionId = sourceSessionId(item);
       const body = loaded.get(JSON.stringify([sessionId, kind, String(item.id), ref]));
       if (!body) throw new Error("Card details were not returned");
       const { detailRef, detailSessionId, bodyRef, bodySessionId, bodyKind, bodyBytes, bodyHydratedRef, ...full } = item;
@@ -271,6 +286,35 @@ export async function readRemoteRunEvent(runId, sequence) {
     `/v1/runs/${encodeURIComponent(runId)}/events/${Number(sequence)}`,
     { method: "GET" }
   );
+}
+
+export async function hydrateRemoteToolExecutionContexts(annotations, { sessionId = "" } = {}) {
+  // Shared documents expose only their authorized card details, not the
+  // originating owner's run history.
+  if (sharedWorkbenchDocument(sessionId)) return annotations;
+  const tools = annotations?.tools || [];
+  const runIds = [...new Set(tools.filter(needsFileExecutionContext).map(tool => tool.runId))];
+  if (!runIds.length) return annotations;
+  const events = [];
+  for (const runId of runIds) {
+    const response = await reads.read(`${baseUrl()}\0run-source\0${runId}`, () => request(
+      `/v1/runs/${encodeURIComponent(runId)}/events?after=0&restore_file_sources=1`,
+      { method: "GET", readSource: "file-source" }
+    ));
+    if (response.runId !== runId || !Array.isArray(response.events)) continue;
+    events.push(...response.events.filter(event => event.type === "tool.requested" || event.type === "tool.completed")
+      .map(event => ({ ...event, runId })));
+  }
+  let restored = restoreToolExecutionContexts(tools, events);
+  if (restored.some(needsFileExecutionContext) && events.some(event =>
+    String(event.data?.arguments?.session_id || event.data?.args?.session_id
+      || event.data?.executionContext?.sourceId || "").includes("zterminal1:"))) {
+    const listed = await reads.read(`${baseUrl()}\0legacy-file-sources`, () =>
+      request("/v1/execution-resources", { method: "GET", readSource: "file-source" }));
+    restored = restoreToolExecutionContexts(restored, events, { resources: listed.resources || [] });
+  }
+  return restored.some((tool, index) => tool !== tools[index])
+    ? { ...annotations, tools: restored } : annotations;
 }
 
 export async function writeRemoteSnapshot(snapshot, expectedRevision = null, {
@@ -303,6 +347,7 @@ export async function writeRemoteSession(sessionId, payload, options = {}) {
   const result = await request(path, {
     method: "PUT",
     operationId: normalized.operationId,
+    signal: normalized.signal,
     body: JSON.stringify(body())
   });
   const retryRevision = Number(result?.session_revision);
@@ -313,6 +358,7 @@ export async function writeRemoteSession(sessionId, payload, options = {}) {
   ) {
     return request(path, {
       method: "PUT",
+      signal: normalized.signal,
       body: JSON.stringify(body(retryRevision))
     });
   }

@@ -7,6 +7,7 @@ import {
 } from "../../../../packages/node-protocol/src/resource-references.mjs";
 import { managedNodeIdentity } from "./managed-node-router.mjs";
 import { canonicalSandboxPath } from "../../../../packages/sandbox/src/paths.mjs";
+import { SandboxFileService } from "./sandbox-file-service.mjs";
 
 const MAX_CHANNEL_QUEUE_BYTES = 1024 * 1024;
 const MAX_COMMAND_OUTPUT_BYTES = 1024 * 1024;
@@ -82,6 +83,16 @@ export class SandboxTerminalService {
     this.store = store;
     this.authorizeActor = authorizeActor;
     this.withLifecycleGrant = withLifecycleGrant;
+    this.files = new SandboxFileService({
+      sandbox, identityForPrincipal: principal => this.identityForPrincipal(principal),
+      isManagedNode: (id, principal) => this.isManagedNode(id, principal),
+      resolveLegacySession: async (id, context) => {
+        if (!this.isManagedSession(id, context.principal)) return false;
+        await this.getSession({ sessionId: id, runContext: context });
+        return true;
+      },
+      withFileGrant: withLifecycleGrant
+    });
     this.now = now;
     this.channelIdleMs = channelIdleMs;
     this.maxChannels = maxChannels;
@@ -880,76 +891,7 @@ export class SandboxTerminalService {
     runContext = {}
   }) {
     const url = new URL(path, "http://managed.invalid");
-    if (url.pathname.startsWith("/files/")) {
-      const input = method === "GET"
-        ? Object.fromEntries(url.searchParams)
-        : jsonBody(body);
-      const requestedNodeId = String(input.node_id || runContext.target?.nodeId || "");
-      if (
-        input.node_id && runContext.target?.nodeId
-        && input.node_id !== runContext.target.nodeId
-      ) {
-        throw terminalError(403, "file_target_conflict");
-      }
-      if (requestedNodeId && !this.isManagedNode(requestedNodeId, runContext.principal)) {
-        return null;
-      }
-      if (input.session_id) {
-        if (!this.isManagedSession(input.session_id, runContext.principal)) return null;
-        await this.getSession({ sessionId: input.session_id, runContext });
-      }
-      const identity = this.identityForPrincipal(runContext.principal);
-      if (input.resource_id && input.resource_id !== identity.resourceId) {
-        throw terminalError(403, "file_target_conflict");
-      }
-      const operation = url.pathname.slice("/files/".length);
-      const names = { read: "read", "read-jsonl": "read", write: "write", entries: "tree", glob: "glob", grep: "grep" };
-      const toolName = names[operation];
-      if (!toolName || method !== (operation === "write" ? "POST" : "GET")) {
-        throw terminalError(405, "managed_file_operation_unavailable");
-      }
-      if (!String(input.path || "").startsWith("/")) {
-        throw terminalError(400, "absolute_file_path_required");
-      }
-      const { node_id, resource_id, session_id, plugin_data_version, ...args } = input;
-      if (["read", "write", "entries", "read-jsonl"].includes(operation)) args._plugin_data = true;
-      if (operation === "entries") args._plugin_entries = true;
-      return await this.withLifecycleGrant(runContext, async ({ principal, policy }) => {
-        const id = `managed-file:${randomUUID()}`;
-        const result = await this.sandbox.invoke({
-          invocationId: id, runId: id, attemptId: id, principal, policy,
-          toolCall: { id, name: toolName, arguments: args }
-        }, runContext.signal || noCancellation());
-        if (!result?.ok) {
-          const message = result?.error || result?.content || "Managed file operation failed";
-          throw Object.assign(new Error(message), {
-            statusCode: result?.failureCode === "sandbox_workspace_busy" ? 409
-              : /no such file|FileNotFoundError/i.test(message) ? 404
-              : /file_outside_grant|symlink_denied|lock_path_reserved/i.test(message) ? 403
-              : /content_hash_conflict/i.test(message) ? 409 : 502,
-            code: result?.failureCode || "managed_file_operation_failed",
-            retryable: result?.retryable === true
-          });
-        }
-        const payload = JSON.parse(result.content);
-        if (operation === "read-jsonl") {
-          const lines = String(payload.content || "").split("\n");
-          if (lines.at(-1) === "") lines.pop();
-          const limit = Math.max(1, Math.min(1000, Number(input.limit) || 80));
-          const start = input.tail
-            ? Math.max(0, lines.length - Math.min(limit, Number(input.tail)))
-            : Math.max(0, (Number(input.offset) || 1) - 1);
-          const end = Math.min(lines.length, start + limit);
-          Object.assign(payload, {
-            content: lines.slice(start, end).join("\n"),
-            start_line: start + 1, end_line: end,
-            previous_offset: Math.max(1, start - limit + 1),
-            has_previous: start > 0, has_more: end < lines.length
-          });
-        }
-        return { status: 200, body: { ok: true, ...payload, ...(plugin_data_version === "1" ? { plugin_data_version: 1 } : {}) } };
-      });
-    }
+    if (url.pathname.startsWith("/files/")) return this.files.handleRequest({ path, method, body, runContext });
     const match = url.pathname.match(/^\/sessions\/([^/]+)(\/.*)?$/);
     if (!match) return null;
     const sessionId = decodeURIComponent(match[1]);

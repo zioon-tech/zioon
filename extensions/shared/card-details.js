@@ -6,7 +6,7 @@ export function lazyCardDetails(sessionId, kind, id) {
     ?.find(item => String(item.id) === String(id));
   const reference = item?.bodyRef || item?.detailRef;
   if (!reference) return item?.detailHydratedRef || item?.bodyHydratedRef ? Promise.resolve(item) : null;
-  return hydrateRemoteAnnotations({ [kind]: [item] }).then(annotations => {
+  return hydrateRemoteAnnotations({ [kind]: [item] }, { sessionId, filterSharedHistory: false }).then(annotations => {
     const full = annotations[kind][0];
     const latest = commands.executeCommand("zion.chatCards.getSessionAnnotations", sessionId)?.[kind]
       ?.find(current => String(current.id) === String(id));

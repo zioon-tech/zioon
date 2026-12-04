@@ -1670,7 +1670,7 @@ export function createSessionsListRendererFactory(deps) {
           } catch {}
         }
 
-        if (depth < 0 || query || sessionFilter || isFolderOpen(folder.id)) {
+        if (depth < 0 || query || isFolderOpen(folder.id)) {
           const children = (folder.children || []).slice();
 
           const getSessionDisplayTitle = (node) => {
@@ -1684,7 +1684,7 @@ export function createSessionsListRendererFactory(deps) {
             for (const n of nodes) {
               if (n.type === "folder") {
                 const sub = filterTree(n.children || []);
-                if (matchNode(n) || sub.length > 0) out.push({ ...n, children: sub });
+                if ((query && matchNode(n)) || sub.length > 0) out.push({ ...n, children: sub });
               } else if (n.type === "session") {
                 if ((matchNode(n) || relatedChildMatchesQuery(n.id)) && matchesSessionFilter(n)) out.push(n);
               }

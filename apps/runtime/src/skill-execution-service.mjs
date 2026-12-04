@@ -27,6 +27,13 @@ export class SkillExecutionService {
     const manifest = (await this.bundles.manifest(skill)).files.map(({ path, bytes, digest }) => ({ path, bytes, digest }));
     const stageId = hash(JSON.stringify([context.runId, context.invocationId]));
     const remote = async (input) => {
+      if (target.adcTarget) {
+        if (!this.adcAdapter) fail("adc_skill_provider_unavailable", 503);
+        return this.adcAdapter.operation(target.nodeId, { ...context, target: target.adcTarget },
+          `skill_${input.action}`, target.root, { directory, stageId,
+            manifest: input.action === "chunk" ? manifest.filter(file => file.path === input.path) : manifest,
+            ...input });
+      }
       const payload = Buffer.from(JSON.stringify({ directory, stageId,
         manifest: input.action === "chunk" ? manifest.filter((f) => f.path === input.path) : manifest,
         ...input })).toString("base64");

@@ -87,8 +87,14 @@ export class EnvironmentCredentialProvider {
       header: credential?.header,
       prefix: credential?.prefix
     });
+    const previous = this.imported.get(id);
     this.imported.set(id, { ...binding, value });
-    this.persist();
+    try { this.persist(); }
+    catch (error) {
+      if (previous) this.imported.set(id, previous);
+      else this.imported.delete(id);
+      throw error;
+    }
   }
 
   delete(ref) {

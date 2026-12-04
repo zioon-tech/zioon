@@ -73,6 +73,7 @@ export function createSharedChatClient({ baseUrl, headers, fetchImpl, target, pr
       const history = sharedDocumentMessages((await read()).text);
       const messages = [...history, { role: "user", content }];
       return { sessionId: target.documentId, messages, sessionHistory: messages,
+        ...(sessionOptions.target ? { target: sessionOptions.target } : {}),
         interactionProfileId: sessionOptions.interactionProfileId,
         ...(selectedModel ? { model: selectedModel } : {}),
         conversationInput: { schemaVersion: 1, mode: "snapshot", clientRequestId } };

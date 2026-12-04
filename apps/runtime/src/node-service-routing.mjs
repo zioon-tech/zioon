@@ -19,10 +19,14 @@ const INTERACTIVE_READ_PATHS = new Set([
 export function isInteractiveDeviceRead(invocation) {
   if (invocation.toolCall?.name !== DEVICE_SERVICE_TOOL_NAME) return false;
   const args = invocation.toolCall.arguments || {};
-  if (args.service !== "local-tools" || args.method !== "GET" || args.bodyBase64) return false;
+  if (args.method !== "GET" || args.bodyBase64) return false;
   try {
     const url = new URL(args.path, "http://device.invalid");
-    return url.origin === "http://device.invalid" && INTERACTIVE_READ_PATHS.has(url.pathname);
+    if (url.origin !== "http://device.invalid") return false;
+    if (args.service === "plugin-service") {
+      return /^\/plugins\/dev\/dev-[a-zA-Z0-9_-]+\/__revision$/.test(url.pathname);
+    }
+    return args.service === "local-tools" && INTERACTIVE_READ_PATHS.has(url.pathname);
   } catch {
     return false;
   }

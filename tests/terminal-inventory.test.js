@@ -9,6 +9,31 @@ import {
 import { terminalReference } from "../packages/node-protocol/src/resource-references.mjs";
 
 describe("terminal inventory", () => {
+  it("shows only ADC devices and managed workspaces once ADC inventory is authoritative", () => {
+    const cloud = { id: "machine:local", name: "Cloud workspace", managed: true, status: "ready" };
+    const legacy = { id: "machine:ssh:old", name: "old connector", kind: "ssh" };
+    const directory = { id: "directory-a", machineId: "adc-device-a", provider: "adc",
+      providerNodeId: "node-a", nodeLabel: "Mac", resourceBindingId: "binding-a",
+      rootPath: "/workspace", status: "online" };
+    const sessions = [
+      { id: "cloud", type: "local", cwd: "/workspace" },
+      { id: "old", type: "ssh", ssh_host: "old", cwd: "/workspace" },
+      { id: "adc-terminal-a", provider: "adc", resourceBindingId: "binding-a", cwd: "/workspace" },
+      { id: "adc-terminal-revoked", provider: "adc", resourceBindingId: "revoked", cwd: "/workspace" }
+    ];
+    const inventory = buildTerminalInventory(sessions, {
+      machineProfiles: [cloud, legacy], adcDirectories: [directory]
+    });
+    expect(inventory.machines.map(m => m.name).sort()).toEqual(["Cloud workspace", "Mac"]);
+    expect(inventory.sessions.map(s => s.id).sort()).toEqual(["adc-terminal-a", "cloud"]);
+    expect(sessions).toHaveLength(4);
+    const disconnected = buildTerminalInventory(sessions, {
+      machineProfiles: [cloud, legacy], adcDirectories: []
+    });
+    expect(disconnected.machines.map(m => m.name)).toEqual(["Cloud workspace"]);
+    expect(disconnected.sessions.map(s => s.id)).toEqual(["cloud"]);
+  });
+
   it("keeps identical local paths and SSH routes separate across Nodes", () => {
     const sessions = ["one", "two"].flatMap((name) => [
       { id: `local-${name}`, type: "local", nodeId: `node:${name}`, nodeLabel: name, cwd: "/workspace" },

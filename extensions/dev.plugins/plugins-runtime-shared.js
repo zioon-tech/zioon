@@ -12,8 +12,8 @@ export function pluginsManageRuntimeToolDefinition() {
   return {
     name: PLUGINS_MANAGE_TOOL_NAME,
     description: [
-      "Manage the Device-hosted Zion Plugin Host.",
-      "Lists or searches available plugin packages and manages plugin development sessions.",
+      "Manage the account plugin catalog and registered development sources.",
+      "Lists or searches Zioon packages; development source reads use an authorized ADC workspace.",
       "Workbench-local enable, disable, install, and uninstall state is not available headlessly."
     ].join(" "),
     inputSchema: {
@@ -25,7 +25,7 @@ export function pluginsManageRuntimeToolDefinition() {
         },
         node_id: {
           type: "string",
-          description: "Plugin Host Node from terminalInventory; required when multiple Nodes are registered."
+          description: "Registered ADC workspace (adc:erb_…) for startDev, or the current Run resource."
         },
         query: {
           type: "string",
@@ -46,7 +46,7 @@ export function pluginsManageRuntimeToolDefinition() {
         },
         devId: {
           type: "string",
-          description: "Development session ID for stopDev; omit to stop all sessions."
+          description: "Plugin ID from listDev for stopDev; omit to stop all registered sources."
         }
       },
       required: ["action"],

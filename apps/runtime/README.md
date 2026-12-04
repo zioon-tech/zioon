@@ -525,30 +525,25 @@ Keychain, refreshed when possible, and never written to the CLI config.
 `zion auth status <profile>` exposes only expiry metadata; `zion auth logout
 <profile>` deletes the Keychain item.
 
-The CLI can also act as the outbound Device Tool Host:
+Devices connect through ADC. After completing ADC's public installation and
+account connection, discover and register an authorized directory:
 
 ```bash
-npm run runtime:cli -- device connect \
-  --runtime-profile cloud \
-  --pairing-code XXXX-XXXX-XXXX \
-  --project zion-next \
-  --resource-id workspace:zion-next \
-  --workspace-root /absolute/path/to/zion-next \
-  --terminal-sessions <local-tools-session-id>
+npm run runtime:cli -- resource discover --runtime-profile cloud
+npm run runtime:cli -- resource register --runtime-profile cloud \
+  --node-id <adc-node-id> --root <adc-root-id>
 ```
 
-The one-time code is exchanged for a per-Device credential and persisted in
-the Device credential store. `ZION_DEVICE_TOKEN` remains an explicit
-compatibility override.
+The retired `device connect` command returns migration instructions without
+pairing, reading Device credentials or contacting local-tools. ADC supplies
+files, commands and native terminals. Zioon device extensions use ADC's
+Provider package lifecycle and do not require a second service.
 
-To create a CLI Session that can use the read-only tools advertised by a Device:
+Use the registered resource in a CLI conversation:
 
 ```bash
-ZION_RUNTIME_PROJECT_ID=zion-next \
-ZION_RUNTIME_ALLOWED_TOOLS=read,glob,grep,tree \
-ZION_RUNTIME_FILE_ROOTS=/absolute/path/to/zion-next \
-ZION_RUNTIME_TERMINAL_SESSION_IDS=<local-tools-session-id> \
-npm run runtime:chat -- --url http://127.0.0.1:8766
+npm run runtime:cli -- --runtime-profile cloud \
+  --resource-binding <registered-resource-id> --preset read-only
 ```
 
 The equivalent flags are `--project`, repeatable `--tool`, repeatable

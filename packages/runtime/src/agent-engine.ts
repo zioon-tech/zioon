@@ -976,6 +976,7 @@ export function createAgentExecutor(dependencies: AgentExecutorDependencies): Ag
               await consumeEngineEvent(engineEvent, {
                 turn,
                 model: request.model,
+                target: request.target,
                 contextTimings: engineEvent.type === "model.request" ? contextTimings.splice(0) : [],
                 calls,
                 appendText(delta) {
@@ -1140,6 +1141,37 @@ export function createAgentExecutor(dependencies: AgentExecutorDependencies): Ag
             }
             result = result!;
             const failureCode = toolFailureCode(result);
+            const file = result.fileReference, target = invocation.target, origin = result.legacyFileLocation;
+            const successfulFile = result.ok && !result.error
+              && ["read", "write", "edit", "fsread", "fswrite", "fsedit", "sandboxread", "sandboxwrite"].includes(call.name.toLowerCase());
+            const legacyFileLocation = successfulFile && !intercepted && target?.provider !== "adc"
+              && typeof origin?.nodeId === "string" && typeof origin?.instanceId === "string"
+              && typeof origin?.resourceId === "string" && typeof origin?.path === "string"
+              && (!target?.nodeId || target.nodeId === origin.nodeId)
+              ? { nodeId: origin.nodeId, instanceId: origin.instanceId, resourceId: origin.resourceId, path: origin.path }
+              : undefined;
+            const adcFileReference = successfulFile && file?.provider === "adc"
+              && typeof file.rootPath === "string" && typeof file.relativePath === "string"
+              && (target?.provider === "adc"
+                ? file.resourceBindingId === target.resourceBindingId && file.providerNodeId === target.providerNodeId
+                  && file.rootId === target.rootId
+                : legacyFileLocation?.path === `${file.rootPath.replace(/\/$/, "")}/${file.relativePath}`)
+              ? { provider: file.provider, resourceBindingId: file.resourceBindingId, providerNodeId: file.providerNodeId,
+                  rootId: file.rootId, rootPath: file.rootPath, relativePath: file.relativePath }
+              : undefined;
+            const executionContext = !intercepted && result.executionContext?.provider === "sandbox"
+              && target?.provider !== "adc"
+              && result.executionContext.sandboxWorkspace.accountId === effectiveRequest.principal?.userId
+              ? result.executionContext : undefined;
+            const sandboxFileReference = successfulFile && file?.provider === "sandbox" && executionContext
+              && file.accountId === executionContext.sandboxWorkspace.accountId
+              && file.workspaceId === executionContext.sandboxWorkspace.workspaceId
+              && (file.storage === "persistent"
+                ? file.path === "/workspace" || file.path.startsWith("/workspace/")
+                : file.sandboxId === executionContext.sandboxWorkspace.sandboxId
+                  && file.epoch === executionContext.sandboxWorkspace.epoch)
+              ? file : undefined;
+            const fileReference = adcFileReference || sandboxFileReference;
             await publish("tool.completed", {
               turn,
               callId: call.id,
@@ -1151,6 +1183,10 @@ export function createAgentExecutor(dependencies: AgentExecutorDependencies): Ag
                 ? { retryable: result.retryable }
                 : {}),
               artifactIds: result.artifactIds || [],
+              ...(result.artifacts?.length ? { artifacts: result.artifacts } : {}),
+              ...(executionContext ? { executionContext } : {}),
+              ...(fileReference ? { fileReference } : {}),
+              ...(legacyFileLocation && !fileReference ? { legacyFileLocation } : {}),
               result: String(result.content || "").slice(0, 4000)
             });
             const message = toolMessage(call, result);
@@ -1491,6 +1527,7 @@ export function createAgentExecutor(dependencies: AgentExecutorDependencies): Ag
 type EngineEventConsumer = {
   turn: number;
   model?: ModelRef;
+  target?: RunRequest["target"];
   contextTimings?: ContextTiming[];
   calls: ToolCall[];
   appendText(delta: string): void;
@@ -1580,6 +1617,10 @@ async function consumeEngineEvent(
     turn: consumer.turn,
     callId: call.id,
     name: call.name,
-    arguments: call.arguments
+    arguments: call.arguments,
+    ...(consumer.target?.provider === "adc" ? { executionContext: {
+      provider: "adc", sourceId: `adc-binding:${consumer.target.resourceBindingId}`,
+      target: consumer.target
+    } } : {})
   });
 }

@@ -28,6 +28,7 @@ export function createTerminalManagementService({
   fetchImpl = globalThis.fetch,
   inventoryTimeoutMs = 3000
 } = {}) {
+  let adcWorkspace = null;
   const { request } = createDeviceServiceClient({
     service: "local-tools",
     baseUrl,
@@ -138,12 +139,20 @@ export function createTerminalManagementService({
   }
 
   async function listInventory({ runContext = {} } = {}) {
+    const adc = adcWorkspace?.enabled && (runContext.principal?.kind === "account"
+      || runContext.target?.provider === "adc")
+      ? await adcWorkspace.inventory(runContext) : { sessions: [], machines: [], nodes: [] };
+    if (runContext.target?.provider === "adc") return adc;
     const requestedNodeId = String(runContext.target?.nodeId || "");
     const managedSelected = managedSandbox && (
       !requestedNodeId
       || managedSandbox.isManagedNode(requestedNodeId, runContext.principal)
     );
-    const deviceSelected = !requestedNodeId || !managedSelected;
+    // Account inventory has one physical-device authority: ADC. Explicit
+    // legacy targets remain readable while their existing consumers drain.
+    const adcAccountInventory = adcWorkspace?.enabled
+      && runContext.principal?.kind === "account" && !requestedNodeId;
+    const deviceSelected = !adcAccountInventory && (!requestedNodeId || !managedSelected);
     const [managed, device] = await Promise.all([
       managedSelected
         ? managedSandbox.listInventory({ runContext })
@@ -156,10 +165,11 @@ export function createTerminalManagementService({
       ...new Map(items.map((item) => [item.id, item])).values()
     ];
     return {
-      sessions: unique([...managed.sessions, ...device.sessions]),
-      machines: unique([...managed.machines, ...device.machines]),
+      sessions: unique([...managed.sessions, ...device.sessions, ...adc.sessions]),
+      machines: unique([...managed.machines, ...device.machines, ...adc.machines]),
       nodes: [
         ...managed.nodes,
+        ...adc.nodes,
         ...device.nodes.filter((item) =>
           !managed.nodes.some((managedNode) =>
             managedNode.nodeId === item.nodeId
@@ -170,7 +180,9 @@ export function createTerminalManagementService({
   }
 
   return Object.freeze({
+    setAdcWorkspace(service) { adcWorkspace = service; },
     listInventory,
+    listAdcDeviceSummary({ runContext }) { return adcWorkspace?.deviceSummary?.(runContext); },
     async listSessions(options = {}) {
       return (await listInventory(options)).sessions;
     },
@@ -180,6 +192,7 @@ export function createTerminalManagementService({
 
     async getSession({ sessionId, runContext = {} } = {}) {
       const id = requireValue(sessionId, "session_id");
+      if (adcWorkspace?.isSession(id)) return adcWorkspace.getTerminal(runContext, id);
       if (managedSandbox?.isManagedSession(id, runContext.principal)) {
         return await managedSandbox.getSession({
           sessionId: id,
@@ -194,6 +207,8 @@ export function createTerminalManagementService({
     },
 
     async createSession({ payload, runContext = {} } = {}) {
+      if (payload?.resourceBindingId || String(payload?.node_id || "").startsWith("adc:"))
+        throw new Error("Open the selected ADC workspace to create a terminal.");
       if (runContext.policy?.allowedTerminalSessionIds?.length) {
         throw new Error("Creating a terminal would expand the active session allowlist; use an Owner-approved unrestricted management request");
       }
@@ -222,6 +237,10 @@ export function createTerminalManagementService({
           runContext
         });
       }
+      if (adcWorkspace?.enabled && runContext.principal?.kind === "account") {
+        throw Object.assign(new Error("Select an ADC directory or Cloud workspace to create a terminal."),
+          { statusCode: 409, code: "legacy_terminal_creation_retired" });
+      }
       const response = await request("/sessions", {
         method: "POST",
         body,
@@ -241,6 +260,10 @@ export function createTerminalManagementService({
 
     async closeSession({ sessionId, runContext = {} } = {}) {
       const id = requireValue(sessionId, "session_id");
+      if (adcWorkspace?.isSession(id)) {
+        const session = await adcWorkspace.getTerminal(runContext, id);
+        return adcWorkspace.close(runContext, session.workspaceSessionId);
+      }
       if (managedSandbox?.isManagedSession(id, runContext.principal)) {
         return await managedSandbox.closeSession({
           sessionId: id,
@@ -256,6 +279,7 @@ export function createTerminalManagementService({
 
     async reactivateSession({ sessionId, runContext = {} } = {}) {
       const id = requireValue(sessionId, "session_id");
+      if (adcWorkspace?.isSession(id)) return adcWorkspace.getTerminal(runContext, id);
       if (managedSandbox?.isManagedSession(id, runContext.principal)) {
         return await managedSandbox.reactivateSession({
           sessionId: id,
@@ -275,6 +299,7 @@ export function createTerminalManagementService({
 
     async setSessionCwd({ sessionId, cwd, runContext = {} } = {}) {
       const id = requireValue(sessionId, "session_id");
+      if (adcWorkspace?.isSession(id)) throw new Error("Change directory inside the ADC terminal.");
       const nextCwd = requireValue(cwd, "cwd");
       if (managedSandbox?.isManagedSession(id, runContext.principal)) {
         return await managedSandbox.setSessionCwd({
@@ -357,6 +382,18 @@ export function createTerminalManagementService({
     },
 
     async handleRequest(input = {}) {
+      const url = new URL(input.path || "/", "http://terminal");
+      const match = url.pathname.match(/^\/sessions\/([^/]+)(\/.*)?$/);
+      const id = match ? decodeURIComponent(match[1]) : "";
+      if (adcWorkspace?.isSession(id)) {
+        const session = await adcWorkspace.getTerminal(input.runContext, id);
+        if (!match[2] && input.method === "GET") return { status: 200, body: { session } };
+        if (!match[2] && input.method === "DELETE") return { status: 200, body: await adcWorkspace.close(input.runContext, session.workspaceSessionId) };
+        if (match[2] === "/activate" && input.method === "POST") return { status: 200, body: { session } };
+        throw new Error("Use the ADC Workspace SDK for terminal interaction.");
+      }
+      if (url.pathname.startsWith("/files/") && adcWorkspace?.isSession(url.searchParams.get("session_id")))
+        throw new Error("Use the ADC Workspace file provider.");
       return await managedSandbox?.handleRequest?.(input) || null;
     }
   });

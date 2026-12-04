@@ -1,0 +1,19 @@
+{
+  "name": "@zioon/admin",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc -p tsconfig.json && vite build",
+    "test": "vitest run --config vitest.config.ts"
+  },
+  "dependencies": {
+    "class-variance-authority": "0.7.1",
+    "cmdk": "^1.1.1",
+    "date-fns": "^4.4.0",
+    "next-themes": "^0.4.6",
+    "radix-ui": "^1.8.1",
+    "react-day-picker": "^10.0.2",
+    "sonner": "^2.0.8"
+  }
+}

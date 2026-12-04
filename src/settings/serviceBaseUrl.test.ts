@@ -5,9 +5,6 @@ import {
   SERVICE_BASEURL_STORAGE_KEY,
   loadServiceBaseUrlConfig,
   normalizeBaseUrl,
-  resetServiceBaseUrlConfig,
-  saveServiceBaseUrlConfig,
-  initServiceBaseUrlConfig
 } from "./serviceBaseUrl";
 
 function makeZionMock() {
@@ -49,28 +46,18 @@ describe("normalizeBaseUrl", () => {
 });
 
 describe("service baseUrl config", () => {
-  it("reset writes defaults and legacy keys", () => {
-    const ret = resetServiceBaseUrlConfig();
-    expect(ret.ok).toBe(true);
-    const raw = localStorage.getItem(SERVICE_BASEURL_STORAGE_KEY);
-    expect(raw).toBeTruthy();
-
-    expect(localStorage.getItem("zion.pluginServiceUrl")).toBe(
-      DEFAULT_PLUGIN_SERVICE_BASE_URL
-    );
-    expect(localStorage.getItem("zion.localTools.baseUrl")).toBe(DEFAULT_BASE_URL);
-    expect(localStorage.getItem("zion.localSearch.baseUrl")).toBe(DEFAULT_BASE_URL);
-    expect(localStorage.getItem("zion.mail.baseUrl")).toBe(DEFAULT_BASE_URL);
+  it("reads default metadata without activating or writing retired service addresses", () => {
+    expect(loadServiceBaseUrlConfig().services.localTools.baseUrl).toBe(DEFAULT_BASE_URL);
+    expect(localStorage.length).toBe(0);
+    expect((window as any).zion.__stateMap.size).toBe(0);
   });
 
-  it("save validates and persists, and updates state", () => {
-    const ret = saveServiceBaseUrlConfig({ localTools: "http://localhost:9999/" } as any);
-    expect(ret.ok).toBe(true);
-    if (!ret.ok) return;
-
-    expect(localStorage.getItem("zion.localTools.baseUrl")).toBe("http://localhost:9999");
-    expect((window as any).zion.state.get("localTools.baseUrl")).toBe("http://localhost:9999");
-    expect((window as any).zion.state.get("settings.serviceBaseUrl")).toBeTruthy();
+  it("retains an existing metadata snapshot for explicit migration", () => {
+    const original = JSON.stringify({ version: 1, services: { localTools: { baseUrl: "http://localhost:9999/" } } });
+    localStorage.setItem(SERVICE_BASEURL_STORAGE_KEY, original);
+    expect(loadServiceBaseUrlConfig().services.localTools.baseUrl).toBe("http://localhost:9999");
+    expect(localStorage.getItem(SERVICE_BASEURL_STORAGE_KEY)).toBe(original);
+    expect((window as any).zion.__events).toEqual([]);
   });
 
   it("load falls back to legacy keys when new key missing", () => {
@@ -87,10 +74,11 @@ describe("service baseUrl config", () => {
     );
   });
 
-  it("init syncs config into state", () => {
+  it("reading legacy mail metadata never publishes an active endpoint", () => {
     localStorage.setItem("zion.mail.baseUrl", "http://localhost:5555/");
-    const cfg = initServiceBaseUrlConfig();
+    const cfg = loadServiceBaseUrlConfig();
     expect(cfg.services.mail.baseUrl).toBe("http://localhost:5555");
-    expect((window as any).zion.state.get("mail.baseUrl")).toBe("http://localhost:5555");
+    expect((window as any).zion.state.get("mail.baseUrl")).toBeUndefined();
+    expect(localStorage.getItem("zion.mail.baseUrl")).toBe("http://localhost:5555/");
   });
 });

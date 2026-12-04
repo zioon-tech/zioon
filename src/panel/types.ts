@@ -1,4 +1,5 @@
 import type { EditorProxy } from "../types/zion";
+import type { EditorViewportState } from "../editor/viewport-state";
 
 export type PanelId = string;
 export type PanelTabId = string;
@@ -45,7 +46,10 @@ export interface SplitBranchNode {
 export type SplitNode = SplitLeafNode | SplitBranchNode;
 
 export type PanelManagerEventMap = {
-  "panel/created": { panelId: PanelId; sourcePanelId: PanelId | null; seedFromSource?: boolean };
+  "panel/created": {
+    panelId: PanelId; sourcePanelId: PanelId | null; seedFromSource?: boolean;
+    sourceViewport?: EditorViewportState | null;
+  };
   "panel/closed": { panelId: PanelId };
   "panel/layoutChanged": { root: SplitNode | null; activePanelId: PanelId | null };
   "panel/tabActivated": { panelId: PanelId; tabId: PanelTabId | null; sessionId: PanelTabId | null };

@@ -2,11 +2,11 @@ import { createHash } from "node:crypto";
 import { resolve, relative, isAbsolute } from "node:path";
 import { accountError } from "./account-policy.mjs";
 
-function policyBinding(policy) {
-  return createHash("sha256").update(JSON.stringify(policy)).digest("hex");
+function policyBinding(policy, target) {
+  return createHash("sha256").update(JSON.stringify(target ? { policy, target } : policy)).digest("hex");
 }
 
-export function createAccountExecutionAuthority({ accessControl, profiles }) {
+export function createAccountExecutionAuthority({ accessControl, profiles, resolveTarget = null }) {
   const accounts = accessControl.accounts;
   const authorizeExecution = async (context) => await accessControl.authorizeRunExecution(context);
   return Object.freeze({
@@ -28,7 +28,11 @@ export function createAccountExecutionAuthority({ accessControl, profiles }) {
         return !difference || (difference !== ".." && !difference.startsWith(`..${process.platform === "win32" ? "\\" : "/"}`) && !isAbsolute(difference));
       })) throw accountError(403, "file_outside_grant");
     },
-    async authorizeDelegation({ projectKey, actor, policy, interactionProfileId }) {
+    async authorizeDelegation({ projectKey, actor, policy, interactionProfileId, target }) {
+      if (target) {
+        if (!resolveTarget) throw accountError(403, "project_resource_unavailable");
+        target = await resolveTarget({ principal: actor, target, policy }, true);
+      }
       const sourceId = `project:${projectKey}`;
       const profile = profiles.get(interactionProfileId);
       const result = await accessControl.authorizeTask(
@@ -37,16 +41,18 @@ export function createAccountExecutionAuthority({ accessControl, profiles }) {
         profile,
         sourceId
       );
-      await accounts.setDelegation(sourceId, result.executionPrincipal, policyBinding(policy));
-      return { delegated: true, projectKey, principal: result.executionPrincipal };
+      await accounts.setDelegation(sourceId, result.executionPrincipal, policyBinding(policy, target), ...(target ? [target] : []));
+      return { delegated: true, projectKey, principal: result.executionPrincipal, ...(target ? { target } : {}) };
     },
-    async authorizeProject({ projectKey, policy, spaceId }) {
+    async authorizeProject({ projectKey, policy, spaceId, target }) {
       const delegation = await accounts.getDelegation(`project:${projectKey}`, spaceId);
-      if (!delegation || delegation.binding !== policyBinding(policy)) {
+      if (!delegation || delegation.binding !== policyBinding(policy, target)) {
         throw accountError(403, "project_delegation_required", "Project policy requires a current account delegation");
       }
+      if (delegation.target) await resolveTarget?.({ principal: delegation.principal, target: delegation.target, policy }, false);
       return {
         principal: delegation.principal,
+        ...(delegation.target ? { target: delegation.target } : {}),
         policy: await authorizeExecution({ principal: delegation.principal, policy })
       };
     },

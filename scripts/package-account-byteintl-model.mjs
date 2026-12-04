@@ -2,6 +2,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { normalizeExtensionPackage } from "../packages/runtime-client/src/extension-package.mjs";
+import { BYTEINTL_MODELS } from "../extensions/dev.byteintl-model/model-provider.js";
 
 export async function packAccountByteIntlModel() {
   const files = {};
@@ -11,14 +12,12 @@ export async function packAccountByteIntlModel() {
   return normalizeExtensionPackage({
     schemaVersion: 1, kind: "plugin", manifest: {
       slug: "byteintl-model", name: "ByteIntl 模型", summary: "通过已授权内网设备使用 ByteIntl 模型",
-      version: "0.2.1", category: "开发", license: "UNLICENSED"
+      version: "0.2.9", category: "开发", license: "UNLICENSED"
     },
     plugin: {
-      manifestVersion: 2, id: "dev.byteintl-model", name: "ByteIntl 模型", version: "0.2.1",
+      manifestVersion: 2, id: "dev.byteintl-model", name: "ByteIntl 模型", version: "0.2.9",
       entries: { runtime: "./model-provider.js" }, runtime: { apiVersion: 2 },
-      capabilities: [{ id: "byteintl", kind: "model", host: "runtime", models: [{
-        id: "gemini-3.1-flash-lite", name: "Gemini 3.1 Flash Lite · ByteIntl", supportsStreaming: false, supportsTools: true
-      }] }],
+      capabilities: [{ id: "byteintl", kind: "model", host: "runtime", models: BYTEINTL_MODELS }],
       connection: { label: "ByteIntl", envKeys: ["BYTEINTL_AK"], required: true }
     }, files
   });

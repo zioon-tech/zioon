@@ -26,7 +26,7 @@ import type {
 import { PluginLoader } from './loader';
 import { runtimePluginCommand } from '../runtime/runtime-plugin-commands';
 import { createPluginLocations } from './data-locations';
-import { EXTERNALIZED_BUILTIN_PLUGIN_IDS } from './externalized';
+import { EXTERNALIZED_BUILTIN_PLUGIN_IDS, RETIRED_BUILTIN_PLUGIN_IDS } from './externalized';
 import { developmentFileUrl } from '../../packages/runtime-client/src/plugin-development.mjs';
 import {
   createPluginModuleBlobUrl,
@@ -104,7 +104,7 @@ export class PluginManager extends EventEmitter {
     this.activationAllowed = (plugin) => (
       (
         !EXTERNALIZED_BUILTIN_PLUGIN_IDS.has(plugin.id)
-        || this.getPluginOrigin(plugin) === 'external'
+        || ['external', 'account'].includes(this.getPluginOrigin(plugin))
       )
       && hostActivationAllowed(plugin)
     );
@@ -413,6 +413,7 @@ export class PluginManager extends EventEmitter {
 
   registerBuiltinCatalog(catalog: PluginInfo[]): void {
     for (const info of catalog) {
+      if (RETIRED_BUILTIN_PLUGIN_IDS.has(info.id)) continue;
       const existing = this.plugins.get(info.id);
       if (existing && this.getPluginOrigin(existing) !== 'builtin') continue;
       const enabled = this.getEnabledPreference(info.id) ?? info.enabled ?? true;
@@ -475,7 +476,8 @@ export class PluginManager extends EventEmitter {
       // 扫描 manifest.json（新格式）
       const manifestJsons = (import.meta as any).glob([
         '/extensions/**/manifest.json',
-        '!/extensions/dev.identity/manifest.json'
+        '!/extensions/dev.identity/manifest.json',
+        '!/extensions/dev.byteintl-model/manifest.json'
       ], { eager: true }) as Record<string, any>;
 
       // 处理 manifest.json（新格式）
@@ -487,8 +489,8 @@ export class PluginManager extends EventEmitter {
           if (!dirName) continue;
           const zionData = (manifest as any)?.zion || {};
           const pluginId = this.loader.normalizeManifest(manifest).id;
-          if (EXTERNALIZED_BUILTIN_PLUGIN_IDS.has(pluginId)) {
-            this.log('info', `跳过已外迁内置插件: ${pluginId}`);
+          if (EXTERNALIZED_BUILTIN_PLUGIN_IDS.has(pluginId) || RETIRED_BUILTIN_PLUGIN_IDS.has(pluginId)) {
+            this.log('info', `跳过已移除的内置插件: ${pluginId}`);
             continue;
           }
 
@@ -1505,6 +1507,7 @@ export class PluginManager extends EventEmitter {
           if (info.origin === 'builtin' && info.manifest) {
             info.id = this.loader.normalizeManifest(info.manifest).id;
           }
+          if (info.origin === 'builtin' && RETIRED_BUILTIN_PLUGIN_IDS.has(info.id)) continue;
           await this.hydrateScriptContents(info);
           this.rehydrateScriptEntries(info);
           this.plugins.set(info.id, info);

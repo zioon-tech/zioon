@@ -370,6 +370,12 @@ export type ChangeSet = {
 
 export type TerminalSession = {
   id: string;
+  provider?: "adc";
+  workspaceSessionId?: string;
+  terminalId?: string;
+  generation?: string;
+  workspaceGeneration?: string;
+  resourceBindingId?: string;
   session_id?: string;
   name?: string;
   type?: "local" | "ssh";

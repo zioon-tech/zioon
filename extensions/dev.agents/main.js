@@ -2006,20 +2006,6 @@ export async function activate(ctx) {
     if (view) disposables.push(view);
   } catch {}
   try {
-    const selectionItem = window.zion.editor?.selectionToolbar?.registerItem?.({
-      id: "agents.create",
-      order: 19,
-      title: t("toolbar.createTask", "Create Agent Task"),
-      titleKey: "dev.agents.toolbar.createTask",
-      label: t("toolbar.task", "Task"),
-      labelKey: "dev.agents.toolbar.task",
-      codicon: "agent",
-      when: (toolbarCtx) => !!String(toolbarCtx?.selectionText || "").trim(),
-      run: createTaskFromSelection
-    });
-    if (selectionItem) disposables.push(selectionItem);
-  } catch {}
-  try {
     const menu = window.zion.menus?.register?.("editor/context", {
       command: "agents.createTaskFromSelection",
       title: t("toolbar.createTask", "Create Agent Task"),

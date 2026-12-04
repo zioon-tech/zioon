@@ -1,0 +1,12 @@
+{
+  "name": "@zioon/adc-device-provider",
+  "version": "0.1.0-preview.7",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22.18.0" },
+  "scripts": { "build": "node ../../scripts/build-adc-provider.mjs" },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "@zioon/device-runtime": "file:../../packages/device-runtime"
+  }
+}

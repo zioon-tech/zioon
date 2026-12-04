@@ -12,6 +12,76 @@ export function createEditorHeaderAction(title: string, icon: string, extraClass
   return button;
 }
 
+const renderedPaths = new WeakMap<HTMLElement, string[]>();
+
+export function renderEditorHeaderPath(pathEl: HTMLElement, parts: string[]) {
+  const fullPath = parts.join(" / ");
+  pathEl.title = fullPath;
+  pathEl.setAttribute("role", "button");
+  pathEl.tabIndex = parts.length ? 0 : -1;
+  pathEl.setAttribute("aria-disabled", String(!parts.length));
+  if (!parts.length) {
+    pathEl.replaceChildren();
+    renderedPaths.delete(pathEl);
+    pathEl.removeAttribute("aria-label");
+    return;
+  }
+  pathEl.setAttribute("aria-label", `打开会话列表：${fullPath}`);
+  const previous = renderedPaths.get(pathEl);
+  if (previous?.length === parts.length && previous.every((part, index) => part === parts[index])
+    && pathEl.firstElementChild?.classList.contains("zion-editor-session-path-content")) return;
+  renderedPaths.set(pathEl, parts.slice());
+  const separator = () => {
+    const el = document.createElement("span");
+    el.className = "zion-editor-session-path-separator";
+    el.setAttribute("aria-hidden", "true");
+    el.innerHTML = zionIconHtml("chevron-right", "", 12);
+    return el;
+  };
+  const content = document.createElement("span");
+  content.className = "zion-editor-session-path-content";
+  if (parts.length > 1) {
+    const parents = document.createElement("span");
+    parents.className = "zion-editor-session-path-parents";
+    const ancestors = parts.slice(0, -1);
+    if (ancestors.length > 2) {
+      const collapsed = document.createElement("span");
+      collapsed.className = "zion-editor-session-path-collapsed";
+      collapsed.textContent = "…";
+      collapsed.title = ancestors.slice(0, -2).join(" / ");
+      parents.append(collapsed, separator());
+    }
+    ancestors.slice(-2).forEach((title, index, visible) => {
+      const item = document.createElement("span");
+      item.className = "zion-editor-session-path-parent";
+      item.textContent = title;
+      item.title = title;
+      parents.appendChild(item);
+      if (index < visible.length - 1) parents.appendChild(separator());
+    });
+    content.append(parents, separator());
+  }
+  const current = document.createElement("span");
+  current.className = "zion-editor-session-path-current";
+  current.textContent = parts[parts.length - 1];
+  content.append(current);
+  pathEl.replaceChildren(content);
+}
+
+export function mountEditorHeaderPathNavigation(pathEl: HTMLElement, open: () => void) {
+  const activate = () => {
+    if (pathEl.classList.contains("is-renaming") || pathEl.getAttribute("aria-disabled") === "true") return;
+    open();
+  };
+  pathEl.onclick = activate;
+  pathEl.onkeydown = event => {
+    if (event.target !== pathEl || pathEl.classList.contains("is-renaming")) return;
+    if (event.key !== "Enter" && event.key !== " ") return;
+    event.preventDefault();
+    activate();
+  };
+}
+
 export function mountEditorHeaderOutlineButton(pathEl: HTMLElement, onClick: () => void) {
   const header = pathEl.parentElement!;
   let button = header.querySelector<HTMLButtonElement>("[data-zion-editor-toc-button='1']");

@@ -149,6 +149,7 @@ export function activateRuntimePlugin(context) {
           parentRunId: meta.runId,
           parentAttemptId: meta.attemptId,
           principal: meta.principal,
+          ...(meta.target ? { target: meta.target } : {}),
           projectId: meta.projectId,
           policy: meta.policy
         });

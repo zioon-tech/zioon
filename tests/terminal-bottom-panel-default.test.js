@@ -84,13 +84,13 @@ describe("terminal bottom panel defaults", () => {
     expect(zion.bottomPanel.registerView).toHaveBeenCalledWith(
       expect.objectContaining({
         id: "terminal.enhanced.view",
-        icon: "$(remote)"
+        icon: "$(terminal-window)"
       })
     );
     expect(zion.auxiliaryBar.registerView).toHaveBeenCalledWith(
       expect.objectContaining({
         id: "terminal.enhanced.aux.view",
-        icon: "$(remote)"
+        icon: "$(terminal-window)"
       })
     );
   });

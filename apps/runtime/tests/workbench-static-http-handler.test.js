@@ -16,7 +16,7 @@ import {
 
 const resources = [];
 
-async function createHarness(usePointer = false) {
+async function createHarness(usePointer = false, options = {}) {
   const directory = mkdtempSync(join(tmpdir(), "zion-workbench-static-"));
   mkdirSync(join(directory, "assets"));
   mkdirSync(join(directory, "mobile"));
@@ -39,7 +39,7 @@ async function createHarness(usePointer = false) {
   );
   const root = usePointer ? join(directory, "current") : directory;
   if (usePointer) symlinkSync(directory, root);
-  const handler = await createWorkbenchStaticHttpHandler({ root });
+  const handler = await createWorkbenchStaticHttpHandler({ root, ...options });
   const server = createServer(async (request, response) => {
     const url = new URL(
       request.url || "/",
@@ -72,6 +72,61 @@ afterEach(async () => {
 });
 
 describe("Workbench static HTTP handler", () => {
+  it("allows embedding the media bridge and displaying native blob PDF frames without object embeds", async () => {
+    const harness = await createHarness();
+    mkdirSync(join(harness.directory, "file-preview"));
+    for (const name of ["player.html", "other.html"]) {
+      writeFileSync(join(harness.directory, "file-preview", name), "<title>preview</title>");
+    }
+    const player = await fetch(`${harness.url}/file-preview/player.html`);
+    expect(player.headers.get("x-frame-options")).toBe("SAMEORIGIN");
+    expect(player.headers.get("content-security-policy")).toContain("frame-ancestors 'self'");
+    expect(player.headers.get("content-security-policy")).toContain("object-src 'none'");
+    expect(player.headers.get("content-security-policy")).toContain("frame-src 'self' blob: https:");
+    expect(player.headers.get("content-security-policy")).toContain("worker-src 'self' blob:");
+    expect(player.headers.get("cache-control")).toBe("no-cache");
+    for (const path of ["/", "/file-preview/other.html", "/file-preview/player"]) {
+      const response = await fetch(`${harness.url}${path}`);
+      expect(response.headers.get("x-frame-options")).toBe("DENY");
+      expect(response.headers.get("content-security-policy")).toContain("frame-ancestors 'none'");
+      expect(response.headers.get("content-security-policy")).toContain("object-src 'none'");
+    }
+  });
+  it("serves preview worker and player scripts as revalidated JavaScript for GET and HEAD", async () => {
+    const harness = await createHarness();
+    mkdirSync(join(harness.directory, "file-preview"));
+    for (const name of ["worker.js", "player.js"]) {
+      writeFileSync(join(harness.directory, "file-preview", name), "export {};\n");
+      for (const method of ["GET", "HEAD"]) {
+        const response = await fetch(`${harness.url}/file-preview/${name}`, { method });
+        expect(response.status).toBe(200);
+        expect(response.headers.get("content-type")).toContain("text/javascript");
+        expect(response.headers.get("cache-control")).toBe("no-cache");
+        expect(response.headers.get("content-length")).toBe("11");
+        expect(await response.text()).toBe(method === "HEAD" ? "" : "export {};\n");
+      }
+    }
+  });
+  it("allows only configured ADC HTTP/WebSocket origins and keeps them after a release switch", async () => {
+    const harness = await createHarness(true, { connectOrigins: ["http://127.0.0.1:18987", "https://devices.example.test"] });
+    const check = async () => {
+      const response = await fetch(`${harness.url}/`);
+      const policy = response.headers.get("content-security-policy");
+      expect(policy).toContain("http://127.0.0.1:18987 ws://127.0.0.1:18987");
+      expect(policy).toContain("https://devices.example.test wss://devices.example.test");
+      expect(policy).not.toContain("connect-src *");
+      expect(policy).toContain("frame-ancestors 'none'");
+    };
+    await check();
+    const next = join(harness.directory, "next");
+    mkdirSync(next);
+    writeFileSync(join(next, "index.html"), "<title>next</title>");
+    symlinkSync(next, join(harness.directory, "next-pointer"));
+    renameSync(join(harness.directory, "next-pointer"), join(harness.directory, "current"));
+    await check();
+    await expect(createWorkbenchStaticHttpHandler({ root: next, connectOrigins: ["http://public.example.test"] })).rejects.toThrow();
+    await expect(createWorkbenchStaticHttpHandler({ root: next, connectOrigins: ["https://devices.example.test/private"] })).rejects.toThrow();
+  });
   it("follows an atomic website release while the Runtime HTTP process stays running", async () => {
     const harness = await createHarness(true);
     const next = join(harness.directory, "release-next");

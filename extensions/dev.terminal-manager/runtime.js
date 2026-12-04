@@ -49,7 +49,7 @@ export class LocalToolsTerminalInventoryContextProvider {
     if (context?.request?.metadata?.includeTerminalContext === false) {
       return baseMessages.length === messages.length ? messages : baseMessages;
     }
-    const content = buildTerminalInventoryContextXml();
+    const content = buildTerminalInventoryContextXml({ provider: context?.request?.target?.provider });
     return insertAfterLeadingSystem(baseMessages, {
       role: "user", content, contextProviderId: this.id
     });
@@ -64,7 +64,8 @@ export class LocalToolsTerminalInventoryContextProvider {
     sessionId = "",
     runId = "",
     attemptId = "",
-    principal = null
+    principal = null,
+    policy = {}
   } = {}) {
     const allowedIds = new Set(allowedTerminalSessionIds || []);
     const runContext = {
@@ -74,8 +75,8 @@ export class LocalToolsTerminalInventoryContextProvider {
       runId,
       attemptId,
       ...(principal ? { principal } : {}),
-      ...(target?.nodeId ? { target: { nodeId: String(target.nodeId) } } : {}),
-      policy: { allowedTerminalSessionIds }
+      ...(target ? { target: { ...target } } : {}),
+      policy: { ...policy, allowedTerminalSessionIds }
     };
     const snapshot = this.service?.listInventory
       ? await this.service.listInventory({ runContext })
@@ -120,7 +121,7 @@ export class LocalToolsTerminalInventoryContextProvider {
   }
 
   async invokeInventoryTool(args = {}, runContext = {}) {
-    const inventory = await this.loadInventory({
+    const request = this.loadInventory({
       signal: runContext.signal,
       allowedTerminalSessionIds: runContext.policy?.allowedTerminalSessionIds,
       projectId: runContext.projectId,
@@ -128,6 +129,7 @@ export class LocalToolsTerminalInventoryContextProvider {
       runId: runContext.runId,
       attemptId: runContext.attemptId,
       principal: runContext.principal,
+      policy: runContext.policy,
       target: runContext.target,
       filter: {
         machine_id: args.machine_id,
@@ -135,9 +137,13 @@ export class LocalToolsTerminalInventoryContextProvider {
         status: args.status
       }
     });
+    const [inventory, adc] = await Promise.all([
+      request,
+      args.machine_id || args.workspace_id || args.status ? undefined : this.service?.listAdcDeviceSummary?.({ runContext })
+    ]);
     return {
       ok: true,
-      content: JSON.stringify(inventory, null, 2)
+      content: JSON.stringify(adc ? { ...inventory, adcDevices: adc } : inventory, null, 2)
     };
   }
 
@@ -226,6 +232,7 @@ function runtimeFields(runContext = {}) {
     runId: runContext.runId,
     attemptId: runContext.attemptId,
     principal: runContext.principal,
+    policy: runContext.policy,
     target: runContext.target
   };
 }
@@ -446,7 +453,7 @@ export function activateRuntimePlugin(context) {
     const providerRegistration = context.context.registerProvider(provider);
     const inventoryToolRegistration = context.tools.registerTool({
       name: "terminalInventory",
-      description: "Query current terminal sessions, workspaces, machines, and Nodes when routing or availability is needed. Live state is not embedded in automatic context.",
+      description: "Query live terminal sessions, workspaces, machines, and Nodes. In an eligible personal chat an unfiltered query also reports ADC device counts without selecting a directory.",
       execution: { effect: "read" },
       inputSchema: {
         type: "object",

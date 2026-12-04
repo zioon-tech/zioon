@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   ensureTerminalSessions,
+  createTerminalSession,
   getTerminalMachine,
   listTerminalSessions,
   publishTerminalSessions,
@@ -11,7 +12,9 @@ import {
 } from "../extensions/dev.terminal-manager/terminal-service.js";
 
 function setupState(initial = {}) {
-  const values = new Map(Object.entries(initial));
+  const values = new Map(Object.entries({
+    "runtime.mode": "runtime", "runtime.baseUrl": "https://runtime.test", ...initial
+  }));
   window.zion = {
     state: {
       get: (key) => values.get(key),
@@ -28,6 +31,34 @@ afterEach(() => {
 });
 
 describe("terminal service", () => {
+  it("keeps cached legacy records without republishing them as ADC machines", () => {
+    const values = setupState({ "adc.directories": [] });
+    publishTerminalSessions([{ id: "old", type: "local", nodeId: "node:old", cwd: "/project" }]);
+    expect(values.get("terminal.sessions")).toHaveLength(1);
+    expect(values.get("terminal.inventory").machines).toEqual([]);
+    expect(values.get("terminal.inventory").workspaces).toEqual([]);
+  });
+  it("rejects stale legacy creation and still resolves the managed cloud target", () => {
+    setupState({ "adc.directories": [] });
+    publishTerminalSessions([], [{
+      id: "machine:cloud", nodeId: "managed:cloud", name: "Cloud workspace", managed: true
+    }]);
+    expect(() => resolveTerminalCreatePayload({ node_id: "node:old" })).toThrow("ADC");
+    expect(() => resolveTerminalCreatePayload({ type: "ssh", node_id: "managed:cloud" })).toThrow("本地终端");
+    expect(resolveTerminalCreatePayload({ node_id: "managed:cloud", cwd: "/workspace" }))
+      .toMatchObject({ node_id: "managed:cloud", type: "local", initial_cwd: "/workspace" });
+  });
+  it("keeps old service URLs inert in browser-only mode", () => {
+    setupState({ "runtime.mode": "browser", "localTools.baseUrl": "https://old-tools.test" });
+    expect(readTerminalServiceBaseUrl).toThrow("请先连接 Zioon Runtime");
+  });
+  it("rejects a raw ADC node without a directory binding before any legacy request", async () => {
+    setupState();
+    const fetcher = vi.fn(); vi.stubGlobal("fetch", fetcher);
+    await expect(createTerminalSession({ node_id: "adc:node_a", initial_cwd: "/project" }))
+      .rejects.toThrow("具体目录");
+    expect(fetcher).not.toHaveBeenCalled();
+  });
   it("uses the same-origin Device relay in Runtime mode", () => {
     setupState({
       "runtime.mode": "runtime",

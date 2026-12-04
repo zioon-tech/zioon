@@ -112,7 +112,7 @@ function targetRoots(target) {
 }
 
 function selectTargetForFileRoot({ toolHost, toolName, fileRoot, runContext }) {
-  if (runContext.target?.nodeId || runContext.target?.resourceId) {
+  if (runContext.target?.nodeId || runContext.target?.resourceId || runContext.target?.resourceBindingId) {
     return null;
   }
   if (typeof toolHost?.registeredTargets !== "function") return null;

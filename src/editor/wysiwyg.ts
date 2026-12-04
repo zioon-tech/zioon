@@ -19,28 +19,32 @@ import {
 import { resolveImageAsset } from "../media/image-assets";
 import { workbenchDocumentForView } from "../runtime/workbench-space";
 import { isContinuationBoundaryLine } from "../chat/session-document-format.js";
-import { safeMarkdownHref, sanitizePublicSvg } from "./public-content-security";
+import { sanitizePublicSvg } from "./public-content-security";
 import { isCardMarkerLine } from "../chat/card-markers";
+import { parseInlinePresentation, slicePresentedText } from "./markdown-inline";
+import { presentedClipboard, presentedText } from "./selection-text";
+import { configureEditorLink, editorLinkAttributes, handleEditorLinkMouseDown } from "./link-navigation";
+import { markdownLinkAt } from "./link-targets";
+import { renderedPointerSelection } from "./rendered-pointer";
 
 /**
  * Revised WYSIWYG plugin:
  * - Use syntaxTree.iterate for block-level detection (headers, lists, fenced code, tables, math blocks)
- * - Use single-line regex only inside visibleRanges and skip content inside code fences
- * - All visual changes are Decoration.mark / Decoration.widget / Decoration.line (no replace across line breaks)
- * - Update is incremental: rebuild only when docChanged || viewportChanged || transactions changed
+ * - Parse standard inline Markdown with Lezer on complete visible logical lines
+ * - Hide inline delimiters with native replacements and keep link labels as editor text
+ * - Use the same source ranges for rendered copy, selection tools and cursor boundaries
+ * - Keep custom math, images and block widgets separate; no replacements across line breaks
  */
 
 /* Helpers */
 const inViewport = (view: EditorView, from: number, to: number) =>
   view.viewport.to >= from && view.viewport.from <= to;
 
-/* Simple inline fallback regex (single-line, limited, executed only in visible ranges) */
-const INLINE_FALLBACK = /(\*\*([^*\n]+)\*\*)|((?<![A-Za-z0-9_])_([^_\n]+)_(?![A-Za-z0-9_]))|(`([^`\n]+)`)|(\[([^\]]+)\]\(([^)\n]+)\))|(!\[([^\]]*)\]\(([^)\n]+)\))|(\$([^\$\n]+)\$)|(~~([^~\n]+)~~)/g;
+const INLINE_MATH = /\$([^$\n]+)\$/g;
 const ROLE_HEAD_RE = /^\s*(system|user|assistant|tool)\s+/;
 const FENCE_START_RE = /^\s*`{3,}\s*([^\s`]*)?.*$/;
 const FENCE_CLOSE_RE = /^\s*`{3,}\s*$/;
 const TABLE_SEPARATOR_CELL_RE = /^:?-+:?$/;
-const ESCAPABLE_MARKDOWN_RE = /[\\`*_[\]{}()#+\-.!~|>]/;
 
 function isEscapedAt(text: string, index: number): boolean {
   let slashCount = 0;
@@ -298,7 +302,7 @@ function normalizeTableRows(headers: string[], aligns: Array<"left" | "center" |
   };
 }
 
-function appendTableInlineMarkdown(parent: HTMLElement, source: string) {
+function appendTableInlineMarkdown(parent: HTMLElement, source: string, publicReadOnly = false) {
   const appendText = (text: string) => {
     if (text) parent.appendChild(document.createTextNode(text));
   };
@@ -308,7 +312,7 @@ function appendTableInlineMarkdown(parent: HTMLElement, source: string) {
     if (tag === "code") {
       el.textContent = text;
     } else {
-      appendTableInlineMarkdown(el, text);
+      appendTableInlineMarkdown(el, text, publicReadOnly);
     }
     parent.appendChild(el);
   };
@@ -361,21 +365,15 @@ function appendTableInlineMarkdown(parent: HTMLElement, source: string) {
       }
     }
     if (rest.startsWith("[")) {
-      const labelEnd = source.indexOf("]", i + 1);
-      if (labelEnd > i + 1 && source[labelEnd + 1] === "(") {
-        const urlEnd = source.indexOf(")", labelEnd + 2);
-        if (urlEnd > labelEnd + 2) {
+      const link = markdownLinkAt(source, i);
+      if (link) {
           const a = document.createElement("a");
           a.className = "cm-md-link cm-md-table-link";
-          const href = safeMarkdownHref(source.slice(labelEnd + 2, urlEnd));
-          if (href) a.href = href;
-          a.target = "_blank";
-          a.rel = "noopener noreferrer";
-          appendTableInlineMarkdown(a, source.slice(i + 1, labelEnd));
+          configureEditorLink(a, link.href, publicReadOnly);
+          appendTableInlineMarkdown(a, link.label, publicReadOnly);
           parent.appendChild(a);
-          i = urlEnd + 1;
+          i = link.end;
           continue;
-        }
       }
     }
     appendText(source[i]);
@@ -407,10 +405,11 @@ function appendTableInlineMarkdownWithComments(
   parent: HTMLElement,
   source: string,
   sourceRange: TableCellSourceRange | null,
-  comments: TableCommentRange[]
+  comments: TableCommentRange[],
+  publicReadOnly = false
 ) {
   if (!sourceRange || !comments.length) {
-    appendTableInlineMarkdown(parent, source);
+    appendTableInlineMarkdown(parent, source, publicReadOnly);
     return;
   }
   let cursor = 0;
@@ -418,7 +417,7 @@ function appendTableInlineMarkdownWithComments(
     const start = Math.max(0, Math.min(source.length, comment.from - sourceRange.from));
     const end = Math.max(start, Math.min(source.length, comment.to - sourceRange.from));
     if (end <= cursor) continue;
-    if (start > cursor) appendTableInlineMarkdown(parent, source.slice(cursor, start));
+    if (start > cursor) appendTableInlineMarkdown(parent, source.slice(cursor, start), publicReadOnly);
 
     const mark = document.createElement("span");
     mark.className = `zion-comment-range${comment.active ? " is-active" : ""}`;
@@ -429,14 +428,13 @@ function appendTableInlineMarkdownWithComments(
       try { (window as any).zion?.commands?.executeCommand?.("comments.revealThread", comment.id); } catch {}
     };
     mark.addEventListener("click", openComment);
-    appendTableInlineMarkdown(mark, source.slice(start, end));
+    appendTableInlineMarkdown(mark, source.slice(start, end), publicReadOnly);
     parent.appendChild(mark);
     cursor = end;
   }
-  if (cursor < source.length) appendTableInlineMarkdown(parent, source.slice(cursor));
+  if (cursor < source.length) appendTableInlineMarkdown(parent, source.slice(cursor), publicReadOnly);
 }
 
-type AddDecoration = (from: number, to: number, dec: Decoration) => void;
 
 const MARKDOWN_LIST_INDENT_PX = 20;
 
@@ -559,49 +557,30 @@ function hiddenSyntaxDecoration(state: EditorState, from: number, to: number, ba
   return Decoration.mark({ class: hiddenSyntaxClass(state, from, to, baseClass) });
 }
 
-function collectRenderedInlineRangesInLine(lineText: string, lineFrom: number, docLength: number): RenderedInlineRange[] {
-  const ranges: RenderedInlineRange[] = [];
-  INLINE_FALLBACK.lastIndex = 0;
+function inlineSyntaxDecoration(state: EditorState, from: number, to: number): Decoration {
+  // A cursor deliberately inside a delimiter remains editable. During reading
+  // and dragging, remove the delimiter DOM instead of zero-width CSS text.
+  return selectionInsideRange(state, from, to)
+    ? hiddenSyntaxDecoration(state, from, to)
+    : Decoration.replace({ inclusive: false });
+}
+
+function collectRenderedInlineRangesInLine(lineText: string, lineFrom: number): RenderedInlineRange[] {
+  const presentation = parseInlinePresentation(lineText);
+  const ranges: RenderedInlineRange[] = presentation.formats.map(format => ({
+    from: lineFrom + format.from, to: lineFrom + format.to,
+    contentFrom: lineFrom + (format.kind === "image" ? format.from : format.contentFrom),
+    contentTo: lineFrom + (format.kind === "image" ? format.to : format.contentTo)
+  }));
+  INLINE_MATH.lastIndex = 0;
   let m: RegExpExecArray | null;
-  while ((m = INLINE_FALLBACK.exec(lineText)) !== null) {
+  while ((m = INLINE_MATH.exec(lineText)) !== null) {
     if (isEscapedAt(lineText, m.index)) continue;
+    if (presentation.formats.some(format => format.kind === "code" && m!.index >= format.from && m!.index < format.to)) continue;
     const from = lineFrom + m.index;
     const to = from + m[0].length;
-    if (m[1]) {
-      ranges.push({ from, to, contentFrom: from + 2, contentTo: to - 2 });
-      continue;
-    }
-    if (m[3]) {
-      const before = from > 0 && m.index > 0 ? lineText[m.index - 1] : "";
-      const afterIndex = m.index + m[0].length;
-      const after = to < docLength && afterIndex < lineText.length ? lineText[afterIndex] : "";
-      const isWordChar = (ch: string) => /[A-Za-z0-9_]/.test(ch);
-      if (!isWordChar(before) && !isWordChar(after)) {
-        ranges.push({ from, to, contentFrom: from + 1, contentTo: to - 1 });
-      }
-      continue;
-    }
-    if (m[5]) {
+    if (isValidInlineMathCandidate(lineText, m.index, m.index + m[0].length)) {
       ranges.push({ from, to, contentFrom: from + 1, contentTo: to - 1 });
-      continue;
-    }
-    if (m[7]) {
-      const label = m[8] || "";
-      ranges.push({ from, to, contentFrom: from + 1, contentTo: from + 1 + label.length });
-      continue;
-    }
-    if (m[10]) {
-      ranges.push({ from, to, contentFrom: from, contentTo: to });
-      continue;
-    }
-    if (m[13]) {
-      if (isValidInlineMathCandidate(lineText, m.index, m.index + m[0].length)) {
-        ranges.push({ from, to, contentFrom: from + 1, contentTo: to - 1 });
-      }
-      continue;
-    }
-    if (m[15]) {
-      ranges.push({ from, to, contentFrom: from + 2, contentTo: to - 2 });
     }
   }
   return ranges;
@@ -632,7 +611,7 @@ function getRenderedLineBoundaries(view: EditorView, lineNumber: number): Render
     if (heading) blockPrefixOffset += heading[0].length;
     visibleStart = line.from + blockPrefixOffset;
 
-    const inlineRanges = collectRenderedInlineRangesInLine(text, line.from, view.state.doc.length);
+    const inlineRanges = collectRenderedInlineRangesInLine(text, line.from);
     let changed = true;
     while (changed) {
       changed = false;
@@ -660,50 +639,6 @@ function getRenderedLineBoundaries(view: EditorView, lineNumber: number): Render
     };
   } catch {
     return { start: null, end: null };
-  }
-}
-
-function addNestedInlineDecorations(add: AddDecoration, state: EditorState, contentStart: number, content: string) {
-  const nested = /(`([^`\n]+)`)|(!\[([^\]]*)\]\(([^)\n]+)\))|(\[([^\]]+)\]\(([^)\n]+)\))|(\$([^\$\n]+)\$)/g;
-  let m: RegExpExecArray | null;
-  while ((m = nested.exec(content)) !== null) {
-    const start = contentStart + m.index;
-    const end = start + m[0].length;
-    if (m[1]) {
-      add(start, start + 1, hiddenSyntaxDecoration(state, start, start + 1));
-      add(start + 1, end - 1, Decoration.mark({ class: "cm-md-code" }));
-      add(end - 1, end, hiddenSyntaxDecoration(state, end - 1, end));
-      continue;
-    }
-    if (m[3]) {
-      const alt = m[4] || "";
-      const src = m[5] || "";
-      if (!selectionTouchesRange(state, start, end)) {
-        add(start, end, hiddenSyntaxDecoration(state, start, end));
-        add(start, start, Decoration.widget({
-          widget: new SimpleImageWidget(alt, src, "inline", start, end),
-          side: 1
-        }));
-      }
-      continue;
-    }
-    if (m[6]) {
-      const label = m[7] || "";
-      const url = m[8] || "";
-      if (!selectionTouchesRange(state, start, end)) {
-        add(start, end, hiddenSyntaxDecoration(state, start, end));
-        add(start, start, Decoration.widget({ widget: new SimpleLinkWidget(label, url), side: 1 }));
-      }
-      continue;
-    }
-    if (m[9]) {
-      const expr = m[10] || "";
-      if (!isValidInlineMathCandidate(content, m.index, m.index + m[0].length)) continue;
-      if (!selectionTouchesRange(state, start, end)) {
-        add(start, end, hiddenSyntaxDecoration(state, start, end));
-        add(start, start, Decoration.widget({ widget: new MathWidget(expr, false), side: 1 }));
-      }
-    }
   }
 }
 
@@ -1181,23 +1116,6 @@ function estimateTableHeight(headers: string[], rows: string[][]) {
 
 /* Widget implementations (small, eq provided for reuse) */
 
-class SimpleLinkWidget extends WidgetType {
-  constructor(private label: string, private url: string) { super(); }
-  eq(other: SimpleLinkWidget) { return other.label === this.label && other.url === this.url; }
-  toDOM() {
-    const a = document.createElement("a");
-    a.className = "cm-md-link";
-    const href = safeMarkdownHref(this.url);
-    if (href) a.href = href;
-    a.target = "_blank";
-    a.rel = "noopener noreferrer";
-    appendTableInlineMarkdown(a, this.label);
-    a.title = this.url;
-    return a;
-  }
-  ignoreEvent() { return true; }
-}
-
 const IMAGE_DRAG_MIME = "application/x-zion-editor-image";
 
 function setImageSourceMetadata(
@@ -1289,7 +1207,7 @@ class SimpleImageWidget extends WidgetType {
 
     const fallback = document.createElement("span");
     fallback.className = "cm-md-img-fallback";
-    appendTableInlineMarkdown(fallback, this.alt || "[image]");
+    appendTableInlineMarkdown(fallback, this.alt || "[image]", !!view.state.facet(readerRenderOptions).publicReadOnly);
     wrap.appendChild(fallback);
 
     imageUrlForView(this.src || "", view).then((url) => {
@@ -1620,7 +1538,7 @@ class TableWidget extends WidgetType {
     return buildMarkdownTableSource(this.headers, this.aligns, this.rows);
   }
 
-  private renderReadOnlyCell(cell: HTMLTableCellElement, value: string, sourceRange: TableCellSourceRange | null) {
+  private renderReadOnlyCell(cell: HTMLTableCellElement, value: string, sourceRange: TableCellSourceRange | null, view: EditorView) {
     const content = document.createElement("span");
     content.className = "cm-md-table-cell-content";
     if (sourceRange) {
@@ -1631,7 +1549,7 @@ class TableWidget extends WidgetType {
     const cellComments = sourceRange
       ? this.commentRanges.filter((item) => item.to > sourceRange.from && item.from < sourceRange.to)
       : [];
-    appendTableInlineMarkdownWithComments(content, value, sourceRange, cellComments);
+    appendTableInlineMarkdownWithComments(content, value, sourceRange, cellComments, !!view.state.facet(readerRenderOptions).publicReadOnly);
     cell.appendChild(content);
   }
 
@@ -1793,7 +1711,7 @@ class TableWidget extends WidgetType {
       const th = document.createElement("th");
       th.style.textAlign = this.aligns[i] || "left";
       const sourceRange = getMarkdownTableCellSourceRange(this.sourceLines[0]?.text || "", this.sourceLines[0]?.from || this.sourceFrom, i);
-      this.renderReadOnlyCell(th as HTMLTableCellElement, h, sourceRange);
+      this.renderReadOnlyCell(th as HTMLTableCellElement, h, sourceRange, this.view);
       trh.appendChild(th);
     });
     thead.appendChild(trh);
@@ -1808,7 +1726,7 @@ class TableWidget extends WidgetType {
         td.style.textAlign = this.aligns[ci] || "left";
         const sourceLine = this.sourceLines[ri + 2];
         const sourceRange = sourceLine ? getMarkdownTableCellSourceRange(sourceLine.text, sourceLine.from, ci) : null;
-        this.renderReadOnlyCell(td, cell, sourceRange);
+        this.renderReadOnlyCell(td, cell, sourceRange, this.view);
         tr.appendChild(td);
       });
       tbody.appendChild(tr);
@@ -2503,14 +2421,74 @@ function buildDecorations(view: EditorView, activeLines: Set<number>, expandedDi
   for (const vr of view.visibleRanges) {
     const text = doc.sliceString(vr.from, vr.to);
 
-    // 2.1 inline marks (bold/em/code/link/image/inline-math)
+    // Parse each complete logical line once for styles, hidden source and
+    // native link labels. Selection endpoints never change its geometry.
+    const firstLine = doc.lineAt(vr.from).number;
+    const lastLine = doc.lineAt(vr.to).number;
+    const inlineCodeRanges: Array<{ from: number; to: number }> = [];
+    for (let number = firstLine; number <= lastLine; number++) {
+      const line = doc.line(number);
+      if (isInsideFencedCode(line.from) || isToolOrThinkingLine(line.text)) continue;
+      const presentation = parseInlinePresentation(line.text);
+      const revealed = activeLines.has(number);
+      const rawLinks = presentation.formats.filter(format =>
+        (format.kind === "link" || format.kind === "image") &&
+        (revealed || (!view.state.facet(readerRenderOptions).publicReadOnly
+          && collapsedSelectionTouchesRange(view.state, line.from + format.from, line.from + format.to))));
+      for (const format of presentation.formats) {
+        const from = line.from + format.from, to = line.from + format.to;
+        const contentFrom = line.from + format.contentFrom, contentTo = line.from + format.contentTo;
+        if (format.kind === "code") inlineCodeRanges.push({ from, to });
+        if (format.kind === "image") {
+          if (!standaloneImageStarts.has(from) && !revealed && !selectionTouchesRange(view.state, from, to)) {
+            add(from, to, hiddenSyntaxDecoration(view.state, from, to));
+            add(from, from, Decoration.widget({
+              widget: new SimpleImageWidget(line.text.slice(format.contentFrom, format.contentTo), format.url || "", "inline", from, to),
+              side: 1
+            }));
+          }
+          continue;
+        }
+        if (contentFrom >= contentTo) continue;
+        if (format.kind === "link") {
+          const raw = rawLinks.includes(format);
+          add(contentFrom, contentTo, Decoration.mark({
+            class: "cm-md-link",
+            attributes: {
+              ...editorLinkAttributes(format.url || "", !!view.state.facet(readerRenderOptions).publicReadOnly),
+              title: format.url || ""
+            },
+            ...(!raw ? {
+              tagName: "a"
+            } : {})
+          }));
+        } else {
+          add(contentFrom, contentTo, Decoration.mark({
+            class: `cm-md-${format.kind}`
+          }));
+        }
+      }
+      if (!revealed) {
+        for (const range of presentation.hidden) {
+          // Image widgets keep their existing explicit source-edit behavior.
+          if (presentation.formats.some(format => format.kind === "image" && range.from >= format.from && range.to <= format.to)) continue;
+          if (rawLinks.some(format => range.from >= format.from && range.to <= format.to)) continue;
+          add(line.from + range.from, line.from + range.to,
+            inlineSyntaxDecoration(view.state, line.from + range.from, line.from + range.to));
+        }
+      }
+    }
+    const isInlineCode = (pos: number) => inlineCodeRanges.some(range => pos >= range.from && pos < range.to);
+
+    // Custom inline math stays separate from CommonMark syntax.
     let m: RegExpExecArray | null;
-    INLINE_FALLBACK.lastIndex = 0;
-    while ((m = INLINE_FALLBACK.exec(text)) !== null) {
+    INLINE_MATH.lastIndex = 0;
+    while ((m = INLINE_MATH.exec(text)) !== null) {
       const start = vr.from + m.index;
       const end = start + m[0].length;
       if (isEscapedAt(text, m.index)) continue;
       if (isInsideFencedCode(start)) continue;
+      if (isInlineCode(start)) continue;
       const lnNum = doc.lineAt(start).number;
       const isActive = activeLines.has(lnNum);
 
@@ -2519,130 +2497,11 @@ function buildDecorations(view: EditorView, activeLines: Set<number>, expandedDi
       const lineText = doc.sliceString(line.from, line.to);
       if (isToolOrThinkingLine(lineText)) continue;
 
-      // bold (**...**)
-      if (m[1]) {
-        if (isActive) {
-          // active line: render content style, keep markers visible
-          add(start + 2, end - 2, Decoration.mark({ class: "cm-md-strong" }));
-        } else {
-          add(start, start + 2, hiddenSyntaxDecoration(view.state, start, start + 2));
-          add(start + 2, end - 2, Decoration.mark({ class: "cm-md-strong" }));
-          addNestedInlineDecorations(add, view.state, start + 2, m[2] || "");
-          add(end - 2, end, hiddenSyntaxDecoration(view.state, end - 2, end));
-        }
-        continue;
-      }
-      // em (_..._) - only when underscores are not inside a word (CommonMark rule)
-      if (m[3]) {
-        const before = start > 0 ? doc.sliceString(start - 1, start) : "";
-        const after = end < doc.length ? doc.sliceString(end, end + 1) : "";
-        const isWordChar = (ch: string) => /[A-Za-z0-9_]/.test(ch);
-        const valid = !isWordChar(before) && !isWordChar(after);
-        if (!valid) {
-          // Ignore intraword underscores like "wind_power_diffusion"
-          continue;
-        }
-        if (isActive) {
-          add(start + 1, end - 1, Decoration.mark({ class: "cm-md-em" }));
-        } else {
-          add(start, start + 1, hiddenSyntaxDecoration(view.state, start, start + 1));
-          add(start + 1, end - 1, Decoration.mark({ class: "cm-md-em" }));
-          addNestedInlineDecorations(add, view.state, start + 1, m[4] || "");
-          add(end - 1, end, hiddenSyntaxDecoration(view.state, end - 1, end));
-        }
-        continue;
-      }
-      // inline code (`...`)
-      if (m[5]) {
-        if (isActive) {
-          add(start + 1, end - 1, Decoration.mark({ class: "cm-md-code" }));
-        } else {
-          add(start, start + 1, hiddenSyntaxDecoration(view.state, start, start + 1));
-          add(start + 1, end - 1, Decoration.mark({ class: "cm-md-code" }));
-          add(end - 1, end, hiddenSyntaxDecoration(view.state, end - 1, end));
-        }
-        continue;
-      }
-      // link ([label](url))
-      if (m[7]) {
-        const label = m[8] || "";
-        const url = m[9] || "";
-        if (isActive) {
-          // active line: keep raw markdown, optionally style label
-          const labelStart = start + 1;
-          const labelEnd = labelStart + label.length;
-          if (label.length > 0) {
-            add(labelStart, labelEnd, Decoration.mark({ class: "cm-md-link" }));
-          }
-        } else {
-          if (!selectionTouchesRange(view.state, start, end)) {
-            add(start, end, hiddenSyntaxDecoration(view.state, start, end));
-            add(start, start, Decoration.widget({ widget: new SimpleLinkWidget(label, url), side: 1 }));
-          } else {
-            const labelStart = start + 1;
-            const labelEnd = labelStart + label.length;
-            if (label.length > 0) {
-              add(labelStart, labelEnd, Decoration.mark({ class: "cm-md-link" }));
-            }
-          }
-        }
-        continue;
-      }
-      // image (![alt](src))
-      if (m[10]) {
-        const alt = m[11] || "";
-        const src = m[12] || "";
-        if (standaloneImageStarts.has(start)) continue;
-        if (isActive) {
-          // active line: keep raw markdown
-        } else {
-          if (!selectionTouchesRange(view.state, start, end)) {
-            add(start, end, hiddenSyntaxDecoration(view.state, start, end));
-            add(start, start, Decoration.widget({
-              widget: new SimpleImageWidget(alt, src, "inline", start, end),
-              side: 1
-            }));
-          }
-        }
-        continue;
-      }
-      // inline math ($...$)
-      if (m[13]) {
-        const expr = m[14] || "";
-        if (!isValidInlineMathCandidate(lineText, start - line.from, end - line.from)) continue;
-        if (isActive) {
-          // active line: keep raw markdown (no widget to avoid duplication)
-        } else {
-          if (!selectionTouchesRange(view.state, start, end)) {
-            add(start, end, hiddenSyntaxDecoration(view.state, start, end));
-            add(start, start, Decoration.widget({ widget: new MathWidget(expr, false), side: 1 }));
-          }
-        }
-        continue;
-      }
-      // strikethrough (~~...~~)
-      if (m[15]) {
-        if (isActive) {
-          add(start + 2, end - 2, Decoration.mark({ class: "cm-md-strike" }));
-        } else {
-          add(start, start + 2, hiddenSyntaxDecoration(view.state, start, start + 2));
-          add(start + 2, end - 2, Decoration.mark({ class: "cm-md-strike" }));
-          addNestedInlineDecorations(add, view.state, start + 2, m[16] || "");
-          add(end - 2, end, hiddenSyntaxDecoration(view.state, end - 2, end));
-        }
-        continue;
-      }
-    }
-
-    const escapedInline = /\\([\\`*_[\]{}()#+\-.!~|>])/g;
-    while ((m = escapedInline.exec(text)) !== null) {
-      const start = vr.from + m.index;
-      if (isInsideFencedCode(start)) continue;
-      const line = doc.lineAt(start);
-      if (activeLines.has(line.number)) continue;
-      if (isToolOrThinkingLine(doc.sliceString(line.from, line.to))) continue;
-      if (ESCAPABLE_MARKDOWN_RE.test(m[1] || "")) {
-        add(start, start + 1, hiddenSyntaxDecoration(view.state, start, start + 1));
+      const expr = m[1] || "";
+      if (!isValidInlineMathCandidate(lineText, start - line.from, end - line.from)) continue;
+      if (!isActive && !selectionTouchesRange(view.state, start, end)) {
+        add(start, end, hiddenSyntaxDecoration(view.state, start, end));
+        add(start, start, Decoration.widget({ widget: new MathWidget(expr, false), side: 1 }));
       }
     }
 
@@ -2650,7 +2509,7 @@ function buildDecorations(view: EditorView, activeLines: Set<number>, expandedDi
     while ((m = kbdInline.exec(text)) !== null) {
       const start = vr.from + m.index;
       const end = start + m[0].length;
-      if (isInsideFencedCode(start)) continue;
+      if (isInsideFencedCode(start) || isInlineCode(start)) continue;
       const line = doc.lineAt(start);
       if (activeLines.has(line.number)) continue;
       if (isToolOrThinkingLine(doc.sliceString(line.from, line.to))) continue;
@@ -2866,6 +2725,7 @@ function getRenderedBoundaryCursorRect(view: EditorView): { rect: WysiwygRect; s
     if (!view.hasFocus) return null;
     if (!view.state.facet(wysiwygKeepActiveLineRenderedFacet)) return null;
     const range = view.state.selection.main;
+    if (!range.empty || view.state.selection.ranges.length !== 1) return null;
     const line = view.state.doc.lineAt(range.head);
     const boundaries = getRenderedLineBoundaries(view, line.number);
     if (boundaries.start != null && (range.head === boundaries.start || range.head === line.from)) {
@@ -2965,6 +2825,7 @@ const wysiwygPlugin = ViewPlugin.fromClass(class {
   rawTables = new Set<number>();
   boundaryCursor: HTMLElement | null = null;
   boundaryCursorFrame = 0;
+  cleanup: (() => void) | null = null;
 
   constructor(view: EditorView) {
     try {
@@ -3058,71 +2919,6 @@ const wysiwygPlugin = ViewPlugin.fromClass(class {
     view.dom.addEventListener("focusin", onEditorFocus, true);
     view.dom.addEventListener("focusout", onEditorBlur, true);
 
-    const readRenderedBoundaryClick = (ev: MouseEvent | PointerEvent) => {
-      const pos = view.posAtCoords({ x: ev.clientX, y: ev.clientY });
-      if (pos == null) return null;
-      const line = view.state.doc.lineAt(pos);
-      const boundaries = getRenderedLineBoundaries(view, line.number);
-      const start = boundaries.start;
-      const end = boundaries.end;
-      if (start == null && end == null) return null;
-      let target: number | null = null;
-      let targetAssoc: -1 | 1 = 1;
-      if (start != null) {
-        const startRect = view.coordsAtPos(start);
-        const firstCharEndRect = start < line.to ? view.coordsAtPos(start + 1) : null;
-        const startX = startRect?.left ?? startRect?.right ?? null;
-        const firstCharEndX = firstCharEndRect?.left ?? firstCharEndRect?.right ?? null;
-        const firstCharMidX = startX != null && firstCharEndX != null ? (startX + firstCharEndX) / 2 : null;
-        if (pos < start || (pos === start + 1 && firstCharMidX != null && ev.clientX <= firstCharMidX)) {
-          target = start;
-          targetAssoc = 1;
-        }
-      }
-      if (target == null && end != null) {
-        const endRect = view.coordsAtPos(end);
-        const lastCharStartRect = end > line.from ? view.coordsAtPos(end - 1) : null;
-        const endX = endRect?.left ?? endRect?.right ?? null;
-        const lastCharStartX = lastCharStartRect?.left ?? lastCharStartRect?.right ?? null;
-        const lastCharMidX = endX != null && lastCharStartX != null ? (endX + lastCharStartX) / 2 : null;
-        if (pos > end || (pos === end - 1 && lastCharMidX != null && ev.clientX >= lastCharMidX)) {
-          target = end;
-          targetAssoc = -1;
-        }
-      }
-      if (target == null) return null;
-      return {
-        pos,
-        line,
-        target,
-        targetAssoc
-      };
-    };
-    const onRenderedBoundaryPointerEvent = (ev: MouseEvent | PointerEvent) => {
-      try {
-        const hit = readRenderedBoundaryClick(ev);
-        if (!hit) return;
-        const keepRendered = view.state.facet(wysiwygKeepActiveLineRenderedFacet);
-        const shouldNormalize = keepRendered
-          && ev.button === 0
-          && !ev.shiftKey
-          && !ev.metaKey
-          && !ev.ctrlKey
-          && !ev.altKey;
-        if (shouldNormalize) {
-          ev.preventDefault();
-          ev.stopPropagation();
-          view.focus();
-          view.dispatch({ selection: EditorSelection.create([EditorSelection.cursor(hit.target, hit.targetAssoc)]) });
-          return;
-        }
-      } catch {}
-    };
-    view.dom.addEventListener("pointerdown", onRenderedBoundaryPointerEvent, true);
-    view.dom.addEventListener("mousedown", onRenderedBoundaryPointerEvent, true);
-    view.dom.addEventListener("mouseup", onRenderedBoundaryPointerEvent, true);
-    view.dom.addEventListener("click", onRenderedBoundaryPointerEvent, true);
-
     const onRenderedBoundaryKeyDown = (ev: KeyboardEvent) => {
       try {
         if (!view.state.facet(wysiwygKeepActiveLineRenderedFacet)) return;
@@ -3186,7 +2982,7 @@ const wysiwygPlugin = ViewPlugin.fromClass(class {
     };
     view.dom.addEventListener("keydown", onRenderedBoundaryKeyDown, true);
 
-    (view as any)._wysiwyg_cleanup = () => {
+    this.cleanup = () => {
       try { mo.disconnect(); } catch {}
       if (this.boundaryCursorFrame) cancelAnimationFrame(this.boundaryCursorFrame);
       this.boundaryCursorFrame = 0;
@@ -3196,10 +2992,6 @@ const wysiwygPlugin = ViewPlugin.fromClass(class {
       window.removeEventListener("focus", onFocus);
       view.dom.removeEventListener("focusin", onEditorFocus, true);
       view.dom.removeEventListener("focusout", onEditorBlur, true);
-      view.dom.removeEventListener("pointerdown", onRenderedBoundaryPointerEvent, true);
-      view.dom.removeEventListener("mousedown", onRenderedBoundaryPointerEvent, true);
-      view.dom.removeEventListener("mouseup", onRenderedBoundaryPointerEvent, true);
-      view.dom.removeEventListener("click", onRenderedBoundaryPointerEvent, true);
       view.dom.removeEventListener("keydown", onRenderedBoundaryKeyDown, true);
     };
   }
@@ -3281,7 +3073,7 @@ const wysiwygPlugin = ViewPlugin.fromClass(class {
     // cleanup
     this.hideBoundaryCursor();
     try { this.boundaryCursor?.remove(); } catch {}
-    try { (this as any)._wysiwyg_cleanup?.(); } catch {}
+    try { this.cleanup?.(); } catch {}
   }
 }, {
   decorations: v => v.decorations
@@ -3435,10 +3227,49 @@ function getTableBlockRangeAtPos(view: EditorView, startPos: number): { from: nu
   }
 }
 
+function projectRenderedText(state: EditorState, from: number, to: number): string {
+  const fences = state.field(roleFenceBlocksField, false) || collectRoleScopedFenceBlocks(state.doc);
+  const keepRendered = state.facet(wysiwygKeepActiveLineRenderedFacet);
+  const reader = state.facet(readerRenderOptions).publicReadOnly;
+  const parts: string[] = [];
+  const first = state.doc.lineAt(from).number, last = state.doc.lineAt(to).number;
+  for (let number = first; number <= last; number++) {
+    const line = state.doc.line(number);
+    const start = Math.max(from, line.from) - line.from;
+    const end = Math.min(to, line.to) - line.from;
+    const active = state.selection.ranges.some(range => range.from <= line.to && range.to >= line.from);
+    const raw = isToolOrThinkingLine(line.text)
+      || fences.some(fence => line.from >= fence.from && line.from < fence.to)
+      || (!reader && active && (!keepRendered || isIncompleteMarkdownStructureLine(line.text) || hasUnfinishedInlineMarkdown(line.text)));
+    if (raw) {
+      parts.push(line.text.slice(start, end));
+      continue;
+    }
+    const presentation = parseInlinePresentation(line.text);
+    const rawFormats = presentation.formats.filter(format => format.kind === "image"
+      || (format.kind === "link" && !reader && collapsedSelectionTouchesRange(state, line.from + format.from, line.from + format.to)));
+    const hidden = presentation.hidden.filter(range =>
+      !rawFormats.some(format => range.from >= format.from && range.to <= format.to));
+    parts.push(slicePresentedText(line.text, start, end, hidden));
+  }
+  return parts.join(state.lineBreak);
+}
+
 export function wysiwyg(options: { keepActiveLineRendered?: boolean } & ReaderRenderOptions = {}): Extension {
   return [
     readerRenderOptions.of(options),
     wysiwygKeepActiveLineRenderedFacet.of(options.keepActiveLineRendered !== false),
+    presentedText.of(projectRenderedText),
+    presentedClipboard,
+    ...(options.keepActiveLineRendered === false ? [] : [renderedPointerSelection]),
+    EditorView.domEventHandlers({
+      mousedown: handleEditorLinkMouseDown,
+      click: event => {
+        if (event.target instanceof Element && event.target.closest(".cm-md-link[data-link-href]")) {
+          event.preventDefault();
+        }
+      }
+    }),
     roleFenceBlocksField,
     tableBlockDecorationsField,
     imageGalleryField,

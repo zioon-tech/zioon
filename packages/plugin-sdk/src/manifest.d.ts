@@ -62,6 +62,7 @@ export type NormalizedPluginManifest = {
   settingsSchema?: Record<string, unknown>;
   connection?: { label: string; envKeys: string[]; required: boolean };
   runtimeApiVersion: number;
+  sharedRuntimePluginIds: string[];
   legacyEnvelope: boolean;
 };
 

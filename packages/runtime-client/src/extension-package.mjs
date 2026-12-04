@@ -37,23 +37,32 @@ export function normalizeExtensionPackage(input) {
   if (input.kind === "plugin") {
     if (input.mcp !== undefined) fail("Plugin cannot include an MCP definition");
     const plugin = normalizePluginManifest(input.plugin);
-    if (plugin.version !== manifest.version || plugin.runtimeApiVersion !== 2 || !plugin.entries.runtime) fail("Tool plugin requires matching version and runtime API 2 entry");
+    if (plugin.version !== manifest.version) fail("Plugin requires matching version");
+    if (plugin.entries.runtime && plugin.runtimeApiVersion !== 2) fail("Tool plugin requires runtime API 2 entry");
+    if (!plugin.entries.runtime && !plugin.entries.workbench) fail("Plugin requires a Runtime or Workbench entry");
     for (const entry of Object.values(plugin.entries)) {
       const name = safeExtensionPath(entry.replace(/^\.\//, ""));
       if (!Object.hasOwn(files, name)) fail(`Plugin entry not packaged: ${name}`);
     }
-    if (!/\.(?:mjs|js|cjs)$/.test(plugin.entries.runtime)) fail("Runtime entry must be built JavaScript");
+    if (plugin.entries.runtime && !/\.(?:mjs|js|cjs)$/.test(plugin.entries.runtime)) fail("Runtime entry must be built JavaScript");
     if (plugin.capabilities.some((c) => c.host === "runtime"
       && !["tool", "context", "controller", "post-processor", "model", "job", "command"].includes(c.kind))) fail("Unsupported runtime contribution");
     const styles = (input.plugin.zion || input.plugin).contributes?.styles;
     if (styles !== undefined && (!Array.isArray(styles) || styles.length > 32
       || styles.some((path) => typeof path !== "string" || !path.endsWith(".css")
         || !Object.hasOwn(files, safeExtensionPath(path.replace(/^\.\//, "")))))) fail("Styles must be packaged CSS files");
+    const product = input.plugin.zion || input.plugin;
+    // Keep the UI's activation, dependency and presentation contract when a
+    // legacy ZIP becomes an account release. Canonical manifests stay canonical.
+    const uiMetadata = Object.fromEntries(["presentation", "activationEvents", "dependencies",
+      "peerDependencies", "engines"].filter(key => product[key] !== undefined).map(key => [key, product[key]]));
     content = { plugin: { manifestVersion: plugin.manifestVersion, id: plugin.id,
       name: plugin.name, version: plugin.version, entries: plugin.entries,
-      hosts: plugin.hosts, capabilities: plugin.capabilities, runtime: { apiVersion: 2 },
+      hosts: plugin.hosts, capabilities: plugin.capabilities, runtime: { apiVersion: plugin.entries.runtime ? 2 : plugin.runtimeApiVersion,
+        ...(plugin.sharedRuntimePluginIds.length ? { sharedPluginIds: plugin.sharedRuntimePluginIds } : {}) },
+      ...uiMetadata,
       ...(plugin.settingsSchema ? { settingsSchema: plugin.settingsSchema } : {}),
-      ...(styles?.length ? { contributes: { styles: [...styles] } } : {}),
+      ...(product.contributes ? { contributes: { ...product.contributes, ...(styles ? { styles: [...styles] } : {}) } } : {}),
       ...(plugin.connection ? { connection: plugin.connection } : {}) }, files };
   } else {
     if (input.plugin !== undefined) fail("MCP cannot include a plugin definition");
@@ -78,7 +87,8 @@ export function normalizeExtensionPackage(input) {
     }
   }
   const normalized = { schemaVersion: 1, kind: input.kind, manifest, ...content };
-  if (Buffer.byteLength(JSON.stringify(normalized)) > 200000) fail("Extension artifact exceeds 200KB");
+  const maxBytes = input.kind === "plugin" ? 4 * 1024 * 1024 : 200000;
+  if (Buffer.byteLength(JSON.stringify(normalized)) > maxBytes) fail(`Extension artifact exceeds ${maxBytes} bytes`);
   const digest = hashExtension(normalized);
   if (input.digest !== undefined && input.digest !== digest) throw Object.assign(new Error("Extension package digest mismatch"), { statusCode: 409, code: "digest_mismatch" });
   return { ...normalized, digest };

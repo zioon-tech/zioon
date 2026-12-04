@@ -1,10 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createSessionsSidebarViewManager } from "../extensions/dev.session-manager/ui/sidebar-view.js";
+import { createSessionsListRendererFactory } from "../extensions/dev.session-manager/ui/list-renderer.js";
 
 function makeZion(widthCalls) {
   let width = 300;
   const values = new Map();
   return {
+    commands: { executeCommand: vi.fn(() => true) },
     state: {
       get: (key) => (key === "ui.sideBar.width" ? width : values.get(key)),
       set: vi.fn((key, value) => values.set(key, value)),
@@ -132,6 +134,129 @@ describe("sessions sidebar tag split layout", () => {
   it("defaults the activity filter to all sessions", () => {
     const { container } = mountAt(500);
     expect(container.querySelector(".zion-sessions-heatmap-range").value).toBe("all");
+  });
+
+  it.each(["list", "card"])("preserves folder toggles when activity dates filter the real %s view", (mode) => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(2026, 11, 1, 12));
+    const previousZion = window.zion;
+    let inst;
+    try {
+      const zion = makeZion([]);
+      window.zion = zion;
+      const openFolders = new Map([["project", false], ["nested", false]]);
+      const session = (id, age) => {
+        const date = new Date();
+        date.setDate(date.getDate() - age);
+        return { id, title: id, type: "session", updatedAt: date.getTime() };
+      };
+      const today = session("today-match", 0);
+      const earlier = session("earlier-match", 4);
+      const old = session("old-session", 40);
+      const rootMatch = session("root-match", 0);
+      const tree = {
+        id: "root", type: "folder", children: [
+          { id: "project", type: "folder", title: "Project", children: [
+            today, old, { id: "nested", type: "folder", title: "Nested", children: [earlier] }
+          ] },
+          { id: "unmatched", type: "folder", title: "Unmatched", children: [session("unmatched-old", 50)] },
+          { id: "empty", type: "folder", title: "Empty", children: [] },
+          rootMatch
+        ]
+      };
+      const index = [today, earlier, old, rootMatch, tree.children[1].children[0]];
+      const meta = new Map(index.map(node => [node.id, node]));
+      const createRenderer = createSessionsListRendererFactory({
+        loadTree: () => tree, ensureInitialTree: () => tree, getIndex: () => index,
+        loadMeta: id => meta.get(id), truncate: value => value, fmtTime: String, now: Date.now,
+        getSelection: () => [], setSelection() {}, clearSelection() {}, isSelected: () => false,
+        toggleSelection() {}, getLastSelectedId: () => null, setLastSelectedId() {},
+        isFolderOpen: id => openFolders.get(id) === true,
+        setFolderOpen: (id, open) => openFolders.set(id, open),
+        moveNode: () => false
+      });
+      const manager = createSessionsSidebarViewManager({
+        zion, createSessionsListRenderer: createRenderer, getIndex: () => index,
+        loadMeta: id => meta.get(id), loadTagCatalog: async () => []
+      });
+      const container = document.createElement("div");
+      document.body.appendChild(container);
+      Object.defineProperty(container, "clientWidth", { value: 500 });
+      inst = manager.mountInto(container);
+      if (mode === "card") manager.toggleSessionViewModeIfOpen();
+      const folder = id => container.querySelector(`[data-folder-id="${id}"]`);
+      const row = id => container.querySelector(`.is-session[data-session-id="${id}"]`);
+      const filter = value => {
+        const select = container.querySelector(".zion-sessions-heatmap-range");
+        select.value = value;
+        select.dispatchEvent(new Event("change", { bubbles: true }));
+      };
+
+      filter("3");
+      expect(folder("project")).toBeTruthy();
+      expect(row("root-match")).toBeTruthy();
+      expect(row("today-match")).toBeNull();
+      expect(folder("unmatched")).toBeNull();
+      expect(folder("empty")).toBeNull();
+      folder("project").click();
+      expect(row("today-match")).toBeTruthy();
+      expect(row("old-session")).toBeNull();
+      expect(folder("nested")).toBeNull();
+      folder("project").click();
+      expect(row("today-match")).toBeNull();
+
+      filter("7");
+      expect(openFolders.get("project")).toBe(false);
+      expect(row("today-match")).toBeNull();
+      folder("project").click();
+      expect(folder("nested")).toBeTruthy();
+      expect(row("earlier-match")).toBeNull();
+      folder("nested").click();
+      expect(row("earlier-match")).toBeTruthy();
+      folder("project").click();
+      expect(row("earlier-match")).toBeNull();
+
+      filter("all");
+      expect(openFolders.get("project")).toBe(false);
+      expect(folder("unmatched")).toBeTruthy();
+      expect(folder("empty")).toBeTruthy();
+      folder("project").click();
+      expect(row("old-session")).toBeTruthy();
+      expect(row("earlier-match")).toBeTruthy();
+
+      filter("today");
+      expect(row("today-match")).toBeTruthy();
+      expect(row("old-session")).toBeNull();
+      expect(folder("nested")).toBeNull();
+      folder("project").click();
+      expect(row("today-match")).toBeNull();
+      expect(openFolders.get("project")).toBe(false);
+    } finally {
+      inst?.dispose();
+      window.zion = previousZion;
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([false, true])("keeps creation commands accessible in split mode %s", (split) => {
+    localStorage.setItem("zion.sessions.sidebar.tagSplit", split ? "1" : "0");
+    const { container, zion } = mountAt(500);
+    const actions = container.querySelector(".zion-sessions-create-actions");
+    const session = actions.querySelector('[data-command="zion.sessions.new"]');
+    const folder = actions.querySelector('[data-command="zion.sessions.newFolder"]');
+    expect(session.classList.contains("is-primary")).toBe(true);
+    expect(session.textContent).toBe(session.getAttribute("aria-label"));
+    expect(folder.classList.contains("is-icon")).toBe(true);
+    expect(folder.textContent).toBe("");
+    expect(folder.title).toBe(folder.getAttribute("aria-label"));
+    expect(folder.title).toBeTruthy();
+    expect(container.querySelector(".zion-sessions-list-header-count")).toBeNull();
+    session.click();
+    folder.click();
+    expect(zion.commands.executeCommand.mock.calls).toEqual([
+      ["zion.sessions.new", { parentId: "root", targetView: "sidebar" }],
+      ["zion.sessions.newFolder", { parentId: "root", targetView: "sidebar" }]
+    ]);
   });
 
   it("persists list and card view modes", () => {
@@ -401,7 +526,7 @@ describe("sessions sidebar tag split layout", () => {
     expect(betaFilter({ id: "s2" })).toBe(true);    // "#beta/one" is a descendant of beta
   });
 
-  it("split mode uses a single divider line, a session count header, and a clearable filter chip", () => {
+  it("split mode uses a single divider and a clearable filter chip without a session count", () => {
     localStorage.setItem("zion.sessions.sidebar.tagSplit", "1");
     const { container } = mountAt(500);
 
@@ -410,19 +535,20 @@ describe("sessions sidebar tag split layout", () => {
     expect(tagColumn.style.borderRight).toBe("");
     expect(container.querySelector(".zion-sessions-split-divider")).toBeTruthy();
 
-    // right column header row exists for height alignment, shows total count,
-    // and does NOT repeat the host header's "Sessions" title
+    // Creation header does not repeat the title or session count.
     const listHeader = container.querySelector(".zion-sessions-list-header");
     expect(listHeader).toBeTruthy();
     expect(listHeader.querySelector(".zion-sessions-list-header-title")).toBeNull();
-    expect(listHeader.querySelector(".zion-sessions-list-header-count").textContent).toBe("2");
+    expect(listHeader.querySelector(".zion-sessions-list-header-count")).toBeNull();
 
     // no chip when nothing is selected
     expect(listHeader.querySelector(".zion-sessions-split-filterchip")).toBeNull();
+    expect(listHeader.querySelector(".zion-sessions-list-header-info").hidden).toBe(true);
 
-    // selecting a tag shows matched/total count + chip
+    // Selecting a tag reveals the chip without restoring the count.
     container.querySelector('[data-path="alpha"]').click();
-    expect(listHeader.querySelector(".zion-sessions-list-header-count").textContent).toBe("1/2");
+    expect(listHeader.querySelector(".zion-sessions-list-header-count")).toBeNull();
+    expect(listHeader.querySelector(".zion-sessions-list-header-info").hidden).toBe(false);
     const chip = listHeader.querySelector(".zion-sessions-split-filterchip");
     expect(chip).toBeTruthy();
     expect(chip.textContent).toContain("#alpha");
@@ -430,7 +556,8 @@ describe("sessions sidebar tag split layout", () => {
     // clearing via the chip resets selection
     listHeader.querySelector(".zion-sessions-split-filterclear").click();
     expect(listHeader.querySelector(".zion-sessions-split-filterchip")).toBeNull();
-    expect(listHeader.querySelector(".zion-sessions-list-header-count").textContent).toBe("2");
+    expect(listHeader.querySelector(".zion-sessions-list-header-count")).toBeNull();
+    expect(listHeader.querySelector(".zion-sessions-list-header-info").hidden).toBe(true);
     expect(container.querySelector('.zion-sessions-tagtree-row[aria-selected="true"]')).toBeNull();
   });
 

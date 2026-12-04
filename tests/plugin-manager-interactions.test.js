@@ -1,25 +1,9 @@
-import fs from "node:fs";
-import path from "node:path";
+import { fixturePlugin } from "./helpers/plugin-fixture.mjs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { activate } from "../extensions/dev.plugins/main.js";
 import { createPluginDetailModel, getPluginOriginInfo, renderPluginEditor } from "../extensions/dev.plugins/plugin-details.js";
-
-function memoryPlugin() {
-  const manifest = JSON.parse(fs.readFileSync(
-    path.resolve("extensions/dev.memory/manifest.json"),
-    "utf8"
-  ));
-  return {
-    id: manifest.zion.id,
-    name: manifest.zion.name,
-    version: manifest.zion.version,
-    description: manifest.description,
-    path: "/extensions/dev.memory",
-    enabled: true,
-    state: "active",
-    manifest
-  };
-}
+import { initWorkbench } from "../src/ui/workbench/workbench";
+import { bindWorkbenchCore, sideBarRuntime } from "../src/ui/workbench/runtime";
 
 describe("plugin manager detail navigation", () => {
   let container;
@@ -31,7 +15,7 @@ describe("plugin manager detail navigation", () => {
   let mounted;
 
   beforeEach(async () => {
-    plugin = memoryPlugin();
+    plugin = fixturePlugin();
     openFileTab = vi.fn(() => `file:plugin-detail:${plugin.id}`);
     inspectorOpen = vi.fn();
     pluginManager = {
@@ -51,6 +35,12 @@ describe("plugin manager detail navigation", () => {
 
     window.zion = {
       plugins: pluginManager,
+      pluginCatalog: {
+        setEnabled: vi.fn(async (id, enabled) => {
+          if (enabled) await pluginManager.enable(id);
+          else await pluginManager.disable(id);
+        })
+      },
       i18n: {
         getLocale: vi.fn(() => "zh-CN"),
         registerNamespace: vi.fn(() => ({ dispose: vi.fn() })),
@@ -60,6 +50,8 @@ describe("plugin manager detail navigation", () => {
         executeCommand: vi.fn(),
         registerCommand: vi.fn(() => ({ dispose: vi.fn() }))
       },
+      events: { on: vi.fn(() => ({ dispose: vi.fn() })) },
+      state: { get: vi.fn(), onDidChange: vi.fn(() => ({ dispose: vi.fn() })) },
       activityBar: {
         activateItem: vi.fn(),
         registerItem: vi.fn(() => ({ dispose: vi.fn() }))
@@ -91,12 +83,224 @@ describe("plugin manager detail navigation", () => {
     delete window.zion;
   });
 
+  it("opens the marketplace from a storefront icon and visible label in the sidebar title bar", async () => {
+    const openWindow = vi.spyOn(window, "open").mockImplementation(() => null);
+    const state = new Map();
+    bindWorkbenchCore({
+      state: {
+        get: key => state.get(key),
+        set: (key, value) => state.set(key, value),
+        onDidChange: () => ({ dispose() {} })
+      },
+      events: { emit() {}, on: () => ({ dispose() {} }) }
+    });
+    window.zion.i18n.t.mockImplementation(key => key === "dev.plugins.ui.marketplace" ? "插件市场" : key);
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const wb = initWorkbench(host);
+    const view = sideBarRuntime.registerView({
+      ...registeredView,
+      id: "test.plugins.header",
+      component: { render() {} }
+    });
+    sideBarRuntime.activateView("test.plugins.header");
+    try {
+      const buttons = host.querySelectorAll('.zion-sidebar-header [aria-label="插件市场"]');
+      expect(buttons).toHaveLength(1);
+      expect(buttons[0].classList.contains("zion-sidebar-action")).toBe(true);
+      expect(buttons[0].querySelector('[data-zion-icon="storefront"]')).toBeTruthy();
+      expect(buttons[0].querySelector('[data-zion-icon="layout-grid"]')).toBeNull();
+      expect(buttons[0].classList.contains("has-label")).toBe(true);
+      expect(buttons[0].querySelector(".zion-sidebar-action-label").textContent).toBe("插件市场");
+      expect(buttons[0].title).toBe("插件市场");
+      expect(buttons[0].getAttribute("aria-label")).toBe("插件市场");
+      expect(container.querySelector(".zion-plugin-manager-toolbar")).toBeNull();
+      expect(container.querySelector(".zion-plugin-marketplace-open")).toBeNull();
+      expect(container.querySelector(".zion-plugin-manager-search input").title).toContain("已安装 1");
+      buttons[0].click();
+      expect(openWindow).toHaveBeenCalledWith("https://marketplace.zioon.tech/", "_blank", "noopener,noreferrer");
+      expect(openFileTab).not.toHaveBeenCalled();
+      expect(inspectorOpen).not.toHaveBeenCalled();
+      expect(host.querySelectorAll(".zion-sidebar-action.has-label")).toHaveLength(1);
+      window.zion.i18n.t.mockImplementation(key => key);
+      sideBarRuntime.activateView("test.plugins.header");
+      const english = host.querySelector('.zion-sidebar-header [aria-label="Marketplace"]');
+      expect(english.querySelector(".zion-sidebar-action-label").textContent).toBe("Marketplace");
+      expect(english.querySelector('[data-zion-icon="storefront"]')).toBeTruthy();
+    } finally {
+      view.dispose();
+      wb.dispose();
+      host.remove();
+      openWindow.mockRestore();
+    }
+  });
+
+  const filterButton = () => container.querySelector(".zion-plugin-manager-filter");
+  const filterMenu = () => document.getElementById(filterButton().getAttribute("aria-controls"));
+  const filterOption = id => filterMenu().querySelector(`[data-filter-id="${id}"]`);
+  const press = (target, key) => {
+    const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
+    target.dispatchEvent(event);
+    return event;
+  };
+
+  it("opens an anchored menu without adding a row and closes after selecting a visible condition", () => {
+    const root = container.querySelector(".zion-plugin-manager");
+    const children = Array.from(root.children);
+    const button = filterButton();
+    expect(button.getAttribute("aria-haspopup")).toBe("menu");
+    expect(button.getAttribute("aria-expanded")).toBe("false");
+    expect(filterMenu().hidden).toBe(true);
+    button.click();
+    expect(button.getAttribute("aria-expanded")).toBe("true");
+    expect(filterMenu().parentElement).toBe(document.body);
+    expect(root.children.length).toBe(children.length - 1);
+    expect(filterOption("all").getAttribute("aria-checked")).toBe("true");
+    filterOption("disabled").click();
+    expect(filterMenu().hidden).toBe(true);
+    expect(filterMenu().parentElement).toBe(root);
+    expect(button.getAttribute("aria-expanded")).toBe("false");
+    expect(button.getAttribute("aria-label")).toContain("停用");
+    expect(button.querySelector(".zion-plugin-manager-filter-label").textContent).toBe("停用");
+    expect(button.querySelector(".zion-plugin-manager-filter-label").hidden).toBe(false);
+    expect(container.querySelectorAll(".zion-plugin-manager-row")).toHaveLength(0);
+    expect(document.activeElement).toBe(button);
+    button.click();
+    expect(filterOption("disabled").getAttribute("aria-checked")).toBe("true");
+    expect(document.activeElement).toBe(filterOption("disabled"));
+    filterOption("all").click();
+    expect(button.classList.contains("is-active")).toBe(false);
+    expect(button.querySelector(".zion-plugin-manager-filter-label").hidden).toBe(true);
+    expect(container.querySelectorAll(".zion-plugin-manager-row")).toHaveLength(1);
+  });
+
+  it("supports arrow keys, Home, End, Escape and Tab without losing the trigger", () => {
+    const button = filterButton();
+    button.focus();
+    expect(press(button, "ArrowDown").defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(filterOption("all"));
+    press(document.activeElement, "ArrowDown");
+    expect(document.activeElement).toBe(filterOption("enabled"));
+    press(document.activeElement, "End");
+    expect(document.activeElement).toBe(filterOption("development"));
+    press(document.activeElement, "ArrowDown");
+    expect(document.activeElement).toBe(filterOption("all"));
+    press(document.activeElement, "ArrowUp");
+    expect(document.activeElement).toBe(filterOption("development"));
+    press(document.activeElement, "Home");
+    expect(document.activeElement).toBe(filterOption("all"));
+    expect(press(document.activeElement, "Escape").defaultPrevented).toBe(true);
+    expect(filterMenu().hidden).toBe(true);
+    expect(document.activeElement).toBe(button);
+    press(button, "ArrowUp");
+    expect(document.activeElement).toBe(filterOption("development"));
+    expect(press(document.activeElement, "Tab").defaultPrevented).toBe(false);
+    expect(filterMenu().hidden).toBe(true);
+    expect(document.activeElement).toBe(button);
+  });
+
+  it("dismisses from outside pointer or focus changes without stealing focus", () => {
+    filterButton().click();
+    container.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    expect(filterMenu().hidden).toBe(true);
+    filterButton().click();
+    const input = container.querySelector(".zion-plugin-manager-search input");
+    input.focus();
+    expect(filterMenu().hidden).toBe(true);
+    expect(document.activeElement).toBe(input);
+  });
+
+  it("combines search and filter and keeps the selected condition after plugin updates", () => {
+    const disabledPlugin = { ...plugin, id: "dev.disabled", name: "Disabled notes", enabled: false, state: "disabled" };
+    pluginManager.list.mockReturnValue([plugin, disabledPlugin]);
+    const input = container.querySelector(".zion-plugin-manager-search input");
+    input.value = "笔记";
+    input.dispatchEvent(new Event("input"));
+    filterButton().click();
+    filterOption("disabled").click();
+    expect(container.querySelectorAll(".zion-plugin-manager-row")).toHaveLength(1);
+    expect(container.querySelector(".zion-plugin-manager-row-meta").textContent).toContain("dev.disabled");
+    const refresh = pluginManager.on.mock.calls.find(([event]) => event === "updated")[1];
+    refresh();
+    expect(filterButton().getAttribute("aria-label")).toContain("停用");
+    expect(container.querySelectorAll(".zion-plugin-manager-row")).toHaveLength(1);
+    input.value = "no match";
+    input.dispatchEvent(new Event("input"));
+    expect(container.querySelectorAll(".zion-plugin-manager-row")).toHaveLength(0);
+  });
+
+  it("keeps the floating menu inside the viewport and follows its trigger when resized", () => {
+    const button = filterButton();
+    let right = 170, top = window.innerHeight - 32;
+    const rect = vi.spyOn(button, "getBoundingClientRect").mockImplementation(() => ({
+      right, left: right - 28, top, bottom: top + 28, width: 28, height: 28
+    }));
+    try {
+      button.click();
+      const menu = filterMenu();
+      expect(parseFloat(menu.style.left)).toBe(8);
+      expect(parseFloat(menu.style.top)).toBeLessThan(top);
+      expect(parseFloat(menu.style.top)).toBeGreaterThanOrEqual(8);
+      right = 360;
+      top = 80;
+      window.dispatchEvent(new Event("resize"));
+      expect(menu.style.left).toBe("180px");
+      expect(menu.style.top).toBe("112px");
+      const before = menu.style.top;
+      filterOption("enabled").click();
+      top = 200;
+      window.dispatchEvent(new Event("resize"));
+      expect(menu.style.top).toBe(before);
+    } finally {
+      rect.mockRestore();
+    }
+  });
+
+  it("removes an open portal and global menu listeners when the sidebar unmounts", () => {
+    const button = filterButton();
+    button.click();
+    const menu = filterMenu();
+    mounted.dispose();
+    mounted = null;
+    expect(menu.isConnected).toBe(false);
+    const focus = vi.spyOn(button, "focus");
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    window.dispatchEvent(new Event("resize"));
+    expect(focus).not.toHaveBeenCalled();
+    focus.mockRestore();
+  });
+
+  it("updates the open menu and selected condition when the language changes", () => {
+    filterButton().click();
+    filterOption("disabled").click();
+    filterButton().click();
+    window.zion.i18n.getLocale.mockReturnValue("en-US");
+    const refreshLanguage = window.zion.events.on.mock.calls.find(([topic]) => topic === "i18n/changed")[1];
+    refreshLanguage();
+    expect(filterButton().getAttribute("aria-label")).toBe("Filter plugins: Disabled");
+    expect(filterOption("disabled").textContent).toBe("Disabled");
+    expect(filterOption("disabled").getAttribute("aria-checked")).toBe("true");
+    expect(document.activeElement).toBe(filterOption("disabled"));
+    const search = container.querySelector(".zion-plugin-manager-search input");
+    expect(search.getAttribute("aria-label")).toBe("Search plugins");
+    expect(search.title).toContain("1 installed");
+  });
+
+  it("closes the portal when the sidebar is hidden without unmounting its content", () => {
+    filterButton().click();
+    const onVisibility = window.zion.state.onDidChange.mock.calls.find(([key]) => key === "ui.sideBar.visible")[1];
+    onVisibility(false);
+    expect(filterMenu().hidden).toBe(true);
+    expect(filterMenu().parentElement).toBe(container.querySelector(".zion-plugin-manager"));
+    expect(filterButton().getAttribute("aria-expanded")).toBe("false");
+  });
+
   it("opens or focuses the stable editor detail tab from click and keyboard activation", () => {
     container.querySelector(".zion-plugin-manager-row").click();
 
     expect(openFileTab).toHaveBeenCalledTimes(1);
     expect(openFileTab).toHaveBeenLastCalledWith(expect.objectContaining({
-      id: "file:plugin-detail:dev.memory",
+      id: "file:plugin-detail:test.notes",
       ownerId: "plugins.manager",
       focus: true
     }));
@@ -132,7 +336,8 @@ describe("plugin manager detail navigation", () => {
     await Promise.resolve();
     await Promise.resolve();
 
-    expect(pluginManager.disable).toHaveBeenCalledWith("dev.memory");
+    expect(pluginManager.disable).toHaveBeenCalledWith("test.notes");
+    expect(window.zion.pluginCatalog.setEnabled).toHaveBeenCalledWith("test.notes", false);
     expect(openFileTab).not.toHaveBeenCalled();
     expect(inspectorOpen).not.toHaveBeenCalled();
   });

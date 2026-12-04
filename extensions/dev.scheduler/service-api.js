@@ -10,16 +10,6 @@ function readRuntimeBaseUrl() {
   }).baseUrl || DEFAULT_WORKBENCH_RUNTIME_BASE_URL;
 }
 
-function readLocalToolsBaseUrl() {
-  const stateValue = window.zion?.state?.get?.("localTools.baseUrl");
-  if (typeof stateValue === "string" && stateValue.trim()) return stateValue.trim().replace(/\/$/, "");
-  try {
-    const stored = localStorage.getItem("zion.localTools.baseUrl") || localStorage.getItem("zion.localSearch.baseUrl");
-    if (stored) return stored.replace(/\/$/, "");
-  } catch {}
-  return "http://127.0.0.1:8765";
-}
-
 async function request(baseUrl, path, options = {}) {
   const response = await fetch(`${baseUrl}${path}`, {
     ...options,
@@ -36,10 +26,6 @@ async function request(baseUrl, path, options = {}) {
 
 function runtimeRequest(path, options = {}) {
   return request(readRuntimeBaseUrl(), `/v1/scheduler${path}`, options);
-}
-
-function localToolsRequest(path, options = {}) {
-  return request(readLocalToolsBaseUrl(), path, options);
 }
 
 function taskPayload(task) {
@@ -124,13 +110,6 @@ export class SchedulerServiceClient {
   }
 
   async executeCommand({ command, cwd = "", timeoutSeconds = 300 } = {}) {
-    return localToolsRequest("/bash", {
-      method: "POST",
-      body: JSON.stringify({
-        command,
-        cwd,
-        timeout: Math.max(10, Math.min(3600, Number(timeoutSeconds) || 300)) * 1000
-      })
-    });
+    throw new Error("旧浏览器命令任务已停止执行。请在定时任务中选择已连接设备并保存，再通过 Runtime 运行。");
   }
 }

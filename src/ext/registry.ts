@@ -74,6 +74,7 @@ class Registry {
   private editorProxiesByEditorId = new Map<string, EditorProxy>();
   private editorLifecycleDisposables = new Map<string, Disposable>();
   private activePanelId: string | null = null;
+  private commandEditorCore: EditorCore | null = null;
   private updateListenerAttached = new Set<string>();
 
   // paste handlers
@@ -171,50 +172,57 @@ class Registry {
     // Bridge CM6 search/replace commands into the zion command namespace.
     // This allows extensions to call window.zion.commands.executeCommand('findNext') etc.
     try {
-      this.registerCommand("findNext", () => {
-        if (!this.editorCore) return false;
+      const getSearchView = (editor?: IEditorProxy) =>
+        (editor || this.getActiveEditorProxy())?.getView();
+      this.registerCommand("findNext", (editor?: IEditorProxy) => {
+        const view = getSearchView(editor);
+        if (!view) return false;
         try {
-          return findNext(this.editorCore.view as any);
+          return findNext(view);
         } catch (e) {
           console.error("[zion] findNext error", e);
           return false;
         }
       });
 
-      this.registerCommand("findPrev", () => {
-        if (!this.editorCore) return false;
+      this.registerCommand("findPrev", (editor?: IEditorProxy) => {
+        const view = getSearchView(editor);
+        if (!view) return false;
         try {
-          return findPrevious(this.editorCore.view as any);
+          return findPrevious(view);
         } catch (e) {
           console.error("[zion] findPrev error", e);
           return false;
         }
       });
 
-      this.registerCommand("selectMatches", () => {
-        if (!this.editorCore) return false;
+      this.registerCommand("selectMatches", (editor?: IEditorProxy) => {
+        const view = getSearchView(editor);
+        if (!view) return false;
         try {
-          return selectMatches(this.editorCore.view as any);
+          return selectMatches(view);
         } catch (e) {
           console.error("[zion] selectMatches error", e);
           return false;
         }
       });
 
-      this.registerCommand("replaceNext", () => {
-        if (!this.editorCore) return false;
+      this.registerCommand("replaceNext", (editor?: IEditorProxy) => {
+        const view = getSearchView(editor);
+        if (!view) return false;
         try {
-          return replaceNext(this.editorCore.view as any);
+          return replaceNext(view);
         } catch (e) {
           console.error("[zion] replaceNext error", e);
           return false;
         }
       });
 
-      this.registerCommand("replaceAll", () => {
-        if (!this.editorCore) return false;
+      this.registerCommand("replaceAll", (editor?: IEditorProxy) => {
+        const view = getSearchView(editor);
+        if (!view) return false;
         try {
-          return replaceAll(this.editorCore.view as any);
+          return replaceAll(view);
         } catch (e) {
           console.error("[zion] replaceAll error", e);
           return false;
@@ -222,8 +230,9 @@ class Registry {
       });
 
       // Push a SearchQuery into CM6 so find/replace won't open the default panel
-      this.registerCommand("setSearchQuery", (opts: { search: string; replace?: string; caseSensitive?: boolean; regexp?: boolean; wholeWord?: boolean }) => {
-        if (!this.editorCore) return false;
+      this.registerCommand("setSearchQuery", (opts: { search: string; replace?: string; caseSensitive?: boolean; regexp?: boolean; wholeWord?: boolean }, editor?: IEditorProxy) => {
+        const view = getSearchView(editor);
+        if (!view) return false;
         try {
           const q = new SearchQuery({
             search: opts.search ?? "",
@@ -232,7 +241,7 @@ class Registry {
             regexp: !!opts.regexp,
             wholeWord: !!opts.wholeWord
           });
-          this.editorCore.view.dispatch({
+          view.dispatch({
             effects: setSearchQueryEffect.of(q)
           });
           return true;
@@ -353,6 +362,7 @@ class Registry {
   }
 
   private getActiveEditorCore(): EditorCore | null {
+    if (this.commandEditorCore) return this.commandEditorCore;
     if (this.activePanelId && this.editorCores.has(this.activePanelId)) {
       return this.editorCores.get(this.activePanelId) || null;
     }
@@ -380,6 +390,9 @@ class Registry {
   }
 
   private getActiveEditorProxy(): EditorProxy | null {
+    if (this.commandEditorCore) {
+      return this.getEditorProxyForView(this.commandEditorCore.view);
+    }
     if (this.activePanelId && this.editorProxies.has(this.activePanelId)) {
       return this.editorProxies.get(this.activePanelId) || null;
     }
@@ -456,7 +469,7 @@ class Registry {
   }
 
   private syncActiveEditor() {
-    this.editorCore = this.getActiveEditorCore();
+    this.editorCore = (this.activePanelId && this.editorCores.get(this.activePanelId)) || this.editorCore;
     this.state.set("ui.minimapEnabled", readMinimapPreference(this.editorCore?.getSessionId() || ""));
   }
 
@@ -1724,44 +1737,51 @@ class Registry {
   }
 
   private applyKeymap() {
-    const bindings = this.keybindings.map(kb => ({
-      key: kb.key,
-      run: () => {
-        // evaluate simple 'when' conditions
-        const active = this.getActiveEditorCore();
-        if (!active) return false;
-        const dom = active.view.dom;
-        const hasSelection =
-          active.view.state.selection.main.from !== active.view.state.selection.main.to;
-        const editorFocus = dom.contains(document.activeElement);
-
-        // Determine if the custom search panel is visible and focused.
-        const searchPanelEl = document.querySelector('.search-replace-panel') as HTMLElement | null;
-        const searchReplaceVisible = !!searchPanelEl && searchPanelEl.style.display !== 'none';
-        const searchPanelFocused = searchPanelEl ? searchPanelEl.contains(document.activeElement) : false;
-
-        if (kb.when === "hasSelection" && !hasSelection) return false;
-        if (kb.when === "editorFocus" && !editorFocus) return false;
-        // Only trigger searchReplaceVisible bindings when the search panel currently has focus.
-        if (kb.when === "searchReplaceVisible" && !searchPanelFocused) return false;
-
-        const result = this.executeCommand(kb.command);
-        try {
-          if (localStorage.getItem("zion.debug.keybindings") === "1") {
-            console.debug("[zion:keybinding]", {
-              key: kb.key,
-              command: kb.command,
-              when: kb.when || "",
-              editorFocus,
-              hasSelection,
-              result
-            });
-          }
-        } catch {}
-        return true;
-      }
-    }));
     for (const core of this.editorCores.values()) {
+      const bindings = this.keybindings.map(kb => ({
+        key: kb.key,
+        run: () => {
+          // evaluate simple 'when' conditions on the originating editor
+          if (core.isDisposed) return false;
+          const dom = core.view.dom;
+          const hasSelection =
+            core.view.state.selection.main.from !== core.view.state.selection.main.to;
+          const editorFocus = dom.contains(document.activeElement);
+
+          // Determine if the custom search panel is visible and focused.
+          const searchPanelEl = document.querySelector('.search-replace-panel') as HTMLElement | null;
+          const searchPanelFocused = searchPanelEl ? searchPanelEl.contains(document.activeElement) : false;
+
+          if (kb.when === "hasSelection" && !hasSelection) return false;
+          if (kb.when === "editorFocus" && !editorFocus) return false;
+          // Only trigger searchReplaceVisible bindings when the search panel currently has focus.
+          if (kb.when === "searchReplaceVisible" && !searchPanelFocused) return false;
+
+          // Keep the command's editor local to this synchronous invocation,
+          // including nested commands, without changing the workspace panel.
+          const previous = this.commandEditorCore;
+          this.commandEditorCore = core;
+          let result;
+          try {
+            result = this.executeCommand(kb.command);
+          } finally {
+            this.commandEditorCore = previous;
+          }
+          try {
+            if (localStorage.getItem("zion.debug.keybindings") === "1") {
+              console.debug("[zion:keybinding]", {
+                key: kb.key,
+                command: kb.command,
+                when: kb.when || "",
+                editorFocus,
+                hasSelection,
+                result
+              });
+            }
+          } catch {}
+          return true;
+        }
+      }));
       core.updateKeymap(bindings);
     }
   }

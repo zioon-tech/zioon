@@ -20,7 +20,6 @@ describe("InteractionProfile Context Providers", () => {
     expect(profile.contextProviders).toEqual({
       enabled: [
         "dev.skills.available",
-        "dev.memory.context",
         "dev.identity.context",
         "dev.context-compression"
       ],
@@ -39,14 +38,13 @@ describe("InteractionProfile Context Providers", () => {
     expect(interactive.policy).toMatchObject({
       preset: "read-only",
       allowedTools: [
-        "read", "memoryList", "observabilityQuery", "observabilityRawRead"
+        "read", "observabilityQuery", "observabilityRawRead"
       ]
     });
     expect(interactive.contextProviders).toEqual({
       enabled: [
         "dev.skills.available",
         "dev.terminal-manager.inventory",
-        "dev.memory.context",
         "dev.identity.context",
         "dev.context-compression"
       ],
@@ -58,7 +56,6 @@ describe("InteractionProfile Context Providers", () => {
       enabled: [
         "dev.skills.available",
         "dev.terminal-manager.inventory",
-        "dev.memory.context",
         "dev.identity.context",
         "dev.context-compression"
       ],
@@ -97,7 +94,6 @@ describe("InteractionProfile Context Providers", () => {
       includeTerminalContext: true,
       contextProviders: {
         enabled: [
-          "dev.memory.context",
           "dev.terminal-manager.inventory"
         ],
         disabled: []

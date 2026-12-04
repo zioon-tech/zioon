@@ -4,7 +4,6 @@ import { lstat, mkdir, open, readdir, realpath, rename, rm } from "node:fs/promi
 import { dirname, join, resolve } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 
-const input = JSON.parse(Buffer.from(process.argv[1], "base64").toString("utf8"));
 const fail = (code) => { throw Object.assign(new Error(code), { code }); };
 const safe = (path) => {
   if (typeof path !== "string" || path.length > 240 || !/^[a-zA-Z0-9_.\/-]+$/.test(path)
@@ -13,6 +12,7 @@ const safe = (path) => {
     || !/\.(md|txt|json|ya?ml|py|sh|js|mjs|cjs|ts|css|html)$/.test(path)) fail("installation_path_denied");
   return path;
 };
+export async function operateInstallationWorkspace(input) {
 const root = resolve(input.directory);
 async function parents(path) {
   if (path === dirname(path)) return;
@@ -99,11 +99,16 @@ try {
     result = { hash: result.hash, path: input.path, content: result.files[input.path],
       paths: Object.keys(result.files) };
   }
-  console.log("ZIOON_INSTALLATION_RESULT:" + JSON.stringify({ ok: true, ...result }));
+  return { ok: true, ...result };
 } catch (error) {
-  console.log("ZIOON_INSTALLATION_RESULT:" + JSON.stringify({ ok: false, code: error.code || "installation_workspace_error" }));
-  process.exitCode = 1;
+  return { ok: false, code: error.code || "installation_workspace_error" };
 } finally {
   if (stage) await rm(stage, { recursive: true, force: true });
   if (lock) await rm(lock, { recursive: true, force: true });
+}
+}
+if (process.argv[1] && !/\.(?:mjs|js)$/.test(process.argv[1])) {
+  const value = await operateInstallationWorkspace(JSON.parse(Buffer.from(process.argv[1], "base64").toString("utf8")));
+  console.log("ZIOON_INSTALLATION_RESULT:" + JSON.stringify(value));
+  if (!value.ok) process.exitCode = 1;
 }

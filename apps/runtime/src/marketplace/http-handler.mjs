@@ -1,5 +1,6 @@
 import { Buffer } from "node:buffer";
 import { safeExtensionPath } from "../../../../packages/runtime-client/src/extension-package.mjs";
+import { importedPluginArtifact } from "./plugin-import.mjs";
 
 const contentTypes = { js: "text/javascript", mjs: "text/javascript", cjs: "text/javascript",
   css: "text/css", html: "text/html", json: "application/json", md: "text/markdown", txt: "text/plain" };
@@ -11,12 +12,12 @@ function json(response, status, value) {
   response.end(body);
 }
 
-async function body(request) {
+async function body(request, maxBytes = 256000) {
   let size = 0;
   const chunks = [];
   for await (const chunk of request) {
     size += chunk.length;
-    if (size > 256000) throw Object.assign(new Error("提交内容超过 256KB"), { statusCode: 413 });
+    if (size > maxBytes) throw Object.assign(new Error(`提交内容超过 ${maxBytes} bytes`), { statusCode: 413 });
     chunks.push(chunk);
   }
   try {
@@ -60,7 +61,8 @@ export function createMarketplaceHttpHandler({ service, jobs, connections }) {
         } else {
           const name = safeExtensionPath(decodeURIComponent(revisionResource?.[3] || resource[4]));
           const content = name === "manifest.json" && release.artifact?.plugin
-            ? JSON.stringify(release.artifact.plugin) : name === "__revision" ? JSON.stringify({ revision: release.contentRef.digest })
+            ? JSON.stringify({ ...release.artifact.plugin, packagedFiles: Object.keys(release.artifact.files || {}) })
+              : name === "__revision" ? JSON.stringify({ revision: release.contentRef.digest })
               : name === "SKILL.md" && release.artifact?.body ? release.artifact.body
                 : release.artifact?.files?.[name] ?? release.installationAssets?.[name];
           if (typeof content !== "string") throw Object.assign(new Error("制品文件不存在"), { statusCode: 404, code: "artifact_file_not_found" });
@@ -86,8 +88,13 @@ export function createMarketplaceHttpHandler({ service, jobs, connections }) {
         json(response, 200, await service.install(userId, decodeURIComponent(match[1]), await body(request)));
       } else if (match && ["PATCH", "DELETE"].includes(request.method)) {
         json(response, 200, await service.change(userId, decodeURIComponent(match[1]), await body(request), request.method === "DELETE"));
+      } else if (request.method === "POST" && path === "private-plugin-builds") {
+        const input = await body(request, 4 * 1024 * 1024 + 16384);
+        json(response, 201, await service.uploadPrivate(userId, principal.user.name, {
+          artifact: importedPluginArtifact(input.build), expectedRevision: input.expectedRevision
+        }));
       } else if (request.method === "POST" && path === "private-releases") {
-        json(response, 201, await service.uploadPrivate(userId, principal.user.name, await body(request)));
+        json(response, 201, await service.uploadPrivate(userId, principal.user.name, await body(request, 4 * 1024 * 1024 + 16384)));
       } else if (request.method === "POST" && path === "contributions") {
         json(response, 201, await service.saveContribution(userId, principal.user.name, await body(request)));
       } else if (request.method === "GET" && contribution) {

@@ -129,6 +129,24 @@ export type ToolInvocation = {
   toolCall: ToolCall;
 };
 
+/** Location confirmed by the file provider, independent of the tool body. */
+export type ToolFileReference = {
+  provider: "adc";
+  resourceBindingId: string;
+  providerNodeId: string;
+  rootId: string;
+  rootPath: string;
+  relativePath: string;
+} | {
+  provider: "sandbox";
+  accountId: string;
+  workspaceId: string;
+  path: string;
+  storage: "persistent" | "instance";
+  sandboxId?: string;
+  epoch?: number;
+};
+
 export type ToolResult = {
   ok: boolean;
   content: string;
@@ -138,6 +156,12 @@ export type ToolResult = {
   artifactIds?: string[];
   artifacts?: Artifact[];
   changes?: ChangeSet[];
+  fileReference?: ToolFileReference;
+  executionContext?: {
+    provider: "sandbox"; sourceId: string;
+    sandboxWorkspace: { accountId: string; workspaceId: string; sandboxId: string; epoch: number; rootPath: string };
+  };
+  legacyFileLocation?: { nodeId: string; instanceId: string; resourceId: string; path: string };
 };
 
 export type Artifact = {
@@ -152,6 +176,7 @@ export type Artifact = {
   mediaType: string;
   createdAt: number;
   metadata?: Record<string, unknown>;
+  fileReference?: ToolFileReference;
 };
 
 export type ChangeSet = {
@@ -185,9 +210,12 @@ export type CapabilityPolicy = {
   maxMailPerRun: number;
 };
 
-export type ExecutionTarget = {
-  nodeId: string;
-};
+export type ExecutionTarget =
+  | { nodeId: string; provider?: never; resourceBindingId?: never }
+  | { resourceBindingId: string; provider?: never; nodeId?: never }
+  | { provider: "adc"; resourceBindingId: string; revision: number;
+      providerNodeId: string; rootId: string; connectionGeneration: number; nodeId?: never;
+      serviceDelegationId?: string };
 
 /** Assigned by the trusted Runtime admission layer, never by the model. */
 export type RunPrincipal = {
@@ -501,6 +529,8 @@ export interface RunController {
   stages?: RunHookStage[];
   timeoutMs?: number;
   failurePolicy?: "fail-open" | "fail-closed";
+  /** Trusted controllers may return a larger durable file result. */
+  maxDecisionBytes?: number;
   beforeStart?(context: RunControllerContext): Promise<void>;
   beforeTurn?(context: RunControllerContext): Promise<string | void>;
   beforeModel?(context: RunControllerContext): Promise<string | void>;

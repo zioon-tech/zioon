@@ -1,5 +1,7 @@
 .vercel
 .release-stage/
+.migration-build/
+apps/runtime/generated/
 .release-out/
 .release-tools/
 dist/*

@@ -11,6 +11,7 @@ import { createChatState } from "./cli-chat-state.mjs";
 import { createSharingClient } from "../../../packages/runtime-client/src/sharing.mjs";
 import { resolveSharedChatTarget } from "./sharing-cli.mjs";
 import { createSharedChatClient } from "./cli-shared-content.mjs";
+import { normalizeExecutionTarget } from "../../../packages/runtime-client/src/execution-resources.mjs";
 
 const CHAT_USAGE = `Usage: zioon chat [options]
 
@@ -30,6 +31,7 @@ Options:
   --no-tools                    Start with no tools exposed to the model
   --no-terminal-context         Do not inject Runtime terminal inventory
   --project <id>                Project routed through a Device
+  --resource-binding <id>       Registered execution workspace for new Runs
   --tool <name[,name...]>        Allowed tool; repeatable
   --file-root <absolute-path>    Allowed root; repeatable
   --terminal-session <id>        Allowed local-tools Session; repeatable
@@ -166,13 +168,13 @@ export function createRuntimeChatClient({
       return (await responseJson(response)).messages;
     },
 
-    async sendMessage(sessionId, content, clientRequestId) {
+    async sendMessage(sessionId, content, clientRequestId, prepared = {}) {
       const response = await authenticatedFetch(
         `${url}/v1/sessions/${encodeURIComponent(sessionId)}/messages`,
         {
           method: "POST",
           headers: { "content-type": "application/json" },
-          body: JSON.stringify({ content, ...(clientRequestId ? { clientRequestId } : {}) })
+          body: JSON.stringify({ ...prepared, content, ...(clientRequestId ? { clientRequestId } : {}) })
         }
       );
       return responseJson(response);
@@ -304,6 +306,9 @@ async function startChatCli({
     ...(maxToolCalls ? { maxToolCalls } : {})
   };
   const sessionOptions = {
+    ...(readArg(argv, "--resource-binding") ? {
+      target: normalizeExecutionTarget({ resourceBindingId: readArg(argv, "--resource-binding") })
+    } : {}),
     title,
     interactionProfileId,
     model: modelProfileId ? { profileId: modelProfileId } : undefined,
@@ -340,7 +345,7 @@ export async function runChatCli(options = {}) {
   }
   if (argv.includes("--jsonl")) throw new Error("For JSONL output, use: zioon run <prompt> --jsonl");
   const valueOptions = new Set(["--space", "--shared", "--document", "--url", "--runtime-profile", "--session", "--profile", "--interaction-profile",
-    "--title", "--model-profile", "--preset", "--project", "--tool", "--file-root", "--terminal-session", "--max-tool-calls", "--image", "-i"]);
+    "--title", "--model-profile", "--preset", "--project", "--resource-binding", "--tool", "--file-root", "--terminal-session", "--max-tool-calls", "--image", "-i"]);
   const flags = new Set(["--account", "--no-tools", "--no-terminal-context", "--plain", "--continue"]);
   for (let index = 0; index < argv.length; index++) {
     const arg = argv[index];

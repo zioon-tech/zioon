@@ -3,8 +3,6 @@
 import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createHash } from "node:crypto";
-import { createServer } from "node:http";
 import { afterEach, describe, expect, it } from "vitest";
 import { RuntimePluginService } from "../apps/runtime/src/runtime-plugin-service.mjs";
 import { installRuntimePluginArchive } from "../scripts/install-runtime-plugin.mjs";
@@ -22,67 +20,18 @@ afterEach(async () => {
 });
 
 describe("external Identity Runtime package", () => {
-  it("registers the built ZIP and verifies the bytes served by Plugin Host", async () => {
+  it("rejects retired Plugin Host publishing before creating or replacing an archive", async () => {
     const root = await mkdtemp(join(tmpdir(), "zion-identity-publish-test-"));
     temporaryRoots.push(root);
-    const packaged = await packageIdentityPlugin({
-      install: false,
-      archiveDirectory: root
-    });
-    let catalog = {
-      file_hash: "previous-archive",
-      metadata: { version: "0.1.7" }
-    };
-    let served;
-    let uploads = 0;
-    const server = createServer(async (request, response) => {
-      if (request.url === "/plugins/dev.identity") {
-        response.setHeader("content-type", "application/json");
-        response.end(JSON.stringify({ data: catalog }));
-      } else if (request.url === "/plugins/upload") {
-        const chunks = [];
-        for await (const chunk of request) chunks.push(chunk);
-        const incoming = new Request("http://localhost/plugins/upload", {
-          method: "POST",
-          headers: request.headers,
-          body: Buffer.concat(chunks)
-        });
-        const form = await incoming.formData();
-        served = Buffer.from(await form.get("file").arrayBuffer());
-        catalog = {
-          file_hash: createHash("sha256").update(served).digest("hex"),
-          metadata: JSON.parse(form.get("metadata"))
-        };
-        uploads += 1;
-        response.setHeader("content-type", "application/json");
-        response.end(JSON.stringify({ success: true, metadata: catalog }));
-      } else if (request.url === "/plugins/dev.identity/download") {
-        response.end(served);
-      } else {
-        response.writeHead(404);
-        response.end();
-      }
-    });
-    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-    try {
-      const options = {
-        archivePath: packaged.archivePath,
-        serviceBaseUrl: `http://127.0.0.1:${server.address().port}`
-      };
-      const published = await publishIdentityPluginArchive(options);
-      expect(published).toMatchObject({
-        version: packaged.version,
-        archiveSha256: packaged.archiveSha256,
-        uploaded: true,
-        downloadVerified: true
-      });
-      expect(served.equals(await readFile(packaged.archivePath))).toBe(true);
-      await expect(publishIdentityPluginArchive(options))
-        .resolves.toMatchObject({ uploaded: false, downloadVerified: true });
-      expect(uploads).toBe(1);
-    } finally {
-      await new Promise((resolve) => server.close(resolve));
-    }
+    let requests = 0;
+    await expect(publishIdentityPluginArchive({ serviceBaseUrl: "http://127.0.0.1:8767",
+      fetchImpl: async () => { requests++; } })).rejects.toMatchObject({ code: "legacy_plugin_host_retired" });
+    await expect(packageIdentityPlugin({ installDirectory: join(root, "installed"),
+      archiveDirectory: join(root, "archive"), publishServiceUrl: "http://127.0.0.1:8767" }))
+      .rejects.toMatchObject({ code: "legacy_plugin_host_retired" });
+    expect(requests).toBe(0);
+    await expect(stat(join(root, "installed"))).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(stat(join(root, "archive"))).rejects.toMatchObject({ code: "ENOENT" });
   });
 
   it("builds, installs, and activates the Runtime entry from the ZIP", async () => {

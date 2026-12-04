@@ -239,6 +239,23 @@ export function zionExtensionsPlugin() {
     },
     
     generateBundle(options, bundle) {
+      // A dynamically discovered test may be merged into a real plugin chunk.
+      // Check Rollup's module graph, rather than relying on output filenames.
+      for (const chunk of Object.values(bundle)) {
+        if (chunk.type !== 'chunk') continue;
+        for (const id of Object.keys(chunk.modules || {})) {
+          if (/[?&]raw(?:&|$)/.test(id)) continue;
+          const path = id.split('?')[0].replaceAll('\\', '/');
+          if (
+            /\.(test|spec)\.[cm]?[jt]sx?$/.test(path)
+            || /\/(?:__tests__|tests|__mocks__)\//.test(path)
+            || /\/node_modules\/(?:vitest|@vitest)\//.test(path)
+          ) {
+            this.error(`Workbench production bundle contains a test-only module: ${path}`);
+          }
+        }
+      }
+
       const extensionsRoot = resolve(globalThis.process.cwd(), 'extensions');
       if (existsSync(extensionsRoot)) {
         for (const style of collectCssFiles(extensionsRoot)) {

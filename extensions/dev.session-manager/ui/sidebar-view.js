@@ -786,50 +786,39 @@ export function createSessionsSidebarViewManager(opts) {
     rightColumn.style.minHeight = "0";
     rightColumn.style.overflow = "hidden";
 
-    // Right-column header — same geometry as the tag column header so both
-    // columns start at one height. It carries no "会话" title: the host
-    // sidebar header above (会话 + ⧉ + ⋯) already names this column. It shows
-    // the live count (n, or filtered/total) and the active filter chip.
+    // Creation actions share one row; show the filter chip only when active.
     const listHeader = document.createElement("div");
     listHeader.className = "zion-sessions-list-header";
-    const listHeaderCount = document.createElement("span");
-    listHeaderCount.className = "zion-sessions-list-header-count";
     const listHeaderChips = document.createElement("span");
     listHeaderChips.className = "zion-sessions-list-header-chips";
     const listHeaderInfo = document.createElement("div");
     listHeaderInfo.className = "zion-sessions-list-header-info";
-    listHeaderInfo.append(listHeaderCount, listHeaderChips);
-    listHeader.append(listHeaderInfo);
+    listHeaderInfo.append(listHeaderChips);
     const createActions = document.createElement("div");
     createActions.className = "zion-sessions-create-actions";
     for (const [command, label, icon] of [
-      ["zion.sessions.new", t("cmd.new", "New Session"), "file-plus"],
+      ["zion.sessions.new", t("cmd.new", "New Session"), "plus"],
       ["zion.sessions.newFolder", t("ui.newFolder", "New Folder"), "folder-plus"]
     ]) {
       const button = document.createElement("button");
       button.type = "button"; button.title = label; button.setAttribute("aria-label", label);
-      button.innerHTML = iconHtml(icon, 13);
-      const text = document.createElement("span"); text.textContent = label; button.append(text);
+      const isSession = command === "zion.sessions.new";
+      button.className = isSession ? "is-primary" : "is-icon";
+      button.dataset.command = command;
+      button.innerHTML = iconHtml(icon, 14);
+      if (isSession) {
+        const text = document.createElement("span"); text.textContent = label; button.append(text);
+      }
       button.onclick = () => {
         void Promise.resolve(zion.commands.executeCommand(command, { parentId: "root", targetView: "sidebar" }))
           .catch(error => zion.notification?.show?.(error.message, { type: "error" }));
       };
       createActions.append(button);
     }
-    listHeader.append(createActions);
+    listHeader.append(createActions, listHeaderInfo);
     const updateListHeader = () => {
-      const sessions = getSessionIndex();
-      const total = sessions.length;
       const filtering = appliedSplitMode === "split" && !!selectedTag;
-      let matched = total;
-      if (filtering) {
-        matched = sessions.filter((session) => {
-          const sid = String(session?.id || "");
-          return sid && tagMatchesFilter(getSessionTags(sid), selectedTag);
-        }).length;
-      }
-      listHeaderCount.textContent = filtering ? `${matched}/${total}` : String(total);
-      listHeaderCount.classList.toggle("is-filtering", filtering);
+      listHeaderInfo.hidden = !filtering;
       listHeaderChips.innerHTML = "";
       if (!filtering) return;
       const chip = document.createElement("span");

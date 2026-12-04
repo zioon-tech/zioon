@@ -109,11 +109,11 @@ export function renderConversationOutline(list: HTMLElement, options: {
     index(roots);
     return roots;
   };
-  const createRow = (id: string, kind: "heading" | "block", line: number, hasChildren: boolean, level = 0) => {
+  const createRow = (id: string, kind: "heading" | "block", line: number, hasChildren: boolean, depth = 0) => {
     const row = document.createElement("div");
     row.className = "toc-row"; row.dataset.tocId = id; row.dataset.tocKind = kind;
-    row.style.cssText = `display:flex;align-items:center;padding:${kind === "block" ? 6 : 5}px 4px;gap:4px;cursor:pointer;`;
-    if (kind === "heading") row.style.paddingLeft = `${level * 10}px`;
+    row.dataset.tocDepth = String(depth);
+    row.style.setProperty("--toc-depth", String(depth));
     row.tabIndex = 0; row.setAttribute("role", "button");
     const navigate = () => options.onNavigate(line, id, kind);
     row.onclick = navigate;
@@ -121,11 +121,11 @@ export function renderConversationOutline(list: HTMLElement, options: {
       if (event.target === row && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); navigate(); }
     };
     const left = document.createElement("div");
-    left.style.cssText = "display:flex;align-items:center;justify-content:center;flex:0 0 12px;width:12px;";
+    left.className = "toc-gutter";
     if (hasChildren) {
       const button = document.createElement("button"), folded = collapsed.has(id);
+      button.className = "toc-expander";
       button.type = "button"; button.innerHTML = zionIconHtml(folded ? "chevron-right" : "chevron-down", "", 14);
-      button.style.cssText = "color:var(--ext-toc-fg,var(--fg));background:transparent;border:none;width:16px;height:18px;padding:0;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;opacity:0;transition:opacity 120ms ease;";
       button.title = folded ? "展开" : "收起";
       button.setAttribute("aria-label", folded ? "展开子目录" : "收起子目录");
       button.setAttribute("aria-expanded", String(!folded));
@@ -134,26 +134,22 @@ export function renderConversationOutline(list: HTMLElement, options: {
         if (collapsed.has(id)) collapsed.delete(id); else collapsed.add(id);
         options.onToggle();
       };
-      row.onmouseenter = () => { button.style.opacity = "1"; };
-      row.onmouseleave = () => { if (!row.contains(document.activeElement)) button.style.opacity = "0"; };
-      row.addEventListener("focusin", () => { button.style.opacity = "1"; });
       left.appendChild(button);
     }
     const label = document.createElement("span");
     label.className = "toc-label";
-    label.style.cssText = "font-size:13px;line-height:1.5;letter-spacing:0;white-space:nowrap;text-overflow:ellipsis;overflow:hidden;margin-left:0;";
     const active = kind === "heading" ? options.activeHeadingId === id
       : options.activeBlockId === id && !options.activeHeadingId;
     if (active) {
       row.setAttribute("aria-current", "location");
-      label.style.fontWeight = "600"; label.style.color = "var(--ext-toc-active-fg,var(--accent))";
     }
     row.append(left, label); list.appendChild(row);
     return label;
   };
-  const renderNodes = (nodes: OutlineNode[], baseOffset = 0) => nodes.forEach(node => {
-    createRow(node.id, "heading", node.line, !!node.children.length, node.level - 1 + baseOffset).textContent = node.title;
-    if (!collapsed.has(node.id)) renderNodes(node.children, baseOffset);
+  const renderNodes = (nodes: OutlineNode[], depth = 0) => nodes.forEach(node => {
+    const label = createRow(node.id, "heading", node.line, !!node.children.length, depth);
+    label.textContent = node.title; label.title = node.title;
+    if (!collapsed.has(node.id)) renderNodes(node.children, depth + 1);
   });
   const blocks = options.blocks || parseOutlineRoleBlocks(options.text);
   if (!options.groupByRole || !blocks.length) renderNodes(buildTree(headings));
@@ -167,10 +163,9 @@ export function renderConversationOutline(list: HTMLElement, options: {
     const id = `role::${block.role.toLowerCase()}::${start}`;
     if (nodes.length) allCollapsibleIds.add(id);
     const label = createRow(id, "block", start, !!nodes.length);
-    label.style.display = "flex"; label.style.alignItems = "center"; label.style.justifyContent = "flex-start";
     label.title = `${block.role}: ${previewText || "(empty)"}`;
     const dotContainer = document.createElement("span");
-    dotContainer.style.cssText = "display:inline-flex;align-items:center;justify-content:center;width:12px;height:16px;flex-shrink:0;margin-right:5px;";
+    dotContainer.className = "toc-role-marker";
     const generating = options.generatingBlockId === id;
     if (options.lastGeneratedBlockId === id) {
       dotContainer.innerHTML = zionIconHtml("chevron-right", "", 12);
@@ -188,14 +183,15 @@ export function renderConversationOutline(list: HTMLElement, options: {
     }
     if (generating) { label.style.color = "var(--ext-toc-active-fg,var(--accent))"; label.style.fontWeight = "500"; }
     const preview = document.createElement("span");
+    preview.className = "toc-preview";
     preview.textContent = previewText || "(empty)";
-    preview.style.cssText = "font-size:13px;line-height:1.5;letter-spacing:0;white-space:nowrap;text-overflow:ellipsis;overflow:hidden;flex:1;";
     label.append(dotContainer, preview);
     if (!collapsed.has(id)) renderNodes(nodes, 1);
   });
   if (!list.children.length) {
     const empty = document.createElement("div");
+    empty.className = "toc-empty";
     empty.textContent = options.emptyText || "未找到标题 (使用 #、##、### ...)";
-    empty.style.cssText = "opacity:.8;font-size:13px;padding:8px 10px;"; list.appendChild(empty);
+    list.appendChild(empty);
   }
 }

@@ -1,0 +1,16 @@
+{
+  "name": "@zioon/device-runtime",
+  "version": "0.1.0-preview.1",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/extension-host.mjs",
+    "./security": "./src/extension-security.mjs"
+  },
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2"
+  }
+}

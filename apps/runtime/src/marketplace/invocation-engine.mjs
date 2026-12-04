@@ -3,10 +3,11 @@ import { hashExtension } from "../../../../packages/runtime-client/src/extension
 
 // Deterministic CLI operations still traverse ordinary Run admission and tools.
 export class ExtensionInvocationEngine {
-  constructor({ engine, runs, resolvePluginTool = () => null }) {
+  constructor({ engine, runs, resolvePluginTool = () => null, authorizePluginTool = null }) {
     this.engine = engine;
     this.runs = runs;
     this.resolvePluginTool = resolvePluginTool;
+    this.authorizePluginTool = authorizePluginTool;
     this.id = engine.id;
   }
   async *streamTurn(request) {
@@ -24,6 +25,7 @@ export class ExtensionInvocationEngine {
         yield { type: "message.delta", delta: String(result.content) };
         return;
       }
+      await this.authorizePluginTool?.(native.pluginId, run);
       if (!request.tools.some((definition) => definition.name === native.tool)) throw new Error("Plugin tool is not allowed by this Run's capability policy");
       yield { type: "tool.call", call: { id: callId, name: native.tool, arguments: native.arguments } };
       return;

@@ -1,3 +1,34 @@
+.zion-terminal-manager-account {
+  display: flex; align-items: center; gap: 8px; padding: 5px 9px;
+  border-bottom: 1px solid var(--border); font-size: 12px;
+}
+.zion-terminal-manager-account > span {
+  flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.zion-terminal-manager-account.is-connected > span::before {
+  content: ""; display: inline-block; width: 6px; height: 6px;
+  margin-right: 6px; vertical-align: 1px; border-radius: 50%;
+  background: var(--success, #3aa675);
+}
+.zion-terminal-manager-account-menu { position: relative; }
+.zion-terminal-manager-account-menu summary { cursor: pointer; list-style: none; padding: 4px; }
+.zion-terminal-manager-account-menu summary::-webkit-details-marker { display: none; }
+.zion-terminal-manager-account-menu > div {
+  position: absolute; right: 0; top: 100%; z-index: 8; min-width: 150px; padding: 4px;
+  background: var(--panel, var(--bg)); border: 1px solid var(--border); border-radius: 6px;
+  box-shadow: 0 4px 16px rgba(0,0,0,.12);
+}
+.zion-terminal-manager-account-menu button {
+  display: block; width: 100%; padding: 7px 10px; text-align: left;
+  border: 0; color: inherit; background: transparent; font: inherit; cursor: pointer;
+}
+.zion-terminal-manager-account-menu button:hover { background: var(--hover, rgba(127,127,127,.1)); }
+.zion-terminal-manager-unavailable {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 5px 8px;
+  padding: 4px 9px; font-size: 11px;
+}
+.zion-terminal-manager-unavailable[hidden], .zion-terminal-manager-account-menu[hidden],
+.zion-terminal-manager-account .zion-terminal-manager-button[hidden] { display: none; }
 .zion-terminal-manager-sidebar {
   width: 100%;
   height: 100%;
@@ -255,6 +286,7 @@
 }
 
 .zion-terminal-manager-tree-title {
+  flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
   color: color-mix(in srgb, currentColor 92%, transparent);
@@ -265,7 +297,8 @@
 }
 
 .zion-terminal-manager-tree-meta {
-  min-width: 0;
+  flex: 0 0 auto;
+  max-width: 48%;
   overflow: hidden;
   color: color-mix(in srgb, var(--fg) 42%, transparent);
   font-size: 10px;
@@ -316,6 +349,7 @@
 .zion-terminal-manager-inline-actions {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 5px;
   margin: 1px 4px 4px calc(22px + 14px * var(--tree-level, 0));
   padding: 5px;

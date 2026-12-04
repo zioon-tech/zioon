@@ -264,6 +264,7 @@ export async function sendSessionMessage(
     content: TranscriptContent;
     clientRequestId: string;
     modelOptions?: Record<string, unknown>;
+    target?: { resourceBindingId: string };
   },
 ): Promise<{
   sessionId: string;
@@ -279,6 +280,11 @@ export async function sendSessionMessage(
       body: JSON.stringify(input),
     },
   );
+}
+
+export async function listExecutionResources(): Promise<Array<{ id: string; label: string; state: string; rootPath: string }>> {
+  const body = await requestJson<{ resources: Array<{ id: string; label: string; state: string; rootPath: string }> }>("/v1/execution-resources");
+  return body.resources.filter(resource => resource.state === "active");
 }
 
 export async function forkSession(sessionId: string): Promise<SessionRecord> {

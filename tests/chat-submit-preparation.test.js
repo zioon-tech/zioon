@@ -11,9 +11,10 @@ describe("interactive chat preparation", () => {
     let text = "user secret context\nuser selected\nuser later";
     const from = text.indexOf("user selected");
     const to = text.indexOf("\nuser later");
+    const view = { state: { selection: { main: { from, to } } } };
     const editor = {
       getValue: () => text, getCursor: () => ({ line: 1, ch: 0 }),
-      getView: () => ({ state: { selection: { main: { from, to } } } })
+      getView: () => view
     };
     let release;
     const gate = new Promise(resolve => { release = resolve; });
@@ -23,7 +24,7 @@ describe("interactive chat preparation", () => {
     const invoke = Object.getPrototypeOf(async function() {}).constructor;
     const run = new invoke("accountCan", "getEd", "getSessionId", "getRunState",
       "interactivePreparations", "crypto", "beginConversationViewportFollow", "window",
-      "runtime", "pendingRecoveryRuns", "recoverInteractiveRuntimeRun", "performRun", "captureDocumentInput", "captureInteractiveRuntimeAccount", "hydrateRemoteAnnotations",
+      "runtime", "pendingRecoveryRuns", "recoverInteractiveRuntimeRun", "performRun", "captureDocumentInput", "captureInteractiveRuntimeAccount", "hydrateRemoteAnnotations", "captureExecutionTarget",
       source.slice(begin, end) + "return doRun({ useSelection: true });");
     const pending = run(
       () => true, () => editor, () => "s", () => ({}), new Map(),
@@ -34,7 +35,7 @@ describe("interactive chat preparation", () => {
         await gate;
         input = preparation.inputSnapshot;
         capturedAccount = preparation.expectedAccount;
-      }, captureDocumentInput, () => ({ ...actor }), async value => value
+      }, captureDocumentInput, () => ({ ...actor }), async value => value, () => null
     );
     text = "user changed while sending";
     actor = { userId: "bob", spaceId: "space-a" };
@@ -57,7 +58,7 @@ describe("interactive chat preparation", () => {
     const messages = [{ role: "user", content: "hello" }];
     const contributorMessages = [{ role: "system", content: "context" }, ...messages];
     const assemble = Object.getPrototypeOf(async function() {}).constructor;
-    const run = new assemble("prepareInteractiveRuntimeMessages", "reconstructHistory", "messages", "contributorContext", "selectedModelConfig", "window",
+    const run = new assemble("prepareInteractiveRuntimeMessages", "reconstructHistory", "messages", "contributorContext", "selectedModelConfig", "window", "requestSource",
       source.slice(begin, end) + "return { preparedMessages, sessionHistory };");
     const result = run(
       async opts => {
@@ -66,7 +67,7 @@ describe("interactive chat preparation", () => {
         return opts.transformMessages(contributorMessages);
       },
       async items => { calls.push(items === messages ? "seed" : "prepared"); return [...items]; },
-      messages, {}, {}, { zion: {} }
+      messages, {}, {}, { zion: {} }, "interactive"
     );
     await Promise.resolve();
     expect(calls).toEqual(["contributors", "seed"]);
@@ -89,14 +90,14 @@ describe("interactive chat preparation", () => {
     const gate = new Promise(resolve => { release = resolve; });
     const emit = vi.fn();
     const invoke = Object.getPrototypeOf(async function() {}).constructor;
-    const run = new invoke("accountCan", "getEd", "getSessionId", "getRunState", "interactivePreparations", "crypto", "beginConversationViewportFollow", "window", "runtime", "pendingRecoveryRuns", "recoverInteractiveRuntimeRun", "performRun", "captureDocumentInput", "appendConversationDraft", "captureInteractiveRuntimeAccount", "hydrateRemoteAnnotations",
+    const run = new invoke("accountCan", "getEd", "getSessionId", "getRunState", "interactivePreparations", "crypto", "beginConversationViewportFollow", "window", "runtime", "pendingRecoveryRuns", "recoverInteractiveRuntimeRun", "performRun", "captureDocumentInput", "appendConversationDraft", "captureInteractiveRuntimeAccount", "hydrateRemoteAnnotations", "captureExecutionTarget",
       source.slice(begin, end) + "return doRun();");
     const pending = run(
       () => true, () => ({ getView: () => null }), () => "s", () => ({}), new Map(),
       { randomUUID: () => "local" }, () => {}, { zion: { events: { emit }, state: { get() {} } } },
       runtime, new Map(), vi.fn(),
       async (_opts, preparation) => { await gate; return { aborted: preparation.signal.aborted }; },
-      () => ({ documentText: "user question", insertionOffset: 13 }), appendConversationDraft, () => null, async value => value
+      () => ({ documentText: "user question", insertionOffset: 13 }), appendConversationDraft, () => null, async value => value, () => null
     );
     expect(state.get("runId")).toBe("preparing-local");
     expect(emit).toHaveBeenCalledWith("chat/preparing", expect.objectContaining({
@@ -127,6 +128,7 @@ describe("interactive chat preparation", () => {
       runtime: { beginRun() {}, setController() {}, clearController() {}, isRunActive: () => false, markError() {} },
       pendingRecoveryRuns: new Map(), recoverInteractiveRuntimeRun() {}, performRun: submit,
       captureDocumentInput, captureInteractiveRuntimeAccount: () => null,
+      captureExecutionTarget: () => null,
       hydrateRemoteAnnotations: async annotations => { await gate; return annotations; }
     };
     const invoke = Object.getPrototypeOf(async function() {}).constructor;

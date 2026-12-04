@@ -1,6 +1,7 @@
 .zion-plugin-manager {
   width: 100%;
-  min-height: 100%;
+  height: 100%;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   overflow-y: auto;
@@ -8,33 +9,37 @@
   background: var(--panel);
 }
 
-.zion-plugin-manager-summary {
-  padding: 7px 10px 6px;
-  border-bottom: 1px solid color-mix(in srgb, var(--border) 42%, transparent);
-  color: color-mix(in srgb, var(--fg) 62%, transparent);
-  font-size: 10px;
-  line-height: 1.35;
+.zion-plugin-manager-filter:focus-visible,
+.zion-plugin-manager-filter-option:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
 }
 
 .zion-plugin-manager-search {
+  position: sticky;
+  top: 0;
+  z-index: 1;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 26px;
+  flex: 0 0 auto;
+  grid-template-columns: minmax(0, 1fr) auto;
   gap: 4px;
   padding: 7px 8px;
+  background: var(--panel);
   border-bottom: 1px solid color-mix(in srgb, var(--border) 62%, transparent);
 }
 
 .zion-plugin-manager-search input {
   width: 100%;
-  height: 26px;
+  height: 28px;
   min-width: 0;
+  box-sizing: border-box;
   padding: 0 8px;
   border: 1px solid var(--border);
-  border-radius: 4px;
+  border-radius: var(--radius-md, 6px);
   outline: none;
   background: transparent;
   color: var(--fg);
-  font-size: 11px;
+  font: 12px var(--font-sans, sans-serif);
 }
 
 .zion-plugin-manager-search input:focus,
@@ -43,52 +48,86 @@
 }
 
 .zion-plugin-manager-filter {
-  width: 26px;
-  height: 26px;
-  display: grid;
-  place-items: center;
-  padding: 0;
-  border: 1px solid var(--border);
-  border-radius: 4px;
+  min-width: 28px;
+  height: 28px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 0 6px;
+  box-sizing: border-box;
+  border: 1px solid transparent;
+  border-radius: var(--radius-md, 6px);
   background: transparent;
   color: color-mix(in srgb, var(--fg) 72%, transparent);
   cursor: pointer;
+  font: 12px var(--font-sans, sans-serif);
 }
 
 .zion-plugin-manager-filter:hover,
+.zion-plugin-manager-filter.is-open {
+  background: var(--hover-bg);
+}
+
 .zion-plugin-manager-filter.is-active {
   background: color-mix(in srgb, var(--accent) 16%, transparent);
   color: var(--fg);
 }
 
-.zion-plugin-manager-filter-menu {
-  display: none;
-  gap: 3px;
-  padding: 6px 8px;
-  border-bottom: 1px solid color-mix(in srgb, var(--border) 62%, transparent);
+.zion-plugin-manager-filter-label {
+  max-width: 76px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.zion-plugin-manager-filter-menu.is-open {
+.zion-plugin-manager-filter-menu {
+  position: fixed;
+  z-index: 1000;
   display: flex;
-  flex-wrap: wrap;
+  flex-direction: column;
+  padding: 4px;
+  box-sizing: border-box;
+  overflow-y: auto;
+  border: 1px solid var(--surface-border, var(--border));
+  border-radius: var(--radius-md, 6px);
+  background: var(--surface-overlay, var(--panel));
+  color: var(--fg);
+  box-shadow: var(--elevation-2);
+}
+
+.zion-plugin-manager-filter-menu[hidden] {
+  display: none;
 }
 
 .zion-plugin-manager-filter-option {
-  height: 23px;
+  display: flex;
+  flex: 0 0 28px;
+  align-items: center;
+  gap: 7px;
+  min-height: 28px;
   padding: 0 7px;
-  border: 1px solid transparent;
-  border-radius: 3px;
+  border: 0;
+  border-radius: var(--radius-sm, 4px);
   background: transparent;
-  color: color-mix(in srgb, var(--fg) 62%, transparent);
-  font-size: 10px;
+  color: var(--fg);
+  font: 12px var(--font-sans, sans-serif);
+  text-align: left;
   cursor: pointer;
 }
 
 .zion-plugin-manager-filter-option:hover,
-.zion-plugin-manager-filter-option.is-active {
-  border-color: var(--border);
-  background: color-mix(in srgb, var(--accent) 12%, transparent);
-  color: var(--fg);
+.zion-plugin-manager-filter-option:focus-visible {
+  background: var(--hover-bg);
+}
+
+.zion-plugin-manager-filter-check {
+  width: 14px;
+  visibility: hidden;
+}
+
+.zion-plugin-manager-filter-option[aria-checked="true"] .zion-plugin-manager-filter-check {
+  visibility: visible;
 }
 
 .zion-plugin-manager-message {

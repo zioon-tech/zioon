@@ -2,7 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
   isKnownFileToolFailure,
   mergeContextFileResources,
-  normalizeContextResourcePath
+  normalizeContextResourcePath,
+  resolveContextFileResource
 } from "../extensions/dev.tools/context-file-resources.js";
 import {
   buildBiographyContextSummary,
@@ -58,7 +59,8 @@ describe("context file resources", () => {
     const nodes = flatten(model.roots);
     expect(model.roots.some((node) => node.key.startsWith("device:"))).toBe(false);
     expect(nodes.filter((node) => node.fullPath === "/Users/bytedance/.zion-next")).toHaveLength(1);
-    expect(nodes.filter((node) => node.fullPath === "/Users/bytedance/Downloads")).toHaveLength(1);
+    expect(nodes.filter((node) => node.kind === "file").map(node => node.fullPath).sort()).toEqual(paths.sort());
+    expect(nodes.some(node => node.name.startsWith("Downloads/zion-next/"))).toBe(true);
   });
 
   it("keeps an SSH path separate from the same local path", () => {
@@ -92,6 +94,99 @@ describe("context file resources", () => {
     });
 
     expect(resources[0].path).toBe("/old/workspace/src/index.js");
+  });
+
+  it("reconciles the full relative path from a successful tool with one located observation", () => {
+    const options = { adcWorkspaces: [{ id: "w", resourceBindingId: "b", rootPath: "/private/tmp/workspace" }] };
+    const inputs = [
+      { path: "adc-acceptance/input/orders.csv", source: "read" },
+      { path: "/private/tmp/workspace/adc-acceptance/input/orders.csv", sourceId: "adc:w" }
+    ];
+    for (const items of [inputs, [...inputs].reverse()]) {
+      const resources = mergeContextFileResources(items, options);
+      expect(resources).toHaveLength(1);
+      expect(resources[0]).toMatchObject({
+        path: inputs[1].path, sourceId: "adc:w", sourceExplicit: true, pathResolved: true, deviceKey: "adc:b"
+      });
+      expect(resources[0].observedPaths).toContain(inputs[0].path);
+      expect(resolveContextFileResource(inputs[0], resources, options).path).toBe(inputs[1].path);
+      expect(mergeContextFileResources(resources, options)).toEqual(resources);
+    }
+  });
+
+  it("leaves a relative path unlocated when different devices contain the same suffix", () => {
+    const options = { adcWorkspaces: [
+      { id: "a", resourceBindingId: "a", rootPath: "/one" },
+      { id: "b", resourceBindingId: "b", rootPath: "/two" }
+    ] };
+    const query = { path: "src/note.txt" };
+    const peers = [
+      { path: "/one/src/note.txt", sourceId: "adc:a" },
+      { path: "/two/src/note.txt", sourceId: "adc:b" }
+    ];
+    expect(mergeContextFileResources([query, ...peers], options)).toHaveLength(3);
+    expect(resolveContextFileResource(query, peers, options)).toMatchObject({ pathResolved: false, sourceExplicit: false });
+  });
+
+  it("uses an exact recorded relative alias before a different full suffix", () => {
+    const resources = mergeContextFileResources([
+      { path: "src/note.txt" },
+      { path: "/one/src/note.txt", sourceId: "adc:a", observedPaths: ["src/note.txt"] },
+      { path: "/two/src/note.txt", sourceId: "adc:b" }
+    ]);
+    expect(resources).toHaveLength(2);
+    expect(resources.find(item => item.sourceId === "adc:a").sourceIds).toContain("local");
+  });
+
+  it("does not infer a file location from a basename or an explicit browser source", () => {
+    const peers = [{ path: "/one/src/note.txt", sourceId: "adc:a" }];
+    expect(mergeContextFileResources([{ path: "note.txt" }, ...peers])).toHaveLength(2);
+    expect(mergeContextFileResources([{ path: "src/note.txt", sourceId: "local" }, ...peers])).toHaveLength(2);
+    expect(mergeContextFileResources([{ path: "src/note.txt", sourceId: "terminal:missing" }, ...peers])).toHaveLength(2);
+  });
+
+  it("prefers a live ADC workspace when the same file's terminal has closed", () => {
+    const resources = mergeContextFileResources([
+      { path: "/project/note.txt", executionContext: {
+        sourceId: "terminal:closed", terminalSession: { id: "closed", provider: "adc", resourceBindingId: "b", cwd: "/project" }
+      } },
+      { path: "/project/note.txt", sourceId: "adc:w" }
+    ], { adcWorkspaces: [{ id: "w", resourceBindingId: "b", rootPath: "/project" }] });
+    expect(resources).toHaveLength(1);
+    expect(resources[0].sourceId).toBe("adc:w");
+    expect(resources[0].sourceIds).toContain("terminal:closed");
+  });
+
+  it("resolves an ADC directory without any terminal or open file connection", () => {
+    const resources = mergeContextFileResources([{ path: "src/note.txt", executionContext: {
+      provider: "adc", sourceId: "adc-binding:b"
+    } }], { adcDirectories: [{ id: "directory", resourceBindingId: "b", rootPath: "/project" }] });
+    expect(resources[0]).toMatchObject({ path: "/project/src/note.txt", deviceKey: "adc:b", pathResolved: true });
+  });
+
+  it("retains a proven ADC binding after its original terminal or file session has closed", () => {
+    for (const sourceId of ["terminal:closed", "adc:expired"]) {
+      expect(mergeContextFileResources([{ path: "/project/note.txt", sourceId, deviceKey: "adc:b",
+        pathResolved: true, rootPath: "/project" }])[0])
+        .toMatchObject({ sourceId: "adc-binding:b", deviceKey: "adc:b", path: "/project/note.txt" });
+    }
+  });
+
+  it("anchors files at their workspace and excludes folder observations from file counts", () => {
+    const resources = mergeContextFileResources([
+      { kind: "folder", path: "/private/tmp/workspace" },
+      { path: "/private/tmp/workspace/project/input/orders.csv" },
+      { path: "/private/tmp/workspace/project/notes.md" }
+    ].map(item => ({ ...item, sourceId: "adc:w" })), {
+      adcWorkspaces: [{ id: "w", resourceBindingId: "b", rootPath: "/private/tmp/workspace" }]
+    });
+    const model = buildFileTreeModel(resources);
+    expect(model.roots).toHaveLength(1);
+    expect(model.roots[0]).toMatchObject({ name: "workspace", fullPath: "/private/tmp/workspace", count: 2 });
+    const nodes = flatten(model.roots);
+    expect(nodes.filter(node => node.fullPath === "/private/tmp/workspace")).toHaveLength(1);
+    expect(nodes.some(node => node.name === "private" || node.name === "tmp")).toBe(false);
+    expect(nodes.filter(node => node.kind === "file")).toHaveLength(2);
   });
 
   it("filters failed file operations before they enter Context", () => {

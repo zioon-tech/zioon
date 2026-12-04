@@ -1,4 +1,5 @@
-import { createHash } from "node:crypto";
+import { fingerprint } from "./fingerprint.mjs";
+export { fingerprint } from "./fingerprint.mjs";
 import { sandboxScope, scopeMetadata, requireReadyConfig } from "./config.mjs";
 import { canonicalSandboxPath } from "./paths.mjs";
 import { SANDBOX_PROFILE_HOOK, sandboxEnvironmentCommand } from "./environment.mjs";
@@ -11,15 +12,6 @@ export class SandboxOperationError extends Error {
     this.operation = operation;
     this.sandboxId = sandboxId;
   }
-}
-
-export function fingerprint(value) {
-  const canonical = (item) => Array.isArray(item)
-    ? item.map(canonical)
-    : item && typeof item === "object"
-      ? Object.fromEntries(Object.keys(item).sort().map((key) => [key, canonical(item[key])]))
-      : item;
-  return createHash("sha256").update(JSON.stringify(canonical(value))).digest("hex");
 }
 
 /** Operator-only adapter. Scope metadata is checked before any connect/resume. */
@@ -184,7 +176,8 @@ export class ManagedSandboxProvider {
     if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 600_000) throw new Error("Invalid command timeout");
     if (!Number.isSafeInteger(maxOutputBytes)
       || maxOutputBytes < 1024
-      || maxOutputBytes > 5 * 1024 * 1024) {
+      // A 4 MiB binary page expands beyond 5 MiB when encoded as base64.
+      || maxOutputBytes > 8 * 1024 * 1024) {
       throw new Error("Invalid sandbox output limit");
     }
     let sandbox;

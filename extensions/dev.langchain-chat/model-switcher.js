@@ -7,7 +7,7 @@ import { sharedResourceMarker } from "../../src/ui/workbench/shared-resource-mar
  * - 统一使用 CSS 变量与紧凑样式；按钮加 aria-label 与 title；键盘可达
  * - 打开时自动定位到当前激活模型；支持 PageUp/PageDown/Home/End
  * - 空列表时提供“创建第一个模型”入口
- * - 行内操作：编辑/删除（仅 user.dynamic 可删除/保存）
+ * - 行内操作：账户插件与自定义模型可编辑，仅 user.dynamic 可删除
  */
 import {
   DEFAULT_AUTO_CONTINUE_ON_COLON_MAX_ATTEMPTS,
@@ -29,6 +29,7 @@ import {
   DYNAMIC_PROVIDER_ID,
   deleteDynamicModel,
   loadLocalDynamicModelStore,
+  updateExtensionModel,
   upsertDynamicModel
 } from "./runtime-user-model-store.js";
 import {
@@ -221,7 +222,7 @@ export function installModelSwitcher() {
   const metaCache = new Map(); // spec -> { stream?: boolean, supportsImage?: boolean, preservedThinking?: boolean, interleavedThinking?: boolean }
 
   function withCatalogRuntimeConfig(item, config) {
-    const next = { ...(config || {}) };
+    const next = { ...(config || {}), ...item?.runtimeConfig };
     if (!item?.runtimeProfileId) return next;
     for (const key of [
       "stream",
@@ -481,7 +482,7 @@ export function installModelSwitcher() {
       right.appendChild(btnDefault);
 
       // 操作按钮
-      const canEdit = m.providerId === DYNAMIC_PROVIDER_ID;
+      const canEdit = m.providerId === DYNAMIC_PROVIDER_ID || m.accountExtension === true;
       const btnEdit = iconButton(svgEdit(), canEdit ? t("modelSwitcher.edit", "Edit Model") : t("modelSwitcher.view", "View Model (read-only)"));
       btnEdit.addEventListener("click", async () => {
         const prov = window.zion?.models?.getProvider(m.providerId);
@@ -491,6 +492,7 @@ export function installModelSwitcher() {
           providerId: m.providerId,
           id: m.id,
           label: m.label,
+          accountExtension: m.accountExtension === true,
           cfg: {
             ...withCatalogRuntimeConfig(m, cfg),
             _credentialConfigured:
@@ -502,7 +504,7 @@ export function installModelSwitcher() {
       });
       right.appendChild(btnEdit);
 
-      if (canEdit) {
+      if (m.providerId === DYNAMIC_PROVIDER_ID) {
         const btnDel = iconButton(svgTrash(), t("modelSwitcher.delete", "Delete Model"));
         btnDel.addEventListener("click", () => { doDeleteModel(m); });
         right.appendChild(btnDel);
@@ -833,6 +835,7 @@ export function installModelSwitcher() {
     const providerId = spec?.providerId || DYNAMIC_PROVIDER_ID;
     // 对于 deepseek 提供者，允许编辑 API Key，其他字段只读
     const isDeepseekProvider = providerId === "deepseek";
+    const isAccountExtension = spec?.accountExtension === true;
     const readonly = !!spec?.readonly && !isDeepseekProvider;
 
     const title = document.createElement("div");
@@ -957,7 +960,7 @@ export function installModelSwitcher() {
         );
       }
       inpModelName.value = cfg.modelName || cfg.model || "";
-      inpTemp.value = typeof cfg.temperature === "number" ? String(cfg.temperature) : "0";
+      inpTemp.value = typeof cfg.temperature === "number" ? String(cfg.temperature) : (isAccountExtension ? "" : "0");
       inpMaxTok.value = cfg.max_tokens != null ? String(cfg.max_tokens) : "";
       inpContextWindow.value = cfg.contextWindowTokens ?? cfg.limits?.contextWindowTokens ?? "";
       inpMaxInput.value = cfg.maxInputTokens ?? cfg.limits?.maxInputTokens ?? "";
@@ -1006,11 +1009,21 @@ export function installModelSwitcher() {
 
     // ID 只在新建时可编辑；编辑时避免改 keyPath 带来不一致
     if (!isNew && !isDeepseekProvider) inpId.disabled = true;
+    if (isAccountExtension) {
+      // Connection identity belongs to the installed plugin; generation settings
+      // below remain editable in the original form.
+      for (const el of [selProviderType, inpUrl, inpKey, inpModelName]) {
+        el.disabled = true;
+        el.title = "由插件连接管理；地址和密钥保留在运行设备上";
+      }
+      inpUrl.placeholder = "由插件连接提供";
+      inpKey.placeholder = "密钥保留在运行设备上";
+    }
 
     editorWrap.appendChild(fieldRow(t("modelSwitcher.provider", "Provider"), (() => {
       const el = document.createElement("div");
       let providerText = providerId;
-      if (isDeepseekProvider) {
+      if (isDeepseekProvider || isAccountExtension) {
         providerText += t("modelSwitcher.editableSuffix", " (editable)");
       } else if (providerId !== DYNAMIC_PROVIDER_ID) {
         providerText += t("modelSwitcher.readonlySuffix", " (read-only)");
@@ -1082,13 +1095,13 @@ export function installModelSwitcher() {
     });
 
     const btnSave = primaryButton(isNew ? t("modelSwitcher.save", "Save") : t("modelSwitcher.saveChanges", "Save Changes"), t("modelSwitcher.saveModel", "Save Model"), svgCheck());
-    btnSave.disabled = (providerId !== DYNAMIC_PROVIDER_ID && !isDeepseekProvider) || readonly;
+    btnSave.disabled = (providerId !== DYNAMIC_PROVIDER_ID && !isDeepseekProvider && !isAccountExtension) || readonly;
     btnSave.addEventListener("click", async () => {
       const id = inpId.value.trim();
       const url = inpUrl.value.trim();
       const key = inpKey.value.trim();
       if (!id) { status.textContent = t("modelSwitcher.missingModelId", "Missing Model ID"); status.style.color = "rgb(220,80,80)"; return; }
-      if (!url) { status.textContent = t("modelSwitcher.missingBaseUrl", "Missing Base URL"); status.style.color = "rgb(220,80,80)"; return; }
+      if (!url && !isAccountExtension) { status.textContent = t("modelSwitcher.missingBaseUrl", "Missing Base URL"); status.style.color = "rgb(220,80,80)"; return; }
       const credentialAlreadyConfigured = !!(spec?.cfg?._credentialConfigured);
       if (
         providerId === DYNAMIC_PROVIDER_ID
@@ -1211,6 +1224,24 @@ export function installModelSwitcher() {
         cfg.model = modelName;
       }
 
+      if (isAccountExtension) {
+        btnSave.disabled = true;
+        try {
+          await updateExtensionModel({ profileId: selectedCfg._runtimeProfileId, config: cfg });
+          await refreshCatalog();
+          const item = catalog().find(x => x.providerId === providerId && x.id === id);
+          const active = getActive();
+          if (active?.providerId === providerId && active?.modelId === id)
+            setActive(providerId, id, item?.label || cfg.label || id, item || cfg);
+          try { window.zion?.events?.emit?.("models/configChanged", { providerId, modelId: id }); } catch {}
+          refresh();
+          closeEditor();
+        } catch (error) {
+          status.textContent = `保存失败：${error?.message || String(error)}`;
+          status.style.color = "rgb(220,80,80)";
+        } finally { btnSave.disabled = false; }
+        return;
+      }
       const saved = await upsertDynamicModel({ modelId: id, config: cfg });
       await refreshCatalog();
       try { window.zion?.events?.emit?.("models/configChanged", { providerId: DYNAMIC_PROVIDER_ID, modelId: id }); } catch {}

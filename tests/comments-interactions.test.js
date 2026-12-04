@@ -18,8 +18,11 @@ import {
   shouldContainCommentEditorWheel
 } from "../extensions/dev.comments/main.js";
 import { applyRoleNavigationSelection } from "../extensions/dev.roles/roles.js";
+import { createSelectionToolbarButton } from "../src/editor/extensions/selection-toolbar";
+import { installZionIcons } from "../src/ui/icons";
 
 const originalZion = window.zion;
+const originalIcons = window.zionIcons;
 
 function setScrollMetrics(element, { scrollHeight, clientHeight }) {
   Object.defineProperty(element, "scrollHeight", {
@@ -40,10 +43,11 @@ describe("comment editor interactions", () => {
     document.body.replaceChildren();
     localStorage.removeItem("zion.comments.threads.v1");
     window.zion = originalZion;
+    window.zionIcons = originalIcons;
     vi.unstubAllGlobals();
   });
 
-  it("mounts the comments launcher on the editor side and opens the auxiliary comments view", () => {
+  it("mounts the comments launcher on the editor side and toggles its own auxiliary view", () => {
     const state = new Map([
       ["ui.auxiliaryBar.visible", false],
       ["ui.auxiliaryBar.activeViewId", ""]
@@ -53,6 +57,7 @@ describe("comment editor interactions", () => {
       state.set("ui.auxiliaryBar.visible", true);
       state.set("ui.auxiliaryBar.activeViewId", id);
     });
+    const hide = vi.fn(() => state.set("ui.auxiliaryBar.visible", false));
     window.zion = {
       state: { get: (key) => state.get(key) },
       panels: {
@@ -62,7 +67,7 @@ describe("comment editor interactions", () => {
         getEditor: () => null,
         getEditorBySession: () => null
       },
-      auxiliaryBar: { activateView }
+      auxiliaryBar: { activateView, hide }
     };
 
     const panel = document.createElement("section");
@@ -77,18 +82,46 @@ describe("comment editor interactions", () => {
     panel.append(tabsBar, editorHeader, editorHost);
     document.body.appendChild(panel);
 
+    installZionIcons();
     const button = mountPanelCommentButton(panel);
 
     expect(button?.parentElement).toBe(editorHost);
     expect(tabsBar.querySelector("[data-zion-comments-panel-button]")).toBeNull();
     expect(editorHeader.querySelector("[data-zion-comments-panel-button]")).toBeNull();
-    expect(button?.querySelector(".codicon-comment-discussion")).toBeTruthy();
+    expect(button?.querySelector(".zion-icon-message-circle svg")).toBeTruthy();
 
     button?.click();
 
     expect(focus).toHaveBeenCalledWith("panel-1");
     expect(activateView).toHaveBeenCalledWith("dev.comments.panel");
     expect(button?.classList.contains("is-active")).toBe(true);
+    expect(button?.getAttribute("aria-label")).toBe("Hide comments");
+
+    button?.click();
+
+    expect(hide).toHaveBeenCalledOnce();
+    expect(button?.getAttribute("aria-pressed")).toBe("false");
+    expect(button?.getAttribute("aria-label")).toBe("Open comments");
+
+    state.set("ui.auxiliaryBar.visible", true);
+    state.set("ui.auxiliaryBar.activeViewId", "dev.agents.panel");
+    button?.click();
+    expect(activateView).toHaveBeenCalledTimes(2);
+    expect(hide).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the comment label alongside its selection toolbar icon", () => {
+    installZionIcons();
+    const run = vi.fn();
+    const button = createSelectionToolbarButton({
+      title: "创建评论", label: "评论", codicon: "comment-discussion", onClick: run
+    });
+    expect(button.textContent).toBe("评论");
+    expect(button.querySelector('[aria-hidden="true"]')).toBeTruthy();
+    expect(button.getAttribute("aria-label")).toBe("创建评论");
+    expect(button.querySelector(".zion-icon-message-circle svg")).toBeTruthy();
+    button.click();
+    expect(run).toHaveBeenCalledOnce();
   });
 
   it("moves to the document boundary without moving the outer comment list", () => {
@@ -281,7 +314,7 @@ describe("comment editor interactions", () => {
     expect(getCommentSummaryInsertionBoundary(messages, 1)).toBe(2);
   });
 
-  it("inserts a comment summary below the matching message and its tool result", () => {
+  it.each([false, true])("keeps the comment summary in context regardless of resolved state (%s)", (resolved) => {
     window.zion = {
       state: {
         get(key) {
@@ -308,7 +341,8 @@ describe("comment editor interactions", () => {
       from,
       to: from + anchorText.length,
       anchorText,
-      summary: "The tool result belongs to this comment."
+      summary: "The tool result belongs to this comment.",
+      resolved
     }]));
     editor.view.dispatch({ selection: { anchor: editor.view.state.doc.length } });
 

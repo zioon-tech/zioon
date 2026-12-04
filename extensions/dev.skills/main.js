@@ -1,8 +1,8 @@
-import { workbenchStorage as localStorage } from "../../src/runtime/workbench-space.ts";
-import { materializePluginSkills } from "./plugin-skills.js";
+import { workbenchStorage as localStorage, currentWorkbenchSpace } from "../../src/runtime/workbench-space.ts";
 import { canonicalSkillBundle } from "./skill-bundle.js";
+import { createAdcSkillFilesystem, createSkillSourceSelect } from "./adc-skill-filesystem.js";
 import {
-  runtimeDeviceServiceBaseUrl
+  readWorkbenchRuntimeConfig
 } from "../../src/runtime/workbench-runtime-config.ts";
 import {
   applySkillsSnapshotToState,
@@ -253,40 +253,19 @@ function ensureDefaults() {
 }
 
 function getLocalToolsBase() {
-  const runtimeBase = runtimeDeviceServiceBaseUrl("local-tools");
-  if (runtimeBase) return runtimeBase;
-  const state = getState();
-  const raw = (state && state.get("localTools.baseUrl")) || "http://127.0.0.1:8765";
-  return String(raw || "http://127.0.0.1:8765").replace(/\/$/, "");
+  const config = readWorkbenchRuntimeConfig();
+  if (config.mode === "browser") throw new Error("请先连接 Zioon Runtime。");
+  return config.baseUrl;
 }
 
 function usesRuntimeDeviceService() {
-  return !!runtimeDeviceServiceBaseUrl("local-tools");
+  return readWorkbenchRuntimeConfig().mode !== "browser";
 }
 
-let pluginSkillsRootPromise = null;
 const MAX_SYNCED_SKILL_FILES = 128;
 const MAX_SYNCED_SKILL_BYTES = 8 * 1024 * 1024;
 const MAX_SYNCED_SKILL_DOCUMENT_BYTES = 4 * 1024 * 1024;
 const MAX_SYNCED_SKILL_AUXILIARY_FILE_BYTES = 512 * 1024;
-
-function localToolsUrl(base, endpoint, {
-  path,
-  nodeId,
-  ...params
-} = {}) {
-  const url = new URL(`${String(base || "").replace(/\/+$/, "")}${endpoint}`,
-    globalThis.location?.href || "http://localhost/");
-  if (path != null) url.searchParams.set("path", String(path));
-  if (nodeId && nodeId !== SKILLS_LOCAL_RUNTIME_NODE_ID) {
-    url.searchParams.set("node_id", String(nodeId));
-  }
-  for (const [key, value] of Object.entries(params)) {
-    if (value == null || value === "") continue;
-    url.searchParams.set(key, String(value));
-  }
-  return url.toString();
-}
 
 function normalizedNodeId(value) {
   return String(value || "").trim();
@@ -456,15 +435,6 @@ function localHomeSources(sessions) {
     .filter((entry) => entry.home);
 }
 
-function pickLocalHomeSource(sessions) {
-  const local = localHomeSources(sessions);
-  const unique = new Map(local.map((entry) => [
-    `${entry.nodeId}\0${entry.home}`,
-    entry
-  ]));
-  return unique.size === 1 ? [...unique.values()][0] : null;
-}
-
 function sourceFromSessionsForPath(path, sessions) {
   const normalizedPath = normalizeSkillFsPath(path);
   const matches = localHomeSources(sessions)
@@ -504,7 +474,7 @@ async function resolvePathSource(base, configured, state = getState()) {
       nodeLabel: explicit.nodeLabel || expandedFromState.nodeLabel
     };
   }
-  if (explicit.nodeId && !explicit.path.startsWith("~")) return explicit;
+  if (explicit.nodeId) return explicit;
   const known = sourceFromKnownSkillPaths(explicit.path, state);
   if (known) return known;
   const stateSessionSource = sourceFromSessionsForPath(
@@ -512,20 +482,6 @@ async function resolvePathSource(base, configured, state = getState()) {
     stateSessions
   );
   if (stateSessionSource) return stateSessionSource;
-  try {
-    const response = await fetch(`${base}/sessions`, { method: "GET" });
-    const data = await response.json().catch(() => null);
-    if (response.ok) {
-      const expanded = expandSkillHomePath(
-        rawPath,
-        data?.sessions,
-        explicit.nodeId
-      );
-      if (expanded) explicit = expanded;
-      const source = sourceFromSessionsForPath(explicit.path, data?.sessions);
-      if (source) return source;
-    }
-  } catch {}
   return explicit;
 }
 
@@ -534,109 +490,9 @@ function isDeviceAccessApprovalError(error) {
     || /Device access approval required/i.test(String(error?.message || ""));
 }
 
-async function resolvePluginSkillsRoot() {
-  if (pluginSkillsRootPromise) return pluginSkillsRootPromise;
-  pluginSkillsRootPromise = (async () => {
-    const state = getState();
-    const base = getLocalToolsBase();
-    const configured = String(state?.get("skills.pluginRootPath") || "").trim();
-    if (configured && configured !== "~" && !configured.startsWith("~/")) {
-      const source = await resolvePathSource(base, { path: configured }, state);
-      return {
-        root: source.path,
-        nodeId: source.nodeId,
-        nodeLabel: source.nodeLabel
-      };
-    }
-    const pathSources = (Array.isArray(state?.get("skills.pathSources"))
-      ? state.get("skills.pathSources")
-      : [])
-      .map((entry) => ({
-        path: String(entry?.path || "").replace(/\/+$/, ""),
-        nodeId: normalizedNodeId(entry?.nodeId || entry?.node_id),
-        nodeLabel: String(entry?.nodeLabel || entry?.node_label || "")
-      }))
-      .filter((entry) => entry.path && entry.nodeId);
-    const uniquePathNodes = new Set(pathSources.map((entry) => entry.nodeId));
-    if (!configured && uniquePathNodes.size === 1) {
-      const defaultRoot = pathSources.find((entry) =>
-        /(?:^|\/)\.zion-next\/skills$/.test(entry.path)
-      );
-      if (defaultRoot) {
-        return {
-          root: `${defaultRoot.path}/.plugins`,
-          nodeId: defaultRoot.nodeId,
-          nodeLabel: defaultRoot.nodeLabel
-        };
-      }
-    }
-    let source = pickLocalHomeSource(state?.get("terminal.sessions"));
-    if (!source) {
-      const response = await fetch(`${base}/sessions`, { method: "GET" });
-      const data = await response.json().catch(() => null);
-      if (response.ok) source = pickLocalHomeSource(data?.sessions);
-    }
-    if (!source?.home) return null;
-    const suffix = configured.startsWith("~/") ? configured.slice(2) : ".zion-next/skills/.plugins";
-    return {
-      root: `${source.home.replace(/\/+$/, "")}/${suffix.replace(/^\/+/, "")}`,
-      nodeId: source.nodeId,
-      nodeLabel: source.nodeLabel
-    };
-  })();
-  try {
-    const result = await pluginSkillsRootPromise;
-    if (!result) pluginSkillsRootPromise = null;
-    return result;
-  } catch (error) {
-    pluginSkillsRootPromise = null;
-    throw error;
-  }
-}
-
 async function syncPluginSkills() {
-  const state = getState();
-  const manager = window.zion?.plugins;
-  if (!state || !manager || typeof manager.getEnabledPlugins !== "function") {
-    return {
-      entries: Array.isArray(state?.get("skills.pluginMaterialized"))
-        ? state.get("skills.pluginMaterialized")
-        : [],
-      ready: false
-    };
-  }
-  const previous = Array.isArray(state.get("skills.pluginMaterialized"))
-    ? state.get("skills.pluginMaterialized")
-    : [];
-  // Runtime already indexes its plugin contributions without a device host.
-  // Browser-side materialization would wake the account Sandbox just to scan.
-  if (usesRuntimeDeviceService()) return { entries: [], ready: false };
-  const location = await resolvePluginSkillsRoot();
-  if (!location?.root || (usesRuntimeDeviceService() && !location.nodeId)) {
-    return { entries: previous, ready: false };
-  }
-  const materialized = await materializePluginSkills({
-    base: getLocalToolsBase(),
-    root: location.root,
-    nodeId: location.nodeId,
-    previous,
-    plugins: manager.getEnabledPlugins()
-  });
-  state.set("skills.pluginMaterialized", materialized.map((entry) => ({
-    ...entry,
-    sourceNodeId: location.nodeId,
-    sourceNodeLabel: location.nodeLabel
-  })));
-  state.set("skills.pluginLastSync", Date.now());
-  return {
-    entries: materialized.map((entry) => ({
-      ...entry,
-      sourceNodeId: location.nodeId,
-      sourceNodeLabel: location.nodeLabel
-    })),
-    nodeId: location.nodeId,
-    ready: true
-  };
+  // Account plugins contribute skills through Runtime; no device writes.
+  return { entries: [], ready: false };
 }
 
 function getEnabledSet() {
@@ -652,81 +508,11 @@ function getCatalog() {
 }
 
 async function listDirEntries(base, dir, nodeId = "") {
-  const url = localToolsUrl(base, "/files/entries", {
-    path: dir,
-    nodeId,
-    max_depth: 1
-  });
-  const res = await fetch(url, { method: "GET", signal: AbortSignal.timeout(15_000) });
-  const j = await res.json().catch(() => null);
-  if (!res.ok) {
-    const error = new Error(j?.error || `Skill directory scan failed: ${res.status}`);
-    error.statusCode = res.status;
-    if (j?.code) error.code = String(j.code);
-    if (j?.requestId) error.requestId = String(j.requestId);
-    throw error;
-  }
-  const rootPath = String((j && j.path) ? j.path : dir).replace(/\/$/, "");
-  const raw = (j && typeof j === "object" && "results" in j) ? j.results : j;
-  const entries = [];
-  const seen = new Set();
-  const addEntry = (path, type) => {
-    const key = path + "|" + type;
-    if (seen.has(key)) return;
-    seen.add(key);
-    entries.push({ path, type });
-  };
-
-  if (Array.isArray(raw)) {
-    raw.forEach((it) => {
-      const p = String(it?.path || it?.full_path || it || "").trim();
-      if (!p) return;
-      const isDir = p.endsWith("/");
-      const type = String(it?.type || it?.kind || "").toLowerCase() || (isDir ? "dir" : "file");
-      addEntry(p.replace(/\/$/, ""), isDir || type === "directory" ? "dir" : type);
-    });
-    entries.nodeId = normalizedNodeId(j?.node_id || nodeId)
-      || SKILLS_LOCAL_RUNTIME_NODE_ID;
-    entries.nodeLabel = String(
-      j?.node_label
-      || (entries.nodeId === SKILLS_LOCAL_RUNTIME_NODE_ID ? "This Runtime" : "")
-    );
-    return entries;
-  }
-
-  if (typeof raw === "string") {
-    raw.split(/\r?\n/).forEach((ln) => {
-      if (!/^-\s+/.test(ln)) return;
-      const name = ln.replace(/^-\s+/, "").trim();
-      if (!name) return;
-      const isDir = /\/$/.test(name);
-      const cleanName = name.replace(/\/$/, "");
-      addEntry(`${rootPath}/${cleanName}`, isDir ? "dir" : "file");
-    });
-  }
-
-  entries.nodeId = normalizedNodeId(j?.node_id || nodeId)
-    || SKILLS_LOCAL_RUNTIME_NODE_ID;
-  entries.nodeLabel = String(
-    j?.node_label
-    || (entries.nodeId === SKILLS_LOCAL_RUNTIME_NODE_ID ? "This Runtime" : "")
-  );
-  return entries;
+  return base.list(dir, nodeId);
 }
 
 async function fileExists(base, path, nodeId = "") {
-  const url = localToolsUrl(base, "/files/read", {
-    path,
-    nodeId,
-    offset: 0,
-    limit: 1
-  });
-  const res = await fetch(url, { method: "GET", signal: AbortSignal.timeout(15_000) });
-  if (res.status === 404) return false;
-  if (!res.ok) throw new Error(`Skill file probe failed: ${res.status}`);
-  const json = await res.json().catch(() => null);
-  if (!json || json.error) throw new Error(json?.error || "Skill file probe returned invalid data");
-  return true;
+  return base.exists(path, nodeId);
 }
 
 async function readFile(base, path, {
@@ -734,15 +520,7 @@ async function readFile(base, path, {
   maxBytes = 0,
   nodeId = ""
 } = {}) {
-  const url = localToolsUrl(base, "/files/read", { path, nodeId });
-  const res = await fetch(url, { method: "GET", signal: AbortSignal.timeout(15_000) });
-  if (res.status === 404) throw new Error("Skill file disappeared during reading; rescan its source");
-  if (!res.ok) throw new Error(`Skill file read failed: ${res.status}`);
-  const contentLength = Number(res.headers.get("content-length")) || 0;
-  if (maxBytes > 0 && contentLength > maxBytes * 6 + 4096) throw new Error("Skill file exceeds its size limit");
-  const json = await res.json().catch(() => null);
-  if (!json || json.error || typeof json.content !== "string") throw new Error(json?.error || "Invalid Skill file response");
-  const text = String(json.content || "");
+  const text = await base.read(path, nodeId, maxBytes || MAX_SYNCED_SKILL_DOCUMENT_BYTES);
   if (
     maxBytes > 0
     && new globalThis.TextEncoder().encode(text).byteLength > maxBytes
@@ -796,12 +574,13 @@ async function readSkillBundle(base, skillRoot, nodeId) {
 }
 
 export async function cacheSkillBundleAtRuntime(skill, files, {
-  previous, runtimeBase = runtimeDeviceServiceBaseUrl("local-tools")?.replace(/\/v1\/device-services\/local-tools$/, ""),
-  fetchImpl = globalThis.fetch
+  previous, runtimeBase = getLocalToolsBase(),
+  fetchImpl = globalThis.fetch, assert = () => {}
 } = {}) {
   const body = String(files?.["SKILL.md"] || skill?.body || "");
   if (!body.trim()) return skill;
   const contentHash = await sha256Text(canonicalSkillBundle(files));
+  assert();
   if (previous?.bundleRef && previous.contentHash === contentHash
     && previous.id === skill.id && previous.sourceNodeId === skill.sourceNodeId
     && previous.sourcePath === skill.sourcePath) {
@@ -812,11 +591,12 @@ export async function cacheSkillBundleAtRuntime(skill, files, {
   if (!runtimeBase) return { ...skill, body, contentHash, files: Object.keys(files), runtimeCached: false };
   try {
     const response = await fetchImpl(`${runtimeBase}/v1/skills/bundle`, {
-      method: "POST", headers: { "content-type": "application/json" },
+      method: "POST", credentials: "include", headers: { "content-type": "application/json" },
       body: JSON.stringify({ skill: { ...skill, contentHash }, files }),
       signal: AbortSignal.timeout(120_000)
     });
     const payload = await response.json().catch(() => null);
+    assert();
     if (!response.ok || !payload?.skill?.bundleRef) {
       throw new Error(payload?.error || `Runtime Skill cache failed: ${response.status}`);
     }
@@ -905,28 +685,10 @@ async function buildPluginSkillCatalog(entries, base) {
   return catalog;
 }
 
-async function scanAllSkillsWhileLocked(state) {
-  const base = getLocalToolsBase();
-  const runtimeBase = usesRuntimeDeviceService() ? base.replace(/\/v1\/device-services\/local-tools$/, "") : null;
+export async function scanSkillSources(state, base) {
+  const runtimeBase = getLocalToolsBase();
   let paths = state.get("skills.paths") || [];
-  if (!Array.isArray(paths) || paths.length === 0) {
-    try {
-      const response = await fetch(`${base}/sessions`, { method: "GET" });
-      const data = await response.json().catch(() => null);
-      const source = response.ok
-        ? pickLocalHomeSource(data?.sessions)
-        : null;
-      if (source?.home) {
-        paths = [`${source.home}/.zion-next/skills`];
-        state.set("skills.paths", paths);
-        rememberPathSource(state, {
-          path: paths[0],
-          nodeId: source.nodeId,
-          nodeLabel: source.nodeLabel
-        });
-      }
-    } catch {}
-  }
+  const configuredAtStart = JSON.stringify(state.get("skills.pathSources") || []);
   let pluginEntries = [];
   let pluginSourceNodeId = "";
   let pluginMaterializationReady = false;
@@ -972,13 +734,11 @@ async function scanAllSkillsWhileLocked(state) {
     const dir = configured.path;
     if (!dir) continue;
     resolvedConfiguredPaths.push(configured);
-    if (configured.nodeId) {
-      rememberPathSource(state, configured);
-    } else if (usesRuntimeDeviceService()) {
+    if (!configured.nodeId) {
       scanWarnings.push({
         path: dir,
         code: "source-node-unresolved",
-        message: "Unable to resolve a source Node for this Skill directory"
+        message: "请重新选择此技能所在的设备目录"
       });
       continue;
     }
@@ -989,7 +749,6 @@ async function scanAllSkillsWhileLocked(state) {
       const nodeLabel = String(entries.nodeLabel || configured.nodeLabel || nodeId);
       configured.nodeId = nodeId;
       configured.nodeLabel = nodeLabel;
-      rememberPathSource(state, { path: dir, nodeId, nodeLabel });
       const existing = scannedByNode.get(nodeId);
       const source = existing ? { ...existing, paths: [...existing.paths], catalog: [...existing.catalog] } : {
         nodeId,
@@ -999,13 +758,16 @@ async function scanAllSkillsWhileLocked(state) {
         catalog: []
       };
       source.paths.push(dir);
-      for (const entry of entries) {
+      const roots = await fileExists(base, `${dir}/SKILL.md`, nodeId)
+        ? [{ path: dir, type: "dir" }] : entries;
+      for (const entry of roots) {
         if (!entry || entry.type !== "dir") continue;
         const skillDir = String(entry.path || "").replace(/\/$/, "");
         if (!skillDir) continue;
         const skillMd = `${skillDir}/SKILL.md`;
         if (!(await fileExists(base, skillMd, nodeId))) continue;
         const files = await readSkillBundle(base, skillDir, nodeId);
+        base.assert();
         const body = String(files["SKILL.md"] || "");
         if (!body) continue;
         const meta = parseSkillFrontMatter(body.slice(0, 6144));
@@ -1029,7 +791,7 @@ async function scanAllSkillsWhileLocked(state) {
           sourceFile: skillMd,
           syncedAt: source.syncedAt,
           body
-        }, files, { runtimeBase, previous: (state.get("skills.sources") || [])
+        }, files, { runtimeBase, assert: base.assert, previous: (state.get("skills.sources") || [])
           .find((source) => source.nodeId === nodeId)?.catalog
           .find((skill) => skill.id === id && skill.sourcePath === skillDir) }));
       }
@@ -1068,7 +830,9 @@ async function scanAllSkillsWhileLocked(state) {
   }
 
   if (skillsDisposed) return getCatalog();
-  if (getLocalToolsBase() !== base || JSON.stringify(state.get("skills.paths")) !== JSON.stringify(paths)) {
+  base.assert();
+  if (getLocalToolsBase() !== runtimeBase || JSON.stringify(state.get("skills.paths")) !== JSON.stringify(paths)
+    || JSON.stringify(state.get("skills.pathSources") || []) !== configuredAtStart) {
     clearTimeout(pathScanTimer);
     pathScanTimer = setTimeout(() => {
       pathScanTimer = 0;
@@ -1082,6 +846,9 @@ async function scanAllSkillsWhileLocked(state) {
         .replace(/\/+$/, ""))
       .filter(Boolean)
   );
+  for (const source of resolvedConfiguredPaths) {
+    if (source.nodeId) rememberPathSource(state, source);
+  }
   state.set("skills.pathSources", (
     Array.isArray(state.get("skills.pathSources"))
       ? state.get("skills.pathSources")
@@ -1149,8 +916,10 @@ async function scanAllSkills() {
   const state = getState();
   if (!state) return [];
   lastFilesystemScanAt = Date.now();
-  const run = scanAllSkillsWhileLocked(state);
+  const filesystem = createAdcSkillFilesystem();
+  const run = scanSkillSources(state, filesystem);
   skillsScanPromise = run.finally(() => {
+    filesystem.dispose();
     if (skillsScanPromise) {
       skillsScanPromise = null;
       saveSnapshotSoon();
@@ -1548,27 +1317,37 @@ function showModal(title, content) {
 
 export async function loadSkillBody(skill) {
   if (skill?.body) return String(skill.body);
-  const base = getLocalToolsBase();
-  const runtimeFile = String(skill?.runtimeFile || "");
-  if (runtimeFile) {
-    const content = await readFile(base, runtimeFile, {
-      headOnly: false,
-      maxBytes: MAX_SYNCED_SKILL_DOCUMENT_BYTES,
-      nodeId: skill?.runtimeNodeId
-    });
-    if (content) return content;
+  if (skill?.bundleRef && skill?.contentHash) {
+    const identity = () => JSON.stringify([currentWorkbenchSpace(),
+      getState()?.get("adc.connectionIdentity"), getLocalToolsBase()]);
+    const snapshot = identity();
+    const url = new URL(`${getLocalToolsBase()}/v1/skills/file`);
+    url.searchParams.set("name", skill.id);
+    url.searchParams.set("file", "SKILL.md");
+    url.searchParams.set("content_hash", skill.contentHash);
+    const response = await fetch(url, { credentials: "include", signal: AbortSignal.timeout(15_000) });
+    const value = await response.json().catch(() => null);
+    if (snapshot !== identity()) {
+      throw new Error("账户已变化，请重新打开技能。");
+    }
+    if (!response.ok || value?.attachment?.contentHash !== skill.contentHash
+      || typeof value?.attachment?.content !== "string") throw new Error(value?.error || "技能缓存已变化，请重新扫描。");
+    return value.attachment.content;
   }
-  const file = skill && (skill.sourceFile || skill.file
-    || (skill.path ? `${skill.path}/SKILL.md` : ""));
-  if (file) {
-    const content = await readFile(base, file, {
-      headOnly: false,
-      maxBytes: MAX_SYNCED_SKILL_DOCUMENT_BYTES,
-      nodeId: skill?.sourceNodeId
-    });
-    if (content) return content;
-  }
-  return String(skill?.body || "");
+  const base = createAdcSkillFilesystem();
+  try {
+    const file = skill && (skill.sourceFile || skill.file
+      || (skill.path ? `${skill.path}/SKILL.md` : ""));
+    if (file) {
+      const content = await readFile(base, file, {
+        headOnly: false,
+        maxBytes: MAX_SYNCED_SKILL_DOCUMENT_BYTES,
+        nodeId: skill?.sourceNodeId
+      });
+      if (content) return content;
+    }
+    return String(skill?.body || "");
+  } finally { base.dispose(); }
 }
 
 function renderSkillsList(container) {
@@ -1714,7 +1493,9 @@ function renderPathsList(container) {
     Object.assign(row.style, { display: "flex", gap: "6px", alignItems: "center", marginBottom: "4px" });
 
     const label = document.createElement("div");
-    label.textContent = String(p);
+    const source = pathSourceFor(p, state);
+    label.textContent = `${source.nodeLabel ? `${source.nodeLabel} · ` : ""}${p}`;
+    label.title = label.textContent;
     Object.assign(label.style, {
       flex: "1",
       fontSize: "10px",
@@ -1749,6 +1530,12 @@ function renderPathsList(container) {
     row.appendChild(del);
     container.appendChild(row);
   });
+  for (const warning of state.get("skills.scanWarnings") || []) {
+    const message = document.createElement("div");
+    message.textContent = `${warning.path}：${warning.message}（保留上次成功扫描的技能）`;
+    Object.assign(message.style, { fontSize: "11px", color: "var(--muted)", margin: "6px 0" });
+    container.appendChild(message);
+  }
 }
 
 function openSkillsPanel() {
@@ -1863,6 +1650,7 @@ function openSkillsPanel() {
       async () => {
         await window.zion.commands.executeCommand("skills.scanNow");
         renderSkillsList(skillsList);
+        renderPathsList(pathsList);
         refreshStats();
       }
     )
@@ -1950,6 +1738,9 @@ function openSkillsPanel() {
     fontSize: "11px",
     fontFamily: "inherit"
   });
+  const sourceSelect = createSkillSourceSelect(input);
+  inputRow.style.flexWrap = "wrap";
+  sourceSelect.element.style.flex = "1 1 100%";
   const addBtn = createButton(
     "Add",
     {
@@ -1963,16 +1754,21 @@ function openSkillsPanel() {
       fontSize: "11px"
     },
     () => {
-      const p = String(input.value || "").trim();
-      if (!p) return;
+      let source;
+      try { source = sourceSelect.source(); input.setCustomValidity(""); }
+      catch (error) { input.setCustomValidity(error.message); input.reportValidity(); return; }
+      const p = source.path;
+      rememberPathSource(state, source);
       const paths = state.get("skills.paths") || [];
       const next = Array.isArray(paths) ? paths.slice() : [];
       if (!next.includes(p)) next.push(p);
       state.set("skills.paths", next);
       input.value = "";
       renderPathsList(pathsList);
+      void scanAllSkills().catch(error => console.warn("[skills] source scan failed", error));
     }
   );
+  inputRow.appendChild(sourceSelect.element);
   inputRow.appendChild(input);
   inputRow.appendChild(addBtn);
   pathsDetails.appendChild(inputRow);
@@ -2281,19 +2077,27 @@ export async function activate(ctx) {
           input.className = "sk-cfg-input";
           input.type = "text";
           input.placeholder = "/path/to/skills/directory";
+          const sourceSelect = createSkillSourceSelect(input);
+          addRow.style.flexWrap = "wrap";
+          sourceSelect.element.style.flex = "1 1 100%";
           const addBtn = document.createElement("button");
           addBtn.className = "sk-cfg-btn";
           addBtn.textContent = t("settings.add", "添加");
           addBtn.onclick = () => {
-            const v = input.value.trim();
-            if (!v) return;
+            let source;
+            try { source = sourceSelect.source(); input.setCustomValidity(""); }
+            catch (error) { input.setCustomValidity(error.message); input.reportValidity(); return; }
+            const v = source.path;
+            rememberPathSource(st, source);
             const current = st.get("skills.paths") || [];
             if (!current.includes(v)) {
               st.set("skills.paths", [...current, v]);
             }
             input.value = "";
             refreshPaths();
+            void scanAllSkills().catch(error => console.warn("[skills] source scan failed", error));
           };
+          addRow.appendChild(sourceSelect.element);
           addRow.appendChild(input);
           addRow.appendChild(addBtn);
           pathsSection.appendChild(addRow);

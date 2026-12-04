@@ -24,7 +24,7 @@ describe("sessions tag split header", () => {
 
   it("keeps comments and sessions on distinct activity icons", () => {
     const commentsIcon = createZionIconFromCodicon("comment-discussion");
-    expect(commentsIcon.classList.contains("codicon-comment-discussion")).toBe(true);
+    expect(commentsIcon.dataset.zionIcon).toBe("message-circle");
 
     const remoteIcon = createZionIconFromCodicon("remote");
     expect(remoteIcon.classList.contains("codicon-remote")).toBe(true);

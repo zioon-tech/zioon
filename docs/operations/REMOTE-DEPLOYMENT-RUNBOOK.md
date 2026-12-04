@@ -156,7 +156,7 @@ working directory: /opt/zion-next
 database: /var/lib/zion-next/PostgreSQL database
 workbench dist: /var/lib/zion-next/workbench-dist
 runtime plugins: dev.session-manager,dev.skills,dev.tools,dev.plugins,
-                 dev.terminal-manager,dev.identity,dev.memory,dev.agents,
+                 dev.terminal-manager,dev.identity,dev.agents,
                  dev.scheduler,dev.langchain-chat,dev.mail,dev.context-compression
 engine: openai
 tool mode: node

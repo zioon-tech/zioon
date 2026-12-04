@@ -145,6 +145,11 @@ export class PostgresAccountStore {
         await client.query(await readFile(migration004, "utf8"));
         await client.query("INSERT INTO account_schema_migrations (version, applied_at) VALUES (4, $1)", [this.now()]);
       }
+      const appliedAdc = await client.query("SELECT 1 FROM account_schema_migrations WHERE version = 2026112602");
+      if (!appliedAdc.rowCount) {
+        await client.query(await readFile(join(moduleDirectory, "postgres/migrations/2026112602_adc_project_delegation.sql"), "utf8"));
+        await client.query("INSERT INTO account_schema_migrations (version, applied_at) VALUES (2026112602, $1)", [this.now()]);
+      }
       await client.query("COMMIT");
     } catch (error) {
       await client.query("ROLLBACK");
@@ -955,7 +960,7 @@ export class PostgresAccountStore {
     return result.rowCount > 0;
   }
 
-  async setDelegation(sourceId, principal, binding) {
+  async setDelegation(sourceId, principal, binding, target = null) {
     const grant = await this.validateGrant(principal);
     if (grant.principal.kind !== "service" || grant.sourceId !== sourceId) {
       throw accountError(403, "invalid_task_delegation");
@@ -975,18 +980,18 @@ export class PostgresAccountStore {
         );
       }
       await client.query(
-        `INSERT INTO account_delegations (space_id, source_id, grant_id, binding)
-         VALUES ($1, $2, $3, $4)
+        `INSERT INTO account_delegations (space_id, source_id, grant_id, binding, target_json)
+         VALUES ($1, $2, $3, $4, $5::jsonb)
          ON CONFLICT (space_id, source_id) DO UPDATE SET
-           grant_id = EXCLUDED.grant_id, binding = EXCLUDED.binding`,
-        [principal.spaceId, sourceId, principal.grantId, binding]
+           grant_id = EXCLUDED.grant_id, binding = EXCLUDED.binding, target_json = EXCLUDED.target_json`,
+        [principal.spaceId, sourceId, principal.grantId, binding, target ? JSON.stringify(target) : null]
       );
     });
   }
 
   async getDelegation(sourceId, spaceId = "") {
     const result = await this.pool.query(
-      `SELECT d.space_id, d.binding, g.id, g.user_id
+      `SELECT d.space_id, d.binding, d.target_json, g.id, g.user_id
        FROM account_delegations d
        JOIN account_run_grants g ON g.id = d.grant_id
        WHERE ${spaceId ? "d.space_id = $1 AND d.source_id = $2" : "d.source_id = $1"}
@@ -1000,6 +1005,7 @@ export class PostgresAccountStore {
     const row = result.rows[0];
     return row ? {
       binding: row.binding,
+      ...(row.target_json ? { target: row.target_json } : {}),
       principal: {
         version: 1,
         kind: "service",

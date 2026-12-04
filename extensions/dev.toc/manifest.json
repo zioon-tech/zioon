@@ -38,6 +38,12 @@
           "categoryKey": "dev.toc.category.toc"
         },
         {
+          "id": "toc.copy",
+          "title": "Copy TOC (Markdown)",
+          "titleKey": "dev.toc.cmd.copy",
+          "categoryKey": "dev.toc.category.toc"
+        },
+        {
           "id": "toc.insert",
           "title": "Insert TOC (Markdown)",
           "titleKey": "dev.toc.cmd.insert",
@@ -77,6 +83,7 @@
     "activationEvents": [
       "onStartupFinished",
       "onCommand:toc.show",
+      "onCommand:toc.copy",
       "onCommand:toc.insert",
       "onCommand:toc.toggleGroupByRole"
     ],

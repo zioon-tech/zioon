@@ -68,6 +68,10 @@ const I18N_MESSAGES = {
 export function createConversationSearchController(ctx, host, options = {}) {
 let searchExtension = null;
 let isSearchVisible = false;
+let searchEditor = null;
+function getSearchEditor() {
+  return searchEditor || host.window.activeEditor;
+}
 function t(key, fallback, values) {
   if (options.translate) return options.translate(key, fallback, values);
   const fullKey = `${I18N_NS}.${key}`;
@@ -80,6 +84,7 @@ function t(key, fallback, values) {
 
 function buildSearchDecorations(view) {
   if (!host?.state?.get?.('searchReplace.visible')) return Decoration.none;
+  if (getSearchEditor()?.getView?.() !== view) return Decoration.none;
   const query = host?.state?.get?.('searchReplace.query') || '';
   if (!query) return Decoration.none;
 
@@ -112,7 +117,7 @@ const searchHighlightExtension = ViewPlugin.fromClass(class {
 
 function refreshSearchHighlights() {
   try {
-    host?.window?.activeEditor?.getView?.()?.dispatch({});
+    getSearchEditor()?.getView?.()?.dispatch({});
   } catch {}
 }
 
@@ -189,6 +194,11 @@ function install() {
 function showSearchPanel(withReplace = false) {
   const editor = host.window.activeEditor;
   if (!editor) return;
+  const previousEditor = searchEditor;
+  searchEditor = editor;
+  if (previousEditor && previousEditor !== editor) {
+    try { previousEditor.getView?.()?.dispatch({}); } catch {}
+  }
   
   // 获取当前选区文本作为搜索词
   const selection = editor.getSelection();
@@ -227,30 +237,30 @@ function hideSearchPanel() {
   refreshSearchHighlights();
   
   // 焦点回到编辑器
-  const editor = host.window.activeEditor;
+  const editor = getSearchEditor();
   editor?.focus();
 }
 
 function findNext() {
   // 通过执行 CM6 的搜索命令
-  host.commands.executeCommand('findNext');
+  host.commands.executeCommand('findNext', getSearchEditor());
   updateSearch();
 }
 
 function findPrevious() {
-  host.commands.executeCommand('findPrev');
+  host.commands.executeCommand('findPrev', getSearchEditor());
   updateSearch();
 }
 
 function selectAllMatches() {
-  host.commands.executeCommand('selectMatches');
+  host.commands.executeCommand('selectMatches', getSearchEditor());
   updateSearch();
 }
 
 function replaceCurrent() {
   if (options.readOnly) return;
   // 在替换前将 replace 同步到 CM6 的 SearchQuery
-  const editor = host.window.activeEditor;
+  const editor = getSearchEditor();
   const before = editor?.getValue?.() ?? '';
   if (searchPanel) {
     const query = host.state.get('searchReplace.query') || '';
@@ -264,9 +274,9 @@ function replaceCurrent() {
       caseSensitive,
       wholeWord,
       regexp: regex
-    });
+    }, editor);
   }
-  host.commands.executeCommand('replaceNext');
+  host.commands.executeCommand('replaceNext', editor);
   // 简单反馈：如果内容发生变化，提示“Replaced 1”
   const after = editor?.getValue?.() ?? '';
   if (after !== before) {
@@ -285,7 +295,7 @@ function replaceAll() {
     const regex = !!(queryControl('#regex')?.checked);
 
     // 统计替换总数（基于当前内容与选项）
-    const ed = host.window.activeEditor;
+    const ed = getSearchEditor();
     const text = ed?.getValue?.() || '';
     try {
       const ranges = __computeMatches(text, query, { caseSensitive, wholeWord, regex });
@@ -298,16 +308,16 @@ function replaceAll() {
       caseSensitive,
       wholeWord,
       regexp: regex
-    });
+    }, ed);
   }
-  host.commands.executeCommand('replaceAll');
+  host.commands.executeCommand('replaceAll', getSearchEditor());
   __showSearchStatus(t('ui.replaced', 'Replaced {count}', { count }));
 }
 
 function updateSearchPanelVisibility() {
   // 当编辑器失去焦点时隐藏搜索面板
   if (isSearchVisible) {
-    const editor = host.window.activeEditor;
+    const editor = getSearchEditor();
     if (!editor) {
       hideSearchPanel();
     }
@@ -319,10 +329,10 @@ let searchPanel = null;
 
 function getSearchPanelHost() {
   try {
-    const editor = host.window.activeEditor;
+    const editor = getSearchEditor();
     const view = editor?.getView?.();
     const editorDom = view?.dom || null;
-    const editorHost = editorDom?.closest?.('.zion-editor-host');
+    const editorHost = editorDom?.closest?.('.zion-editor-host, .zion-comments-editor');
     if (editorHost && editorHost instanceof HTMLElement) return editorHost;
   } catch {}
   try {
@@ -563,7 +573,7 @@ function updateSearch() {
   const caseSensitive = !!(queryControl('#case-sensitive')?.checked);
   const wholeWord = !!(queryControl('#whole-word')?.checked);
   const regex = !!(queryControl('#regex')?.checked);
-  const ed = host.window.activeEditor;
+  const ed = getSearchEditor();
 
   host.state.set('searchReplace.replace', replaceVal);
 
@@ -573,7 +583,7 @@ function updateSearch() {
     caseSensitive,
     wholeWord,
     regexp: regex
-  });
+  }, ed);
   refreshSearchHighlights();
 
   const text = ed?.getValue?.() || '';
@@ -651,6 +661,7 @@ return {
     if (__srStatusTimer) clearTimeout(__srStatusTimer);
     searchPanel?.remove();
     searchPanel = null;
+    searchEditor = null;
     for (const item of ctx.subscriptions.splice(0).reverse()) item?.dispose?.();
   }
 };

@@ -1,38 +1,17 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { homedir, hostname } from "node:os";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import process from "node:process";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { DEFAULT_INTERACTION_PROFILE_ID } from "./interaction-profile-store.mjs";
 import { runChatCli } from "./chat-cli.mjs";
-import { boundedFetch, followCliRun } from "./cli-run-follow.mjs";
+import { normalizeExecutionTarget, ExecutionResourcesClient } from "../../../packages/runtime-client/src/execution-resources.mjs";
+import { boundedFetch, followCliRun, cliJson } from "./cli-run-follow.mjs";
 import { createActivity, createAnswerRenderer, printAuthStatus, printList, safeText, terminalTheme } from "./cli-terminal.mjs";
 import { friendlyCliError } from "./cli-chat-shell.mjs";
 import { EXTENSIONS_USAGE, LOCAL_EXTENSION_ACTIONS, parseExtensionsArgs, runExtensionsCli } from "./extensions-cli.mjs";
-import {
-  LOCAL_TOOLS_TOOL_DEFINITIONS,
-  LocalToolsDeviceHost
-} from "../../../packages/local-tools-client/src/index.mjs";
-import {
-  DEVICE_PROTOCOL_VERSION
-} from "../../../packages/node-protocol/src/index.mjs";
-import {
-  DeviceConnector,
-  exchangeDevicePairing
-} from "../../device-connector/src/device-connector.mjs";
-import {
-  createDeviceCredentialStore,
-  deviceCredentialKey
-} from "../../device-connector/src/device-credential-store.mjs";
-import {
-  defaultDeviceProjectId,
-  defaultDeviceResourceId,
-  ensureDeviceTerminalSessions,
-  normalizeLocalToolsUrl,
-  resolveDeviceWorkspaceRoot
-} from "../../device-connector/src/device-setup.mjs";
 import { createCliCredentialStore } from "./cli-credential-store.mjs";
 import {
   loginWithOAuthDeviceFlow
@@ -89,7 +68,15 @@ Commands:
   auth logout [profile]        Delete the profile credential
   extensions <action>          Create, upload and manage account extensions
   share <action>               Share models, conversations and folders by link
-  device connect               Run this CLI as an outbound Device Tool Host
+  device connect               Show migration instructions for the retired connector
+  resource list|discover       List registered ADC workspaces or discover devices
+  resource register            Register --node-id and --root
+  resource state <id>          Set --state active|draining|disabled with --revision
+  resource inspect <id>        Show pending work and retirement blockers
+  resource legacy-drain <id>   Map --node-id --root --instance-id and set --state
+  resource dry-run <id>        Validate admission without executing a tool
+  resource delegate <id>       Read Agent credential from --credential-file
+  resource revoke <id>         Revoke a service delegation
 
 Options:
   --url <url>                  Runtime URL (default http://127.0.0.1:8766)
@@ -102,6 +89,7 @@ Options:
   --profile <id>              Runtime interaction profile
   --model-profile <id>        Runtime model profile
   --project <id>              Device-routed project
+  --resource-binding <id>     Registered execution workspace
   --preset <preset>           read-only, workspace-write, trusted-automation
   --tool <name[,name...]>      Allowed tool; repeatable
   --file-root <path>          Allowed file root; repeatable
@@ -113,14 +101,7 @@ Options:
   --input-file <path>         JSON response for the waiting Hook
   --limit <count>             List result limit
   --after <sequence>          Resume an event stream after a sequence
-  --local-tools-url <url>     local-tools endpoint for device connect
   --node-id <id>              Stable Device node id
-  --resource-id <id>          Device workspace resource id
-  --workspace-root <path>     Device workspace root
-  --terminal-sessions <ids>   Device terminal Session ids
-  --pairing-code <code>       One-time Resource Device pairing code
-  --pairing-id <id>           QR pairing identifier
-  --pairing-secret <secret>   QR pairing secret
   --help                      Show this help
 `;
 
@@ -135,6 +116,8 @@ const VALUE_OPTIONS = new Set([
   "--interaction-profile",
   "--model-profile",
   "--project",
+  "--resource-binding",
+  "--stage", "--state", "--revision", "--label", "--credential-file", "--capability", "--instance-id",
   "--preset",
   "--tool",
   "--file-root",
@@ -322,177 +305,13 @@ export function resolveRuntimeCliTarget({
   };
 }
 
-function deviceNodeId(value) {
-  const normalized = String(value || "")
-    .toLowerCase()
-    .replace(/[^a-z0-9._:-]+/g, "-")
-    .replace(/^-+|-+$/g, "");
-  return `node:${normalized || "local"}`;
-}
-
-export async function createCliDeviceHost({
-  argv = [],
-  runtimeUrl,
-  environment = process.env,
-  output = process.stdout,
-  fetchImpl = globalThis.fetch,
-  toolHost = null,
-  deviceCredentialStore = null,
-  createConnector = (options) => new DeviceConnector(options)
-} = {}) {
-  const machineName = hostname();
-  const workspaceRoot = resolveDeviceWorkspaceRoot({
-    configured: readArg(
-      argv,
-      "--workspace-root",
-      environment.ZION_NODE_WORKSPACE_ROOT || ""
-    ),
-    initialCwd: environment.INIT_CWD || "",
-    cwd: process.cwd()
-  });
-  const projectId = readArg(
-    argv,
-    "--project",
-    readArg(
-      argv,
-      "--project-id",
-      environment.ZION_NODE_PROJECT_ID
-        || defaultDeviceProjectId(workspaceRoot)
-    )
-  );
-  const resourceId = readArg(
-    argv,
-    "--resource-id",
-    environment.ZION_NODE_RESOURCE_ID
-      || defaultDeviceResourceId(projectId)
-  );
-  let terminalSessionIds = readListArgs(argv, "--terminal-sessions");
-  if (!terminalSessionIds.length) {
-    terminalSessionIds.push(...readListArgs(argv, "--terminal-session"));
-  }
-  if (!terminalSessionIds.length) {
-    terminalSessionIds.push(...String(
-      environment.ZION_NODE_TERMINAL_SESSION_IDS || ""
-    ).split(",").map((value) => value.trim()).filter(Boolean));
-  }
-  const localToolsUrl = normalizeLocalToolsUrl(readArg(
-    argv,
-    "--local-tools-url",
-    environment.ZION_LOCAL_TOOLS_URL || "http://127.0.0.1:8765"
-  ));
-  terminalSessionIds = await ensureDeviceTerminalSessions({
-    localToolsUrl,
-    workspaceRoot,
-    sessionIds: terminalSessionIds,
-    fetchImpl
-  });
-  const host = toolHost || new LocalToolsDeviceHost({
-    baseUrl: localToolsUrl,
-    resourceBindings: {
-      [resourceId]: {
-        root: workspaceRoot,
-        allowedTerminalSessionIds: terminalSessionIds
-      }
-    }
-  });
-  await host.assertHealthy?.();
-  const nodeId = readArg(
-    argv,
-    "--node-id",
-    environment.ZION_NODE_ID || deviceNodeId(machineName)
-  );
-  const credentialStore = deviceCredentialStore || createDeviceCredentialStore();
-  const credentialKey = deviceCredentialKey(runtimeUrl, nodeId);
-  let token = String(environment.ZION_DEVICE_TOKEN || "").trim();
-  if (!token) {
-    const stored = await credentialStore.get(credentialKey);
-    if (
-      stored?.credential
-      && Number(stored.expiresAt || 0) > Date.now()
-    ) {
-      token = String(stored.credential);
-    }
-  }
-  if (!token) {
-    const pairingId = readArg(
-      argv,
-      "--pairing-id",
-      environment.ZION_DEVICE_PAIRING_ID || ""
-    );
-    const pairingSecret = readArg(
-      argv,
-      "--pairing-secret",
-      environment.ZION_DEVICE_PAIRING_SECRET || ""
-    );
-    const pairingCode = readArg(
-      argv,
-      "--pairing-code",
-      environment.ZION_DEVICE_PAIRING_CODE || ""
-    );
-    if ((!pairingId || !pairingSecret) && !pairingCode) {
-      throw new Error(
-        "Device credential is unavailable; provide ZION_DEVICE_TOKEN or "
-        + "--pairing-code"
-      );
-    }
-    const paired = await exchangeDevicePairing({
-      runtimeUrl,
-      pairingId,
-      secret: pairingSecret,
-      userCode: pairingCode,
-      device: {
-        deviceId: nodeId,
-        label: machineName,
-        platform: process.platform
-      },
-      fetchImpl
-    });
-    token = paired.credential;
-    await credentialStore.set(credentialKey, {
-      credential: token,
-      credentialId: paired.credentialId,
-      expiresAt: paired.expiresAt,
-      deviceId: nodeId,
-      runtimeUrl
-    });
-  }
-  const connector = createConnector({
-    runtimeUrl,
-    token,
-    registration: {
-      protocolVersion: DEVICE_PROTOCOL_VERSION,
-      nodeId,
-      instanceId: `instance:${randomUUID()}`,
-      label: machineName,
-      platform: process.platform,
-      capabilities: LOCAL_TOOLS_TOOL_DEFINITIONS.map((tool) => ({
-        name: tool.name,
-        version: "1",
-        risk: ["write", "edit"].includes(tool.name)
-          ? "write"
-          : tool.name === "sendMail"
-            ? "external-effect"
-            : ["Bash", "mcpCall"].includes(tool.name)
-              ? "execute"
-              : "read",
-        description: tool.description,
-        inputSchema: tool.inputSchema,
-        hostKind: "local-tools"
-      })),
-      resources: [{
-        resourceId,
-        kind: "workspace",
-        projectId,
-        label: projectId
-      }]
-    },
-    toolHost: host,
-    logger({ level, nodeId: sourceNodeId, message }) {
-      output.write(`[device:${sourceNodeId}] ${level}: ${message}\n`);
-    }
-  });
-  const snapshot = await connector.start();
-  return { connector, snapshot, nodeId, runtimeUrl, localToolsUrl };
+export async function createCliDeviceHost() {
+  throw Object.assign(new Error(
+    "The legacy Zioon device connector is retired. Install/connect ADC using its public device CLI, "
+    + "then use `zioon resource discover` and `zioon resource register --node-id <id> --root <root-id>` "
+    + "or select the directory in Workbench. Zioon device extensions are prepared through ADC; "
+    + "do not start local-tools or Plugin Host."
+  ), { code: "device_connector_migration_required", statusCode: 410 });
 }
 
 export function createRuntimeControlClient({
@@ -890,38 +709,7 @@ export async function runRuntimeCli({
   if (command === "device") {
     const action = positionals[0] || "connect";
     if (action !== "connect") throw new Error(`Unknown device action: ${action}`);
-    const host = await createCliDeviceHost({
-      argv: args,
-      runtimeUrl: baseUrl,
-      environment,
-      output,
-      fetchImpl
-    });
-    if (jsonl) {
-      writeRecord(output, {
-        type: "device.connected",
-        nodeId: host.nodeId,
-        runtimeUrl: host.runtimeUrl,
-        localToolsUrl: host.localToolsUrl,
-        snapshot: host.snapshot
-      });
-    } else {
-      output.write(
-        `Device ${host.nodeId} connected to ${host.runtimeUrl} `
-        + `(local-tools=${host.localToolsUrl})\n`
-      );
-    }
-    let stopping = false;
-    const stop = () => {
-      if (stopping) return;
-      stopping = true;
-      void host.connector.stop().finally(() => {
-        process.exitCode = 0;
-      });
-    };
-    process.once("SIGINT", stop);
-    process.once("SIGTERM", stop);
-    return host;
+    return createCliDeviceHost();
   }
 
   const requestHeaders = await resolveRuntimeCliHeaders(target, { credentialStore, fetchImpl });
@@ -955,6 +743,44 @@ export async function runRuntimeCli({
     parsed: extensions, output, baseUrl, fetchImpl, headers: requestHeaders, signal,
     controlClient: client, defaultProfile: DEFAULT_INTERACTION_PROFILE_ID
   });
+  if (command === "resource") {
+    const request = boundedFetch(fetchImpl, requestHeaders);
+    const resources = new ExecutionResourcesClient(async (path, options = {}) => cliJson(await request(
+      `${baseUrl.replace(/\/+$/, "")}${path}`, { ...options, signal,
+        ...(options.body ? { headers: { "content-type": "application/json" }, body: JSON.stringify(options.body) } : {}) })));
+    const [action = "list", id] = positionals;
+    const revision = () => {
+      const raw = readArg(args, "--revision");
+      if (!/^\d+$/.test(raw)) throw new Error("resource mutation requires --revision from resource list");
+      return Number(raw);
+    };
+    let result;
+    if (action === "list") result = await resources.list();
+    else if (action === "discover") result = await resources.discover();
+    else if (action === "register") result = await resources.register({ provider: "adc",
+      providerNodeId: readArg(args, "--node-id"), rootId: readArg(args, "--root"), label: readArg(args, "--label") });
+    else if (!id) throw new Error(`resource ${action} requires an id`);
+    else if (action === "state") result = await resources.update(id,
+      { state: readArg(args, "--state"), expectedRevision: revision() });
+    else if (action === "inspect") result = await resources.inspect(id);
+    else if (action === "legacy-drain") result = await resources.legacyDrain(id, {
+      nodeId: readArg(args, "--node-id"), resourceId: readArg(args, "--root", ""),
+      instanceId: readArg(args, "--instance-id"), state: readArg(args, "--state"),
+      expectedRevision: revision()
+    });
+    else if (action === "dry-run") result = await resources.dryRun(id, readArg(args, "--capability", "tools"));
+    else if (action === "delegate") {
+      const file = readArg(args, "--credential-file");
+      if (!file) throw new Error("resource delegate requires --credential-file");
+      const credential = readFileSync(file, "utf8").trim();
+      if (!credential || credential.length > 16_384) throw new Error("Invalid credential file");
+      result = await resources.delegate(id, { credential, expectedRevision: revision() });
+    } else if (action === "revoke") result = await resources.revokeDelegation(id);
+    else throw new Error(`Unknown resource action: ${action}`);
+    if (jsonl) writeRecord(output, { type: "resource.result", result });
+    else printHumanValue(output, result);
+    return result;
+  }
 
   if (command === "run") {
     const prompt = readArg(args, "--prompt", positionals.join(" ")).trim();
@@ -985,6 +811,7 @@ export async function runRuntimeCli({
     }
     const accepted = await client.createRun({
       prompt,
+      ...(readArg(args, "--resource-binding") ? { target: normalizeExecutionTarget({ resourceBindingId: readArg(args, "--resource-binding") }) } : {}),
       title: readArg(args, "--title", prompt.slice(0, 80)),
       ...(profile ? { interactionProfileId: profile } : {}),
       ...(sessionId ? { sessionId } : {}),

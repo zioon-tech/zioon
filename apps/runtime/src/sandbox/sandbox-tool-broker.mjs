@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { normalizeToolExecution } from "../../../../packages/plugin-sdk/src/tool-execution.mjs";
-import { fingerprint } from "../../../../packages/sandbox/src/provider.mjs";
+import { fingerprint } from "../../../../packages/sandbox/src/fingerprint.mjs";
 import { canonicalSandboxPath, sandboxPathWithinRoots } from "../../../../packages/sandbox/src/paths.mjs";
 import {
   LOCAL_TOOLS_TOOL_DEFINITIONS,
@@ -10,6 +10,7 @@ import {
 } from "../../../../packages/local-tools-client/src/index.mjs";
 import { workspaceFileCommand } from "./workspace-file-command.mjs";
 import { unknownToolOutcomeResult } from "../tool-invocation-lifecycle.mjs";
+import { sandboxFileReference, fileReferenceSource } from "../../../../packages/runtime-client/src/file-reference.mjs";
 
 export const LEGACY_SANDBOX_TOOL_DEFINITIONS = [
   {
@@ -37,7 +38,8 @@ export const SANDBOX_TOOL_DEFINITIONS = LOCAL_TOOLS_TOOL_DEFINITIONS
   .filter((tool) => FILE_TOOLS.has(tool.name) || tool.name === "Bash")
   .map((tool) => ({
     ...tool, hostKinds: ["managed-node"],
-    description: `${tool.description} The default target is this account's managed cloud workspace; node_id can select an authorized Node. No host fallback.`,
+    description: `${tool.description} The default target is this account's managed cloud workspace; node_id can select an authorized Node. No host fallback.${tool.name === "Bash"
+      ? ' To register an output file, print one line ZIOON_ARTIFACT:{"path":"/workspace/output.png","mediaType":"image/png"}. The broker verifies the file in this execution workspace.' : ""}`,
     inputSchema: {
       ...tool.inputSchema,
       properties: {
@@ -166,6 +168,7 @@ export class SandboxToolBroker {
     if (current?.active) state = "executing";
     else if (changed || snapshot?.active) state = current?.instance?.state || "not_created";
     return {
+      accountId: binding.accountId,
       workspaceId: binding.workspaceId,
       sandboxId: state === "not_created" ? null : current?.instance?.handle.sandboxId || current?.active?.handle?.sandboxId || null,
       state, epoch: Number(current?.epoch || 0),
@@ -545,6 +548,10 @@ export class SandboxToolBroker {
         }, 2000);
         heartbeat.unref();
         executionSignal.throwIfCancelled();
+        if (args._file_reference?.storage === "instance"
+          && (args._file_reference.sandboxId !== handle.sandboxId || args._file_reference.epoch !== scope.epoch)) {
+          throw Object.assign(denied("file_instance_expired"), { outcomeKnown: true });
+        }
         // Revocation during creation/resume still applies before dispatch.
         const currentAuthorization = await this.authorizeInvocation(invocation);
         if (FILE_TOOLS.has(name) && !sandboxPathWithinRoots(args.path, currentAuthorization.policy.fileRoots)) {
@@ -597,7 +604,7 @@ export class SandboxToolBroker {
                 onStarted: (identity) => tx.execution(identity),
                 timeoutMs: args.timeout || (name === "Bash" ? LOCAL_TOOLS_BASH_DEFAULT_TIMEOUT_MS : 60000),
                 internal: name !== "Bash",
-                maxOutputBytes: args._plugin_data
+                maxOutputBytes: args._file_bytes ? 8 * 1024 * 1024 : args._plugin_data
                   ? MAX_FILE_BYTES + 512 * 1024
                   : 1024 * 1024
               });
@@ -614,6 +621,50 @@ export class SandboxToolBroker {
           executionTarget: { workspaceId: binding.workspaceId, sandboxId: handle.sandboxId, epoch: scope.epoch },
           ...(output.exitCode !== 0 ? { error: output.stderr, failureCode: "tool_error", retryable: false } : {})
         };
+        if (!executionSignal.cancelled) {
+          const location = { accountId: binding.accountId, workspaceId: binding.workspaceId,
+            sandboxId: handle.sandboxId, epoch: scope.epoch };
+          const workspaceReference = sandboxFileReference(location, "/workspace");
+          result.executionContext = { provider: "sandbox", sourceId: fileReferenceSource(workspaceReference),
+            sandboxWorkspace: { ...location, rootPath: "/workspace" } };
+          if (result.ok && !operation && FILE_TOOLS.has(name)) {
+            try {
+              const payload = JSON.parse(output.stdout);
+              const reference = sandboxFileReference(location, payload.path);
+              if (reference && ["read", "write", "edit"].includes(name)) result.fileReference = reference;
+            } catch { /* Unstructured output cannot establish a file location. */ }
+          }
+          if (result.ok && !operation && name === "Bash") {
+            const artifacts = [];
+            for (const line of String(output.stdout || "").split("\n").filter(line => line.startsWith("ZIOON_ARTIFACT:")).slice(0, 16)) {
+              try {
+                const descriptor = JSON.parse(line.slice("ZIOON_ARTIFACT:".length));
+                canonicalSandboxPath(descriptor.path);
+                if (!sandboxPathWithinRoots(descriptor.path, currentAuthorization.policy.fileRoots)) continue;
+                const stat = await this.provider.exec(handle, scope, {
+                  command: workspaceFileCommand("read", { path: descriptor.path, _file_stat: true },
+                    { fileRoots: currentAuthorization.policy.fileRoots }),
+                  execution: { id: randomUUID() }, signal: executionSignal, internal: true,
+                  timeoutMs: 60000, maxOutputBytes: 16384, onStarted: identity => tx.execution(identity)
+                });
+                if (stat.exitCode !== 0) continue;
+                const info = JSON.parse(stat.stdout), reference = sandboxFileReference(location, info.path);
+                if (!reference || info.kind !== "file") continue;
+                artifacts.push({ schemaVersion: 1, id: `${invocation.invocationId}:artifact:bash:${artifacts.length}`,
+                  runId: invocation.runId, invocationId: invocation.invocationId, toolCallId: invocation.toolCall.id,
+                  toolName: requestedName, kind: "file", uri: reference.path, fileReference: reference,
+                  mediaType: info.media_type || "application/octet-stream", createdAt: this.now(),
+                  metadata: { size: info.size, version: info.content_hash } });
+              } catch (error) {
+                executionSignal.throwIfCancelled();
+                // A marker alone does not prove a file exists; leave it unregistered.
+              }
+            }
+            if (artifacts.length) {
+              result.artifacts = artifacts; result.artifactIds = artifacts.map(artifact => artifact.id);
+            }
+          }
+        }
       } catch (error) {
         if (error?.outcomeKnown === true || !active.dispatched) {
           result = {

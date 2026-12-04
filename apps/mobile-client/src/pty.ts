@@ -1,4 +1,6 @@
 import { runtimeBaseUrl } from "./api";
+import { mobileAdcWorkspace } from "./adc-workspace";
+import type { TerminalSession } from "./types";
 
 const ICE_SERVERS: RTCIceServer[] = [
   { urls: "stun:stun.l.google.com:19302" },
@@ -8,7 +10,7 @@ const ICE_SERVERS: RTCIceServer[] = [
 const SERVICE_BASE = `${runtimeBaseUrl}/v1/device-services/local-tools`;
 
 export type PtyTransportStatus = {
-  transport: "connecting" | "webrtc" | "relay" | "ws" | "disconnected";
+  transport: "connecting" | "webrtc" | "relay" | "ws" | "adc" | "disconnected";
   phase?: string;
   fallbackReason?: string;
   roundTripTimeMs?: number;
@@ -566,7 +568,22 @@ export function connectPty(
   sessionId: string,
   cols = 80,
   rows = 24,
+  session?: TerminalSession,
 ): PtyConnection {
+  if (sessionId.startsWith("adc-terminal-")) {
+    if (!session?.workspaceSessionId || !session.terminalId || !session.generation)
+      throw new Error("ADC terminal reference is unavailable.");
+    const browser = mobileAdcWorkspace();
+    const handle = browser.connectTerminal(session, cols, rows);
+    let notify = (_status: PtyTransportStatus) => {};
+    const ready = handle.ready.then(() => { notify({ transport: "adc", phase: "connected" }); });
+    return {
+      ...handle, ready,
+      onData(handler) { handle.onData(handler); return () => handle.onData(() => {}); },
+      onTransportChange(handler) { notify = handler; handler({ transport: "connecting", phase: "adc" }); return () => { notify = () => {}; }; },
+      dispose() { handle.dispose(); }
+    };
+  }
   let active: TransportConnection | null = null;
   let attempt: TransportConnection | null = null;
   let disposed = false;

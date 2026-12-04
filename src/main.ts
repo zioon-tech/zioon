@@ -15,11 +15,12 @@ import { markWorkbenchStage } from "./runtime/workbench-performance";
 import { HttpPluginInstaller } from "./plugin/http-installer";
 import { syncDevelopmentPlugins } from "./plugin/development-sync";
 import { syncAccountPlugins } from "./plugin/account-sync";
+import { createAccountPluginCatalog } from "./plugin/account-catalog.mjs";
 import type { PluginInfo } from "./plugin/types";
 import {
   EXTERNALIZED_BUILTIN_PLUGIN_IDS,
-  externalizedPluginIdForDevSession,
-  resolveExternalizedPluginServiceBaseUrl,
+  RETIRED_BUILTIN_PLUGIN_IDS,
+  canAdoptApplicationPlugin,
   syncExternalizedBuiltinPlugins
 } from "./plugin/externalized";
 import { notificationManager } from "./notification/manager";
@@ -27,19 +28,17 @@ import { initWorkbench } from "./ui/workbench/workbench";
 import { auxiliaryBarRuntime } from "./ui/workbench/runtime";
 import { initCommandPalette } from "./ui/workbench/commandPalette";
 import { installZionIcons, zionIconHtml } from "./ui/icons";
-import { mountEditorHeaderOutlineButton, mountEditorHeaderSplitMenu } from "./ui/editor-header";
+import { mountEditorHeaderOutlineButton, mountEditorHeaderPathNavigation, mountEditorHeaderSplitMenu, renderEditorHeaderPath } from "./ui/editor-header";
 import { mountEditorHeaderMenu, type EditorHeaderMenuItem } from "./ui/editor-header-menu";
 import { editorCoreMenuItems } from "./ui/editor-display-contributions.js";
 import { reconcileKeyedElements } from "./ui/keyed-elements";
 import { createRunLogViewDefinition } from "./ui/run-log-view";
-import {
-  DEFAULT_PLUGIN_SERVICE_BASE_URL,
-  initServiceBaseUrlConfig
-} from "./settings/serviceBaseUrl";
 import { registerRemoteAccessSettings } from "./settings/RemoteAccessSettings";
 import { registerAccountSettings } from "./settings/AccountSettings";
 import { createEditorAppearancePage } from "./settings/editor-appearance";
 import { PanelManager, SessionSync, createPanelDomShell } from "./panel";
+import { movePanelTab } from "./panel/tab-move";
+import { captureEditorViewport, capturePersistedEditorViewport, cancelEditorViewportRestore, restoreEditorViewport, restorePersistedEditorViewport, type EditorViewportState, type PersistedEditorViewportState } from "./editor/viewport-state";
 import { createChatAnnotationsApi } from "./chat/annotations";
 import { parseMessages } from "./chat/doc";
 import { SessionRuntime } from "./session/runtime";
@@ -47,6 +46,7 @@ import { publishSessionDerivedTagSource, removeSessionDerivedTagSource } from ".
 import { createThemeManager } from "./theme/themeManager";
 import { createI18nManager } from "./i18n/i18nManager";
 import { ensureWorkbenchRuntimeAccess } from "./runtime/workbench-access";
+import { finishWorkbenchAdcOAuthCallback } from "./runtime/workbench-adc-oauth-callback.mjs";
 import { accountCan } from "../packages/account-ui/src/client";
 import { workbenchStorage as localStorage, workbenchSessionTitle } from "./runtime/workbench-space";
 import { mountSharingWorkbench } from "./ui/workbench/SharingWorkbench";
@@ -54,7 +54,7 @@ import { mountEditorParticipants } from "./ui/workbench/EditorParticipants";
 import { mountSharedDocument } from "./ui/workbench/SharedDocument";
 import {
   readWorkbenchRuntimeConfig,
-  runtimeDeviceServiceBaseUrl
+  probeWorkbenchRuntime
 } from "./runtime/workbench-runtime-config";
 import {
   runtimeHostedPluginActivationAllowed
@@ -498,12 +498,12 @@ function mountCurrentSessionPath(pathEl: HTMLElement, panelId?: string | null) {
     return { node: found, parent };
   };
 
-  const computePath = (sessionId: string): string => {
+  const computePath = (sessionId: string): string[] => {
     const treeFromState = window.zion.state.get<any>("sessions.treeMem");
     const tree = treeFromState && treeFromState.type === "folder" ? treeFromState : safeParse<any>(localStorage.getItem("zion.sessions.tree"), null);
     const meta = window.zion.state.get<any>(`sessions.meta.${sessionId}`);
     const sessionTitle = workbenchSessionTitle(sessionId, meta);
-    if (!tree) return sessionTitle;
+    if (!tree) return [sessionTitle];
 
     const parts: string[] = [sessionTitle];
     let curId: string | null = sessionId;
@@ -516,7 +516,7 @@ function mountCurrentSessionPath(pathEl: HTMLElement, panelId?: string | null) {
       curId = parent.id;
     }
 
-    return parts.join(" / ");
+    return parts;
   };
 
   const computeTitle = (sessionId: string): string => {
@@ -565,21 +565,20 @@ function mountCurrentSessionPath(pathEl: HTMLElement, panelId?: string | null) {
     if (isFilePanelTabId(activeTabId)) {
       setSessionActionsVisible(true);
       const p = computeFilePath(activeTabId || "");
-      pathEl.textContent = p;
+      // File paths already use separators; session/folder titles stay intact.
+      const parts = p.split(/[/\\]/).filter(Boolean);
+      renderEditorHeaderPath(pathEl, parts.length ? parts : [p]);
       pathEl.title = p;
       return;
     }
     const id = resolveSessionId();
     if (!id) {
       setSessionActionsVisible(false);
-      pathEl.textContent = "";
-      pathEl.title = "";
+      renderEditorHeaderPath(pathEl, []);
       return;
     }
     setSessionActionsVisible(true);
-    const p = computePath(id);
-    pathEl.textContent = p;
-    pathEl.title = p;
+    renderEditorHeaderPath(pathEl, computePath(id));
   };
 
   const startInlineRename = () => {
@@ -589,6 +588,8 @@ function mountCurrentSessionPath(pathEl: HTMLElement, panelId?: string | null) {
     inlineRenaming = true;
     const originalTitle = computeTitle(id);
     pathEl.classList.add("is-renaming");
+    pathEl.removeAttribute("role");
+    pathEl.tabIndex = -1;
     pathEl.title = "Enter 保存，Esc 取消";
     pathEl.textContent = "";
 
@@ -646,12 +647,11 @@ function mountCurrentSessionPath(pathEl: HTMLElement, panelId?: string | null) {
   } catch {}
 
   try {
-    pathEl.onclick = () => {
-      if (inlineRenaming) return;
+    mountEditorHeaderPathNavigation(pathEl, () => {
       try {
         window.zion.commands.executeCommand("zion.sessions.toggleSidebar");
       } catch {}
-    };
+    });
   } catch {}
 
   try {
@@ -1866,7 +1866,10 @@ function mountPanelSessionTabsBar(
   containerEl: HTMLElement,
   panelId: string,
   panelManager: PanelManager,
-  opts?: { onTabRemovedFromPanel?: (panelId: string, tabId: string) => void }
+  opts?: {
+    onTabRemovedFromPanel?: (panelId: string, tabId: string) => void;
+    captureTabViewport?: (panelId: string, tabId: string) => EditorViewportState | null;
+  }
 ) {
   try {
     const lifecycleController = new AbortController();
@@ -2203,9 +2206,11 @@ function mountPanelSessionTabsBar(
 
     const metaDisposables = new Map<string, Disposable>();
     const runDisposables = new Map<string, Disposable>();
-    let dropTargetId: string | null = null;
-    let dropPosition: "before" | "after" | null = null;
-    let panelDropSide: PanelDropSide | null = null;
+    const insertionMarker = document.createElement("div");
+    insertionMarker.className = "zion-panel-tab-insertion-marker";
+    insertionMarker.hidden = true;
+    insertionMarker.setAttribute("aria-hidden", "true");
+    viewport.appendChild(insertionMarker);
     let lastDragEndAt = 0;
     let tabStripScrollLeft = 0;
     let lastTabClickAt = 0;
@@ -2325,18 +2330,26 @@ function mountPanelSessionTabsBar(
       return true;
     };
     const clearDropIndicators = () => {
-      if (!root) return;
-      root.classList.remove("is-drop-target");
       hidePanelDropPreview();
-      try {
-        root.querySelectorAll(".zion-editor-session-tab.is-drop-before, .zion-editor-session-tab.is-drop-after").forEach((node) => {
-          node.classList.remove("is-drop-before");
-          node.classList.remove("is-drop-after");
-        });
-      } catch {}
-      dropTargetId = null;
-      dropPosition = null;
-      panelDropSide = null;
+      document.querySelectorAll<HTMLElement>(".zion-panel-tab-insertion-marker").forEach((marker) => {
+        marker.hidden = true;
+      });
+    };
+    const getTabInsertion = (ev: DragEvent, drag: PanelTabDragState) => {
+      const tabs = Array.from(root!.querySelectorAll<HTMLElement>(".zion-editor-session-tab"))
+        .filter(tab => drag.sourcePanelId !== panelId || tab.dataset.sessionId !== drag.tabId);
+      for (const tab of tabs) {
+        const rect = tab.getBoundingClientRect();
+        if (ev.clientX < rect.left + rect.width / 2) {
+          return { tabId: tab.dataset.sessionId!, position: "before" as const, x: rect.left };
+        }
+      }
+      const last = tabs[tabs.length - 1];
+      return {
+        tabId: last?.dataset.sessionId || null,
+        position: "after" as const,
+        x: last ? last.getBoundingClientRect().right : viewport!.getBoundingClientRect().left
+      };
     };
     const readDragState = (ev?: DragEvent | null): PanelTabDragState | null => {
       if (panelTabDragState) return panelTabDragState;
@@ -2362,12 +2375,12 @@ function mountPanelSessionTabsBar(
         if (isFilePanelTabId(tabId)) {
           return (window.zion.panels as any)?.openTab?.(targetPanelId, tabId, {
             focus: opts?.focus !== false
-          }) !== false;
+          });
         }
         return window.zion.panels?.openSession?.(targetPanelId, tabId, {
           focus: opts?.focus !== false,
           forceReload: !!opts?.forceReload
-        }) !== false;
+        }) ?? false;
       } catch {
         return false;
       }
@@ -2377,73 +2390,25 @@ function mountPanelSessionTabsBar(
       tabId: string,
       targetPanelId: string,
       targetTabId: string | null,
-      position: "before" | "after"
+      position: "before" | "after",
+      viewport?: EditorViewportState | null
     ) => {
-      const sourcePanel = panelManager.getPanel(sourcePanelId);
-      const targetPanel = panelManager.getPanel(targetPanelId);
-      if (!sourcePanel || !targetPanel) return;
-      const fromIndex = sourcePanel.tabs.findIndex((tab) => tab.id === tabId);
-      if (fromIndex === -1) return;
-
-      if (sourcePanelId === targetPanelId) {
-        if (!targetTabId || targetTabId === tabId) return;
-        const nextTabs = sourcePanel.tabs.filter((tab) => tab.id !== tabId);
-        const targetIndex = nextTabs.findIndex((tab) => tab.id === targetTabId);
-        if (targetIndex === -1) return;
-        const insertIndex = position === "before" ? targetIndex : targetIndex + 1;
-        nextTabs.splice(insertIndex, 0, sourcePanel.tabs[fromIndex]);
-        sourcePanel.tabs = nextTabs;
-        emitTabsChanged(sourcePanelId);
-        syncActivePanelTabsState(sourcePanelId);
-        return;
-      }
-
-      const movingTab = sourcePanel.tabs[fromIndex];
-      const targetTabs = targetPanel.tabs.filter((tab) => tab.id !== tabId);
-      let insertIndex = targetTabs.length;
-      if (targetTabId) {
-        const targetIndex = targetTabs.findIndex((tab) => tab.id === targetTabId);
-        if (targetIndex !== -1) insertIndex = position === "before" ? targetIndex : targetIndex + 1;
-      }
-      insertIndex = Math.max(0, Math.min(insertIndex, targetTabs.length));
-      targetTabs.splice(insertIndex, 0, movingTab);
-      targetPanel.tabs = targetTabs;
-      emitTabsChanged(targetPanelId);
-
-      if (sourcePanel.tabs.length <= 1) {
-        if (panelManager.listPanels().length > 1) {
-          panelManager.closePanel(sourcePanelId);
-        } else {
-          try { opts?.onTabRemovedFromPanel?.(sourcePanelId, tabId); } catch {}
-          sourcePanel.tabs = [];
-          sourcePanel.activeTabId = null;
-          emitTabsChanged(sourcePanelId);
-          syncActivePanelTabsState(sourcePanelId);
-        }
-      } else {
-        const nextTabs = sourcePanel.tabs.filter((tab) => tab.id !== tabId);
-        const wasSourceActive = sourcePanel.activeTabId === tabId;
-        const nextSourceId = wasSourceActive
-          ? pickPreviousVisitedPanelTab(sourcePanelId, tabId, nextTabs, fromIndex)
-          : null;
-        sourcePanel.tabs = nextTabs;
-        try { opts?.onTabRemovedFromPanel?.(sourcePanelId, tabId); } catch {}
-        if (wasSourceActive) {
-          if (nextSourceId) {
-            try {
-              window.zion.panels?.openSession?.(sourcePanelId, nextSourceId, { focus: false, forceReload: true });
-            } catch {}
-          }
-        }
-        emitTabsChanged(sourcePanelId);
-        syncActivePanelTabsState(sourcePanelId);
-      }
-
-      focusAndActivatePanelTab(targetPanelId, tabId, { focus: true, forceReload: true });
+      movePanelTab({
+        manager: panelManager, sourcePanelId, tabId, targetPanelId, targetTabId, position, viewport,
+        captureViewport: (pid, sid) => opts?.captureTabViewport?.(pid, sid)
+          ?? captureEditorViewport(window.zion.panels?.getEditorBySession?.(pid, sid)?.getView?.()),
+        getView: (pid, sid) => window.zion.panels?.getEditorBySession?.(pid, sid)?.getView?.(),
+        openTab: (pid, sid, focus) => focusAndActivatePanelTab(pid, sid, { focus }),
+        removeSlot: (pid, sid) => opts?.onTabRemovedFromPanel?.(pid, sid),
+        tabsChanged: emitTabsChanged,
+        syncTabs: syncActivePanelTabsState,
+        pickNextTab: pickPreviousVisitedPanelTab
+      });
     };
     const finishPanelTabDrag = () => {
       lastDragEndAt = Date.now();
       panelTabDragState = null;
+      clearDropIndicators();
       try {
         document.querySelectorAll(".zion-editor-session-tab.is-dragging").forEach((node) => {
           node.classList.remove("is-dragging");
@@ -2462,10 +2427,12 @@ function mountPanelSessionTabsBar(
           moveTabBetweenPanels(drag.sourcePanelId, drag.tabId, targetPanelId, targetTabId, position);
           return;
         }
+        const viewport = opts?.captureTabViewport?.(drag.sourcePanelId, drag.tabId)
+          ?? captureEditorViewport(window.zion.panels?.getEditorBySession?.(drag.sourcePanelId, drag.tabId)?.getView?.());
         const created = panelManager.splitPanelAt(targetPanelId, side, { seedFromSource: false });
         const createdPanelId = created?.id || null;
         if (!createdPanelId) return;
-        moveTabBetweenPanels(drag.sourcePanelId, drag.tabId, createdPanelId, null, "after");
+        moveTabBetweenPanels(drag.sourcePanelId, drag.tabId, createdPanelId, null, "after", viewport);
       } finally {
         finishPanelTabDrag();
       }
@@ -2479,16 +2446,15 @@ function mountPanelSessionTabsBar(
         const drag = readDragState(ev);
         if (!drag) return;
         const target = ev.target as HTMLElement | null;
-        if (target && panelRootEl.querySelector("[data-zion-panel-session-tabs='1']")?.contains(target)) return;
+        if (target && containerEl.contains(target)) return;
         try {
           ev.preventDefault();
           if (ev.dataTransfer) ev.dataTransfer.dropEffect = "move";
         } catch {}
         const rect = panelRootEl.getBoundingClientRect();
         const side = getPanelDropSideFromPoint(rect, ev.clientX, ev.clientY);
-        panelDropSide = side;
+        clearDropIndicators();
         showPanelDropPreview(rect, side);
-        root?.classList.remove("is-drop-target");
       };
       panelRootEl.ondragleave = (e) => {
         const next = e.relatedTarget as Node | null;
@@ -2498,13 +2464,13 @@ function mountPanelSessionTabsBar(
       panelRootEl.ondrop = (e) => {
         const ev = e as DragEvent;
         const target = ev.target as HTMLElement | null;
-        if (target && panelRootEl.querySelector("[data-zion-panel-session-tabs='1']")?.contains(target)) return;
+        if (target && containerEl.contains(target)) return;
         try {
           ev.preventDefault();
           ev.stopPropagation();
         } catch {}
         const drag = readDragState(ev);
-        const side = panelDropSide || "center";
+        const side = getPanelDropSideFromPoint(panelRootEl.getBoundingClientRect(), ev.clientX, ev.clientY);
         clearDropIndicators();
         if (!drag) return;
         performPanelDrop(drag, panelId, side);
@@ -2639,6 +2605,7 @@ function mountPanelSessionTabsBar(
       const tabEl = getEventTabElement(target);
       const tabId = tabEl?.dataset.sessionId || "";
       if (!tabEl || !tabId) return;
+      clearDropIndicators();
       panelTabDragState = { sourcePanelId: panelId, tabId };
       try {
         tabEl.classList.add("is-dragging");
@@ -2652,55 +2619,38 @@ function mountPanelSessionTabsBar(
       finishPanelTabDrag();
       clearDropIndicators();
     };
-    root.ondragover = (e) => {
+    containerEl.addEventListener("dragover", (e) => {
       const ev = e as DragEvent;
       const drag = readDragState(ev);
       if (!drag) return;
-      const targetTabEl = getEventTabElement(ev.target);
-      const targetTabId = targetTabEl?.dataset.sessionId || "";
-      if (targetTabEl && targetTabId) {
-        if (drag.sourcePanelId === panelId && drag.tabId === targetTabId) return;
-        try {
-          ev.preventDefault();
-          if (ev.dataTransfer) ev.dataTransfer.dropEffect = "move";
-        } catch {}
-        root!.classList.remove("is-drop-target");
-        const rect = targetTabEl.getBoundingClientRect();
-        const pos: "before" | "after" = ev.clientX < rect.left + rect.width / 2 ? "before" : "after";
-        if (dropTargetId !== targetTabId || dropPosition !== pos) {
-          clearDropIndicators();
-          dropTargetId = targetTabId;
-          dropPosition = pos;
-          targetTabEl.classList.toggle("is-drop-before", pos === "before");
-          targetTabEl.classList.toggle("is-drop-after", pos === "after");
-        }
-        return;
-      }
       try {
         ev.preventDefault();
+        ev.stopPropagation();
         if (ev.dataTransfer) ev.dataTransfer.dropEffect = "move";
       } catch {}
       clearDropIndicators();
-      root!.classList.add("is-drop-target");
-    };
-    root.ondragleave = (e) => {
+      const insertion = getTabInsertion(ev, drag);
+      const rect = viewport!.getBoundingClientRect();
+      insertionMarker.style.left = `${Math.max(1, Math.min(rect.width - 2, insertion.x - rect.left))}px`;
+      insertionMarker.hidden = false;
+    }, { signal: lifecycleSignal });
+    containerEl.addEventListener("dragleave", (e) => {
       const next = e.relatedTarget as Node | null;
-      if (next && root?.contains(next)) return;
+      if (next && containerEl.contains(next)) return;
       clearDropIndicators();
-    };
-    root.ondrop = (e) => {
+    }, { signal: lifecycleSignal });
+    containerEl.addEventListener("drop", (e) => {
       const ev = e as DragEvent;
-      const targetTabId = getEventTabId(ev.target);
+      const drag = readDragState(ev);
+      if (!drag) return;
+      const insertion = getTabInsertion(ev, drag);
       try {
         ev.preventDefault();
         ev.stopPropagation();
       } catch {}
-      const drag = readDragState(ev);
-      const pos = dropPosition || "after";
       clearDropIndicators();
-      if (!drag) return;
-      performPanelDrop(drag, panelId, "center", targetTabId || null, pos);
-    };
+      performPanelDrop(drag, panelId, "center", insertion.tabId, insertion.position);
+    }, { signal: lifecycleSignal });
     try {
       if (viewport && !viewport.dataset.zionPanelTabsWheelBound) {
         viewport.dataset.zionPanelTabsWheelBound = "1";
@@ -3047,6 +2997,7 @@ function mountPanelSessionTabsBar(
       if (disposed) return;
       disposed = true;
       lifecycleController.abort();
+      insertionMarker.remove();
       if (renderFrame) cancelAnimationFrame(renderFrame);
       try { (containerEl as any).__zionPanelTabsResizeObserver?.disconnect?.(); } catch {}
       for (const disposable of metaDisposables.values()) {
@@ -3369,7 +3320,13 @@ async function bootstrap() {
   let suspendSessionCurrentSync = false;
   let restoringPanelWorkspace = false;
   let panelUserInteraction = 0;
-  const notePanelInteraction = () => { panelUserInteraction++; };
+  const panelInteractions = new Map<string, number>();
+  const initialRestoreInteractions = new Map<string, number>();
+  const notePanelInteraction = (event: Event) => {
+    panelUserInteraction++;
+    const panelId = (event.target as Element | null)?.closest?.("[data-panel-id]")?.getAttribute("data-panel-id");
+    if (panelId) panelInteractions.set(panelId, (panelInteractions.get(panelId) || 0) + 1);
+  };
   for (const type of ["pointerdown", "wheel", "keydown", "touchstart"]) {
     editorAreaEl.addEventListener(type, notePanelInteraction, { capture: true, passive: true });
   }
@@ -3381,6 +3338,7 @@ async function bootstrap() {
     proxy: any;
     hostEl: HTMLElement;
     loaded: boolean;
+    viewport?: EditorViewportState | null;
   };
   type FilePanelSlot = {
     panelId: string;
@@ -3419,11 +3377,32 @@ async function bootstrap() {
     }
     return slots;
   };
+  const captureTabViewport = (panelId: string, sessionId: string) => {
+    const slot = panelEditorSlots.get(panelId)?.get(sessionId);
+    return slot?.hostEl.style.display === "none" && slot.viewport
+      ? slot.viewport : captureEditorViewport(slot?.core.view);
+  };
+  const hideEditorSlot = (slot: EditorSlot) => {
+    if (slot.hostEl.style.display !== "none") {
+      slot.viewport = captureEditorViewport(slot.core.view);
+      cancelEditorViewportRestore(slot.core.view);
+    }
+    slot.hostEl.style.display = "none";
+  };
   const showOnlyEditorSlot = (panelId: string, sessionId: string) => {
     try { panelManager.getPanel(panelId)?.rootEl.classList.remove("is-empty-session"); } catch {}
     const slots = getPanelSlots(panelId);
     for (const [sid, slot] of slots.entries()) {
-      slot.hostEl.style.display = sid === sessionId ? "" : "none";
+      if (sid !== sessionId) {
+        hideEditorSlot(slot);
+      } else {
+        const wasHidden = slot.hostEl.style.display === "none";
+        slot.hostEl.style.display = "";
+        if (wasHidden) restoreEditorViewport(slot.core.view, slot.viewport, {
+          isCurrent: () => panelManager.getPanel(panelId)?.activeTabId === sessionId
+            && panelEditorSlots.get(panelId)?.get(sessionId) === slot
+        });
+      }
     }
     for (const slot of getPanelFileSlots(panelId).values()) {
       slot.hostEl.style.display = "none";
@@ -3442,7 +3421,7 @@ async function bootstrap() {
   const showOnlyFileSlot = (panelId: string, tabId: string) => {
     try { panelManager.getPanel(panelId)?.rootEl.classList.remove("is-empty-session"); } catch {}
     for (const slot of getPanelSlots(panelId).values()) {
-      slot.hostEl.style.display = "none";
+      hideEditorSlot(slot);
     }
     for (const [id, slot] of getPanelFileSlots(panelId).entries()) {
       slot.hostEl.style.display = id === tabId ? "" : "none";
@@ -3642,6 +3621,7 @@ async function bootstrap() {
   const disposeEditorSlotForSession = (panelId: string, sessionId: string) => {
     const slot = panelEditorSlots.get(panelId)?.get(sessionId) || null;
     if (!slot) return;
+    cancelEditorViewportRestore(slot.core.view);
     try { slot.core.dispose(); } catch {}
     try { slot.hostEl.remove(); } catch {}
     panelEditorSlots.get(panelId)?.delete(sessionId);
@@ -3737,94 +3717,39 @@ async function bootstrap() {
     if (isFilePanelTabId(sessionId)) return activateFileTab(panelId, sessionId as string);
     return sessionRuntime.switchPanelSession(panelId, sessionId);
   };
-  const restoreSplitViewportFromSource = (sourceEditor: any, targetEditor: any) => {
-    requestAnimationFrame(() => requestAnimationFrame(() => {
-      try {
-        const sourceView = sourceEditor?.getView?.();
-        const targetView = targetEditor?.getView?.();
-        if (!sourceView || !targetView) return;
-        const mainSel = sourceView.state?.selection?.main;
-        if (mainSel && typeof mainSel.anchor === "number" && typeof mainSel.head === "number") {
-          targetView.dispatch({ selection: { anchor: mainSel.anchor, head: mainSel.head } });
-        }
-        const sourceScroller = sourceView.scrollDOM;
-        const targetScroller = targetView.scrollDOM;
-        if (sourceScroller && targetScroller) {
-          targetScroller.scrollTop = Math.max(0, sourceScroller.scrollTop || 0);
-          targetScroller.scrollLeft = Math.max(0, sourceScroller.scrollLeft || 0);
-        }
-      } catch {}
-    }));
-  };
   const capturePanelViewStates = () => {
-    const out: Record<string, { scrollTop: number; scrollLeft: number; selectionAnchor: number; selectionHead: number;
-      anchorPos?: number; anchorOffset?: number }> = {};
+    const out: Record<string, PersistedEditorViewportState> = {};
     try {
       for (const panel of panelManager.listPanels()) {
         const view = panelManager.getEditor(panel.id)?.getView?.();
-        const scrollDOM = view?.scrollDOM;
-        const sel = view?.state?.selection?.main;
-        if (!view?.state?.doc || !scrollDOM || !sel) continue;
-        const block = view.lineBlockAtHeight(scrollDOM.scrollTop);
-        out[panel.id] = {
-          scrollTop: typeof scrollDOM.scrollTop === "number" ? scrollDOM.scrollTop : 0,
-          scrollLeft: typeof scrollDOM.scrollLeft === "number" ? scrollDOM.scrollLeft : 0,
-          selectionAnchor: typeof sel.anchor === "number" ? sel.anchor : 0,
-          selectionHead: typeof sel.head === "number" ? sel.head : 0,
-          anchorPos: block.from,
-          anchorOffset: scrollDOM.scrollTop - block.top
-        };
+        const state = capturePersistedEditorViewport(view);
+        if (state) out[panel.id] = state;
       }
     } catch {}
     return out;
   };
-  const restorePanelViewState = async (panelId: string, viewState: any) => {
+  const restorePanelViewState = (panelId: string, viewState: unknown) => {
     try {
       const view = panelManager.getEditor(panelId)?.getView?.();
-      if (!view?.state?.doc) return;
-      const docLen = view.state.doc.length;
-      const anchor =
-        typeof viewState?.selectionAnchor === "number"
-          ? Math.max(0, Math.min(docLen, viewState.selectionAnchor))
-          : null;
-      const head =
-        typeof viewState?.selectionHead === "number"
-          ? Math.max(0, Math.min(docLen, viewState.selectionHead))
-          : anchor;
-      if (anchor != null && head != null) {
-        view.dispatch({ selection: { anchor, head } });
-      }
-      const interaction = panelUserInteraction;
-      await new Promise<void>(resolve => {
-        let pending = true;
-        const finish = () => { pending = false; resolve(); };
-        const timer = window.setTimeout(finish, 150);
-        view.requestMeasure({
-          read: () => {
-            const position = Number(viewState?.anchorPos);
-            return Number.isFinite(position) && viewState?.anchorPos != null
-              ? view.lineBlockAt(Math.max(0, Math.min(view.state.doc.length, position))).top
-                + (Number(viewState?.anchorOffset) || 0)
-              : Number(viewState?.scrollTop) || 0;
-          },
-          write: (top: number) => {
-            if (pending && interaction === panelUserInteraction) {
-              view.scrollDOM.scrollTop = Math.max(0, top);
-              view.scrollDOM.scrollLeft = Math.max(0, Number(viewState?.scrollLeft) || 0);
-            }
-            clearTimeout(timer);
-            finish();
-          }
-        });
+      if (!view?.state?.doc) return false;
+      const panel = panelManager.getPanel(panelId);
+      const tabId = panel?.activeTabId;
+      const savedPanel = savedPanelWorkspace?.manager?.panels?.find((item: any) => item.id === panelId);
+      if (!tabId || savedPanel?.activeTabId !== tabId) return false;
+      const interaction = initialRestoreInteractions.get(panelId);
+      return restorePersistedEditorViewport(view, viewState, {
+        isCurrent: () => panelManager.getPanel(panelId)?.activeTabId === tabId
+          && panelManager.getEditor(panelId)?.getView?.() === view
+          && interaction === (panelInteractions.get(panelId) || 0)
       });
     } catch {}
+    return false;
   };
   const restoredViewports = new Set<string>();
-  window.zion.commands.registerCommand("zion.panels.restoreInitialView", async (panelId: string) => {
+  window.zion.commands.registerCommand("zion.panels.restoreInitialView", (panelId: string) => {
     if (!savedPanelWorkspace?.manager || restoredViewports.has(panelId)) return false;
     restoredViewports.add(panelId);
-    await restorePanelViewState(panelId, savedPanelWorkspace.viewStates?.[panelId]);
-    return true;
+    return restorePanelViewState(panelId, savedPanelWorkspace.viewStates?.[panelId]);
   });
   const buildPanelWorkspaceSnapshot = () => ({
     version: 1,
@@ -3905,6 +3830,9 @@ async function bootstrap() {
           .filter((panel) => !!panel.activeTabId)
           .sort((left, right) =>
             Number(right.id === panelManager.getActivePanelId()) - Number(left.id === panelManager.getActivePanelId()));
+        for (const panel of panelsToRestore) {
+          initialRestoreInteractions.set(panel.id, panelInteractions.get(panel.id) || 0);
+        }
         await Promise.all(panelsToRestore.map(async (panel) => {
           await Promise.resolve(
             window.zion.commands.executeCommand("zion.sessions.switch", {
@@ -4061,7 +3989,7 @@ async function bootstrap() {
       schedulePanelWorkspacePersist();
     });
   } catch {}
-  panelManager.on("panel/created", ({ panelId, sourcePanelId, seedFromSource }) => {
+  panelManager.on("panel/created", ({ panelId, sourcePanelId, seedFromSource, sourceViewport }) => {
     const panel = panelManager.getPanel(panelId);
     if (!panel) return;
     try {
@@ -4118,6 +4046,7 @@ async function bootstrap() {
     }
     mountCurrentSessionPath(panel.pathEl, panelId);
     mountPanelSessionTabsBar(panel.tabsBarEl, panelId, panelManager, {
+      captureTabViewport,
       onTabRemovedFromPanel: (pid, tabId) => {
         disposeEditorSlotForSession(pid, tabId);
         disposeFileSlot(pid, tabId);
@@ -4140,7 +4069,13 @@ async function bootstrap() {
     if (!restoringPanelWorkspace) {
       try { nextProxy.focus(); } catch {}
     }
-    try { restoreSplitViewportFromSource(sourceEditor, nextProxy); } catch {}
+    if (!restoringPanelWorkspace && seedFromSource !== false) {
+      restoreEditorViewport(nextCore.view, sourceViewport, {
+        selection: true,
+        isCurrent: () => panelManager.getPanel(panelId) === panel
+          && panel.activeTabId === activeSessionId && panelManager.getEditor(panelId) === nextProxy
+      });
+    }
     schedulePanelWorkspacePersist();
   });
   panelManager.on("panel/closed", ({ panelId }) => {
@@ -4150,6 +4085,7 @@ async function bootstrap() {
     const closingSlots = panelEditorSlots.get(panelId);
     if (closingSlots) {
       for (const slot of closingSlots.values()) {
+        cancelEditorViewportRestore(slot.core.view);
         try { slot.core.dispose(); } catch {}
         try { slot.hostEl.remove(); } catch {}
       }
@@ -4189,76 +4125,12 @@ async function bootstrap() {
     });
     window.addEventListener("pagehide", () => persistPanelWorkspaceNow(), { passive: true });
   } catch {}
-  const installInactivePanelFocusReturnScrollGuard = () => {
-    try {
-      const proto = Element.prototype as any;
-      if (proto.__zionInactivePanelFocusReturnScrollGuard) return;
-      const descriptor = Object.getOwnPropertyDescriptor(Element.prototype, "scrollTop");
-      if (!descriptor?.get || !descriptor?.set) return;
-      proto.__zionInactivePanelFocusReturnScrollGuard = true;
-      let focusReturnUntil = 0;
-      let lastPointerPanelId = "";
-      let lastPointerAt = 0;
-      const markFocusReturn = () => { focusReturnUntil = Date.now() + 320; };
-      const panelIdOf = (el: Element | null | undefined) => {
-        try { return el?.closest?.("[data-panel-id]")?.getAttribute?.("data-panel-id") || ""; } catch { return ""; }
-      };
-      document.addEventListener("pointerdown", (ev) => {
-        const target = ev.target as Element | null;
-        lastPointerPanelId = panelIdOf(target);
-        lastPointerAt = Date.now();
-      }, true);
-      window.addEventListener("focus", markFocusReturn, true);
-      document.addEventListener("visibilitychange", () => {
-        if (!document.hidden) markFocusReturn();
-      }, true);
-      const nativeScrollTo = (proto as any).scrollTo;
-      if (typeof nativeScrollTo === "function") {
-        Object.defineProperty(proto, "scrollTo", {
-          configurable: true,
-          enumerable: false,
-          writable: true,
-          value: function guardedScrollTo(this: Element, ...args: any[]) {
-            return nativeScrollTo.apply(this, args);
-          }
-        });
-      }
-      Object.defineProperty(Element.prototype, "scrollTop", {
-        configurable: true,
-        enumerable: descriptor.enumerable,
-        get: function guardedScrollTopGetter(this: Element) {
-          return descriptor.get?.call(this);
-        },
-        set: function guardedScrollTopSetter(this: Element, value: number) {
-          try {
-            const el = this as HTMLElement;
-              const before = Number(descriptor.get?.call(this) || 0);
-            const panelId = panelIdOf(el);
-            const activePanelId = panelManager.getActivePanelId?.() || "";
-            const focusedPanelId = panelIdOf(document.activeElement as Element | null);
-            const isRecentPointerPanel = panelId && panelId === lastPointerPanelId && Date.now() - lastPointerAt < 700;
-            const isInactiveEditorScroller =
-              Date.now() <= focusReturnUntil &&
-              el.classList?.contains("cm-scroller") &&
-              panelId &&
-              panelId !== activePanelId &&
-              panelId !== focusedPanelId &&
-              !isRecentPointerPanel;
-            if (isInactiveEditorScroller) {
-              if (Math.round(before) !== Math.round(Number(value) || 0)) return;
-            }
-          } catch {}
-          descriptor.set?.call(this, value);
-        }
-      });
-    } catch {}
-  };
-  installInactivePanelFocusReturnScrollGuard();
   try {
     window.addEventListener("beforeunload", () => sessionSync.dispose(), { once: true });
   } catch {}
   mountCurrentSessionPath(editorHeaderPathEl, "panel-0");
   mountPanelSessionTabsBar(editorTabsBarEl, "panel-0", panelManager, {
+    captureTabViewport,
     onTabRemovedFromPanel: (pid, tabId) => {
       disposeEditorSlotForSession(pid, tabId);
       disposeFileSlot(pid, tabId);
@@ -4281,9 +4153,6 @@ async function bootstrap() {
   const workspaceReadyListener = window.zion.state.onDidChange("sessions.ready", restorePanelWorkspaceWhenReady);
   window.addEventListener("beforeunload", () => workspaceReadyListener.dispose(), { once: true });
 
-  try {
-    initServiceBaseUrlConfig();
-  } catch {}
   try {
     registerRemoteAccessSettings();
   } catch (e) {
@@ -4785,6 +4654,9 @@ async function bootstrap() {
     console.warn("[zion] failed to register editor appearance settings", e);
   }
 
+  // OAuth returns must be handled even when the optional ADC plugin is inactive.
+  const adcLoginCompleted = await finishWorkbenchAdcOAuthCallback(window.zion);
+
   // Auto-load all extensions under /extensions
 
   // Initialize new plugin system
@@ -4798,6 +4670,7 @@ async function bootstrap() {
       yieldBetweenActivations: () => new Promise(resolve => setTimeout(resolve, 0))
     }).finally(() => auxiliaryBarRuntime.finishStartupLayout());
     window.zion.state.set("workbench.pluginsReady", true);
+    if (adcLoginCompleted) await window.zion.commands.executeCommand("terminal.openManager");
     console.log('[PluginManager] 插件系统初始化完成');
 
     // Expose plugin manager to window.zion
@@ -4837,20 +4710,7 @@ async function bootstrap() {
       }
     });
 
-    // 初始化 HTTP 插件安装器（服务地址可配置）
-    const defaultServiceUrl = (() => {
-      const runtimeBase = runtimeDeviceServiceBaseUrl("plugin-service");
-      let configuredBase = DEFAULT_PLUGIN_SERVICE_BASE_URL;
-      try {
-        configuredBase =
-          localStorage.getItem('zion.pluginServiceUrl')
-          || DEFAULT_PLUGIN_SERVICE_BASE_URL;
-      } catch {}
-      return resolveExternalizedPluginServiceBaseUrl({
-        configuredServiceBaseUrl: configuredBase,
-        runtimeServiceBaseUrl: runtimeBase
-      });
-    })();
+    const defaultServiceUrl = readWorkbenchRuntimeConfig().baseUrl;
     const pluginInstaller = new HttpPluginInstaller({
       baseUrl: defaultServiceUrl,
       timeout: 20000,
@@ -4865,21 +4725,6 @@ async function bootstrap() {
       () => reloadWindowPreservingWorkspace()
     );
 
-    // Both local and Runtime-hosted Workbenches can sync externalized plugins.
-    // Remote installs use the authenticated same-origin Device Service gateway.
-    void syncExternalizedBuiltinPlugins({
-      pluginManager,
-      pluginInstaller,
-      serviceBaseUrl: defaultServiceUrl
-    }).catch((error) => console.warn("[PluginManager] External plugin sync failed", error))
-      .finally(async () => {
-        for (const id of EXTERNALIZED_BUILTIN_PLUGIN_IDS) {
-          if (pluginManager.get(id)?.enabled && pluginManager.get(id)?.state !== "active") {
-            try { await pluginManager.activate(id); } catch {}
-          }
-        }
-      });
-    let legacyDevelopmentRestoreStarted = false;
     const developmentSync = syncDevelopmentPlugins({
       manager: pluginManager, installer: pluginInstaller,
       baseUrl: readWorkbenchRuntimeConfig().baseUrl,
@@ -4888,16 +4733,18 @@ async function bootstrap() {
         const statuses = (window as any).zion.state.get("plugins.development") || {};
         statuses[pluginId || "registry"] = { status, message: error?.message || "" };
         (window as any).zion.state.set("plugins.development", statuses);
-        if (!runtimeHostedWorkbench && !legacyDevelopmentRestoreStarted
-          && error?.code === "development_upgrade_required") {
-          legacyDevelopmentRestoreStarted = true;
-          void restoreDevSessions(pluginManager, pluginInstaller);
-        }
       }
     });
     (window as any).zion.pluginDevelopment = developmentSync;
+    const catalog = createAccountPluginCatalog({
+      baseUrl: defaultServiceUrl, manager: pluginManager,
+      refresh: () => accountPluginSync.refresh()
+    });
+    (window as any).zion.pluginCatalog = catalog;
     const accountPluginSync = syncAccountPlugins({
       manager: pluginManager, installer: pluginInstaller, baseUrl: readWorkbenchRuntimeConfig().baseUrl,
+      canAdopt: (plugin, entry, accountId) => catalog.canAdopt(plugin, entry, accountId) || canAdoptApplicationPlugin(plugin, entry),
+      onEntries: (entries, accountId) => (window as any).zion.state.set("plugins.accountEntries", { entries, accountId }),
       onStatus: (pluginId, status, error: any) => {
         const statuses = (window as any).zion.state.get("plugins.account") || {};
         statuses[pluginId || "registry"] = { status, message: error?.message || "" };
@@ -4905,6 +4752,10 @@ async function bootstrap() {
       }
     });
     (window as any).zion.pluginAccountSync = accountPluginSync;
+    void probeWorkbenchRuntime({ baseUrl: defaultServiceUrl }).then(health =>
+      syncExternalizedBuiltinPlugins({ pluginManager, catalog, baseUrl: defaultServiceUrl,
+        enabled: health?.externalizedBuiltinSync !== false })
+    ).catch(error => console.warn("[PluginManager] Application plugin catalog unavailable", error));
     window.addEventListener("pagehide", (event) => {
       if (!event.persisted) { developmentSync.dispose(); accountPluginSync.dispose(); }
     });
@@ -5312,644 +5163,8 @@ async function autoLoadExtensions() {
 /**
  * 打开插件管理面板
  */
-function openPluginsPanel(pluginManager: PluginManager) {
-  try {
-    const existing = document.getElementById("zion-plugins-panel");
-    if (existing) {
-      existing.remove();
-    }
-
-    const overlay = document.createElement("div");
-    overlay.id = "zion-plugins-panel";
-    overlay.style.position = "fixed";
-    overlay.style.inset = "0";
-    overlay.style.background = "rgba(0,0,0,0.35)";
-    overlay.style.zIndex = "99998";
-    overlay.onclick = (e) => {
-      if (e.target === overlay) overlay.remove();
-    };
-
-    const panel = document.createElement("div");
-    panel.style.position = "fixed";
-    panel.style.right = "20px";
-    panel.style.top = "50px";
-    panel.style.width = "400px";
-    panel.style.maxHeight = "70vh";
-    panel.style.overflow = "auto";
-    panel.style.background = "var(--panel)";
-    panel.style.border = "1px solid var(--border)";
-    panel.style.borderRadius = "6px";
-    panel.style.boxShadow = "0 8px 24px rgba(0,0,0,0.35)";
-    panel.style.padding = "12px";
-    panel.style.zIndex = "99999";
-    panel.style.color = "var(--fg)";
-    panel.onclick = (e) => e.stopPropagation();
-
-    const title = document.createElement("div");
-    title.textContent = "Plugin Manager (New System)";
-    title.style.fontWeight = "600";
-    title.style.marginBottom = "8px";
-    title.style.fontSize = "14px";
-    panel.appendChild(title);
-
-    // 统计信息
-    const stats = pluginManager.getStats();
-    const statsDiv = document.createElement("div");
-    statsDiv.style.marginBottom = "12px";
-    statsDiv.style.fontSize = "12px";
-    statsDiv.style.opacity = "0.8";
-    statsDiv.innerHTML = `
-      Total: ${stats.total} | Enabled: ${stats.enabled} | Active: ${stats.active} | Errors: ${stats.errors}
-    `;
-    panel.appendChild(statsDiv);
-
-    // 插件列表
-    const list = document.createElement("div");
-    const plugins = pluginManager.list();
-    
-    if (plugins.length === 0) {
-      const empty = document.createElement("div");
-      empty.textContent = "No plugins found";
-      empty.style.opacity = "0.8";
-      empty.style.fontSize = "12px";
-      empty.style.marginBottom = "10px";
-      list.appendChild(empty);
-    } else {
-      plugins.forEach(plugin => {
-        const row = document.createElement("div");
-        row.style.display = "flex";
-        row.style.alignItems = "center";
-        row.style.justifyContent = "space-between";
-        row.style.padding = "6px 0";
-        row.style.borderBottom = "1px solid var(--border)";
-
-        const info = document.createElement("div");
-        info.style.flex = "1";
-        
-        const name = document.createElement("div");
-        name.textContent = plugin.name;
-        name.style.fontSize = "13px";
-        name.style.fontWeight = "500";
-        
-        const details = document.createElement("div");
-        details.style.fontSize = "11px";
-        details.style.opacity = "0.7";
-        details.textContent = `${plugin.id} v${plugin.version}`;
-        
-        if (plugin.error) {
-          const error = document.createElement("div");
-          error.style.fontSize = "10px";
-          error.style.color = "var(--error)";
-          error.textContent = `Error: ${plugin.error.message}`;
-          info.appendChild(error);
-        }
-        
-        info.appendChild(name);
-        info.appendChild(details);
-
-        // 显示开发模式目录与基址（如存在）
-        try {
-          const sessionsState = (window as any).zion?.state?.get("plugins.devSessions") || {};
-          let devInfo: any = null;
-          for (const k in sessionsState) {
-            const s = sessionsState[k];
-            if (s && s.pluginId === plugin.id) { devInfo = s; break; }
-          }
-          if (!devInfo) {
-            try {
-              const saved = JSON.parse(localStorage.getItem("zion.plugins.devSessionsInfo") || "{}");
-              if (saved && saved[plugin.id]) devInfo = saved[plugin.id];
-            } catch {}
-          }
-          if (devInfo && (devInfo.dir || devInfo.baseUrl)) {
-            const devLine = document.createElement("div");
-            devLine.style.fontSize = "10px";
-            devLine.style.opacity = "0.65";
-            devLine.style.fontFamily = "var(--font-mono)";
-            const dirText = devInfo.dir ? String(devInfo.dir) : "";
-            const baseText = devInfo.baseUrl ? ` (${String(devInfo.baseUrl)})` : "";
-            devLine.textContent = dirText ? `dev: ${dirText}${baseText}` : `dev:${baseText}`;
-            info.appendChild(devLine);
-          }
-        } catch {}
-
-        const controls = document.createElement("div");
-        controls.style.display = "flex";
-        controls.style.gap = "8px";
-        controls.style.alignItems = "center";
-
-        // 状态指示器
-        const status = document.createElement("div");
-        status.style.width = "8px";
-        status.style.height = "8px";
-        status.style.borderRadius = "50%";
-        
-        if (plugin.state === 'error') {
-          status.style.background = "#f85149";
-        } else if (plugin.state === 'active') {
-          status.style.background = "#2ea043";
-        } else if (plugin.enabled) {
-          status.style.background = "#d29922";
-        } else {
-          status.style.background = "#6e7681";
-        }
-        controls.appendChild(status);
-
-        // 启用/禁用切换
-        const toggle = document.createElement("input");
-        toggle.type = "checkbox";
-        toggle.checked = !!plugin.enabled;
-        toggle.onchange = async () => {
-          try {
-            if (toggle.checked) {
-              await pluginManager.enable(plugin.id);
-            } else {
-              await pluginManager.disable(plugin.id);
-            }
-          } catch (error) {
-            console.error(`Failed to ${toggle.checked ? 'enable' : 'disable'} plugin:`, error);
-            toggle.checked = !toggle.checked; // 恢复状态
-          }
-        };
-        controls.appendChild(toggle);
-
-        row.appendChild(info);
-        row.appendChild(controls);
-        list.appendChild(row);
-      });
-    }
-
-    panel.appendChild(list);
-
-    // ===== HTTP 服务安装区域 =====
-    const serviceBox = document.createElement("div");
-    serviceBox.style.marginTop = "12px";
-    serviceBox.style.padding = "8px";
-    serviceBox.style.border = "1px dashed var(--border)";
-    serviceBox.style.borderRadius = "6px";
-
-    const serviceTitle = document.createElement("div");
-    serviceTitle.textContent = "Install from Plugin Host";
-    serviceTitle.style.fontWeight = "600";
-    serviceTitle.style.marginBottom = "6px";
-    serviceTitle.style.fontSize = "12px";
-    serviceBox.appendChild(serviceTitle);
-
-    const urlRow = document.createElement("div");
-    urlRow.style.display = "flex";
-    urlRow.style.gap = "6px";
-    urlRow.style.marginBottom = "6px";
-
-    const urlInput = document.createElement("input");
-    urlInput.type = "text";
-    urlInput.placeholder = DEFAULT_PLUGIN_SERVICE_BASE_URL;
-    urlInput.style.flex = "1";
-    urlInput.value = (() => {
-      try {
-        return localStorage.getItem("zion.pluginServiceUrl") || DEFAULT_PLUGIN_SERVICE_BASE_URL;
-      } catch {
-        return DEFAULT_PLUGIN_SERVICE_BASE_URL;
-      }
-    })();
-    urlInput.onchange = () => {
-      try {
-        localStorage.setItem("zion.pluginServiceUrl", urlInput.value.trim());
-      } catch {}
-      const installer = (window as any).zion.pluginInstaller;
-      if (installer && typeof installer.setBaseUrl === "function") installer.setBaseUrl(urlInput.value.trim());
-    };
-
-    const saveUrlBtn = document.createElement("button");
-    saveUrlBtn.textContent = "Save URL";
-    saveUrlBtn.onclick = () => {
-      try {
-        localStorage.setItem("zion.pluginServiceUrl", urlInput.value.trim());
-        const installer = (window as any).zion.pluginInstaller;
-        if (installer && typeof installer.setBaseUrl === "function") installer.setBaseUrl(urlInput.value.trim());
-        console.log("[plugins] service url set:", urlInput.value.trim());
-      } catch {}
-    };
-
-    urlRow.appendChild(urlInput);
-    urlRow.appendChild(saveUrlBtn);
-    serviceBox.appendChild(urlRow);
-
-    // 本地拖拽安装区域
-    const dropZone = document.createElement("div");
-    dropZone.style.border = "2px dashed var(--border)";
-    dropZone.style.borderRadius = "6px";
-    dropZone.style.padding = "12px";
-    dropZone.style.marginBottom = "8px";
-    dropZone.style.textAlign = "center";
-    dropZone.style.fontSize = "12px";
-    dropZone.style.opacity = "0.85";
-    dropZone.textContent = "拖拽 ZIP 插件包到此处进行安装";
-    dropZone.ondragover = (e) => {
-      e.stopPropagation();
-      e.preventDefault();
-      dropZone.style.background = "rgba(0,0,0,0.1)";
-    };
-    dropZone.ondragleave = () => {
-      dropZone.style.background = "transparent";
-    };
-    dropZone.ondrop = async (e) => {
-      e.stopPropagation();
-      e.preventDefault();
-      dropZone.style.background = "transparent";
-      try {
-        const files = e.dataTransfer?.files;
-        if (!files || files.length === 0) return;
-        const installer = (window as any).zion.pluginInstaller;
-        if (!installer || typeof installer.installFromFile !== "function") {
-          alert("Installer 不可用");
-          return;
-        }
-        for (let i = 0; i < files.length; i++) {
-          const f = files[i];
-          if (!f.name.toLowerCase().endsWith(".zip")) continue;
-          const ret = await installer.installFromFile(f);
-          if (ret.success && ret.plugin) {
-            await pluginManager.installFromInfo(ret.plugin, { enabled: true });
-            // 刷新面板以显示新插件
-            overlay.remove();
-            openPluginsPanel(pluginManager);
-          } else {
-            alert(`安装失败: ${ret.error?.message || "未知错误"}`);
-          }
-        }
-      } catch (err) {
-        console.error("[plugins] local drop install error:", err);
-        alert("安装过程中发生错误，请查看控制台");
-      }
-    };
-    serviceBox.appendChild(dropZone);
-
-    const actionRow = document.createElement("div");
-    actionRow.style.display = "flex";
-    actionRow.style.gap = "6px";
-
-    const queryInput = document.createElement("input");
-    queryInput.type = "text";
-    queryInput.placeholder = "Search query";
-    queryInput.style.flex = "1";
-
-    const searchBtn = document.createElement("button");
-    searchBtn.textContent = "Search";
-    const resultsList = document.createElement("div");
-    resultsList.style.marginTop = "6px";
-
-    searchBtn.onclick = async () => {
-      try {
-        resultsList.innerHTML = "";
-        const installer = (window as any).zion.pluginInstaller;
-        if (!installer) return;
-        const res = await installer.searchPlugins(queryInput.value.trim(), 50);
-        if (!res.success) {
-          const err = document.createElement("div");
-          err.style.color = "var(--error)";
-          err.style.fontSize = "12px";
-          err.textContent = `Search failed: ${res.error?.message || 'Unknown'}`;
-          resultsList.appendChild(err);
-          return;
-        }
-        res.data.forEach((item: any) => {
-          const row = document.createElement("div");
-          row.style.display = "flex";
-          row.style.justifyContent = "space-between";
-          row.style.alignItems = "center";
-          row.style.padding = "4px 0";
-          const label = document.createElement("div");
-          label.textContent = `${item.name} (${item.id}) v${item.version}`;
-          label.style.fontSize = "12px";
-          const installBtn = document.createElement("button");
-          installBtn.textContent = "Install";
-          installBtn.onclick = async () => {
-            const installer2 = (window as any).zion.pluginInstaller;
-            const ret = await installer2.installFromService(item.id);
-            if (ret.success && ret.plugin) {
-              try {
-                await pluginManager.installFromInfo(ret.plugin, { enabled: true });
-                overlay.remove();
-                openPluginsPanel(pluginManager);
-              } catch (e) {
-                console.error("[plugins] install error:", e);
-              }
-            } else {
-              alert(`Install failed: ${ret.error?.message || 'Unknown'}`);
-            }
-          };
-          row.appendChild(label);
-          row.appendChild(installBtn);
-          resultsList.appendChild(row);
-        });
-        if (res.data.length === 0) {
-          const empty = document.createElement("div");
-          empty.textContent = "No plugins matched";
-          empty.style.opacity = "0.8";
-          empty.style.fontSize = "12px";
-          resultsList.appendChild(empty);
-        }
-      } catch (e) {
-        console.error("[plugins] search error:", e);
-      }
-    };
-
-    const listBtn = document.createElement("button");
-    listBtn.textContent = "List All";
-    listBtn.onclick = async () => {
-      try {
-        resultsList.innerHTML = "";
-        const installer = (window as any).zion.pluginInstaller;
-        if (!installer) return;
-        const res = await installer.listPlugins(100, 0);
-        if (!res.success) {
-          const err = document.createElement("div");
-          err.style.color = "var(--error)";
-          err.style.fontSize = "12px";
-          err.textContent = `List failed: ${res.error?.message || 'Unknown'}`;
-          resultsList.appendChild(err);
-          return;
-        }
-        res.data.forEach((item: any) => {
-          const row = document.createElement("div");
-          row.style.display = "flex";
-          row.style.justifyContent = "space-between";
-          row.style.alignItems = "center";
-          row.style.padding = "4px 0";
-          const label = document.createElement("div");
-          label.textContent = `${item.name} (${item.id}) v${item.version}`;
-          label.style.fontSize = "12px";
-          const installBtn = document.createElement("button");
-          installBtn.textContent = "Install";
-          installBtn.onclick = async () => {
-            const installer2 = (window as any).zion.pluginInstaller;
-            const ret = await installer2.installFromService(item.id);
-            if (ret.success && ret.plugin) {
-              try {
-                await pluginManager.installFromInfo(ret.plugin, { enabled: true });
-                overlay.remove();
-                openPluginsPanel(pluginManager);
-              } catch (e) {
-                console.error("[plugins] install error:", e);
-              }
-            } else {
-              alert(`Install failed: ${ret.error?.message || 'Unknown'}`);
-            }
-          };
-          row.appendChild(label);
-          row.appendChild(installBtn);
-          resultsList.appendChild(row);
-        });
-        if (res.data.length === 0) {
-          const empty = document.createElement("div");
-          empty.textContent = "No plugins found";
-          empty.style.opacity = "0.8";
-          empty.style.fontSize = "12px";
-          resultsList.appendChild(empty);
-        }
-      } catch (e) {
-        console.error("[plugins] list error:", e);
-      }
-    };
-
-    actionRow.appendChild(queryInput);
-    actionRow.appendChild(searchBtn);
-    actionRow.appendChild(listBtn);
-    serviceBox.appendChild(actionRow);
-    serviceBox.appendChild(resultsList);
-
-    panel.appendChild(serviceBox);
-
-    // ===== 开发模式（本地目录 → HTTP 映射 → 热重载） =====
-    const devBox = document.createElement("div");
-    devBox.style.marginTop = "12px";
-    devBox.style.padding = "8px";
-    devBox.style.border = "1px dashed var(--border)";
-    devBox.style.borderRadius = "6px";
-
-    const devTitle = document.createElement("div");
-    devTitle.textContent = "Dev Mode (Local Directory → HTTP Mapping)";
-    devTitle.style.fontWeight = "600";
-    devTitle.style.marginBottom = "6px";
-    devTitle.style.fontSize = "12px";
-    devBox.appendChild(devTitle);
-
-    const devRow = document.createElement("div");
-    devRow.style.display = "flex";
-    devRow.style.gap = "6px";
-    devRow.style.marginBottom = "6px";
-
-    const devPathInput = document.createElement("input");
-    devPathInput.type = "text";
-    devPathInput.placeholder = "/absolute/path/to/your-plugin";
-    devPathInput.style.flex = "1";
-
-    const devStartBtn = document.createElement("button");
-    devStartBtn.textContent = "Start Dev";
-    const devStopBtn = document.createElement("button");
-    devStopBtn.textContent = "Stop Dev";
-    devStopBtn.disabled = true;
-
-    devRow.appendChild(devPathInput);
-    devRow.appendChild(devStartBtn);
-    devRow.appendChild(devStopBtn);
-    devBox.appendChild(devRow);
-
-    const devStatus = document.createElement("div");
-    devStatus.style.fontSize = "12px";
-    devStatus.style.opacity = "0.85";
-    devBox.appendChild(devStatus);
-
-    panel.appendChild(devBox);
-
-    // 维护活跃的开发会话
-    const activeDevSessions: Map<string, { ws: WebSocket; baseUrl: string; pluginId: string; dir?: string }> = new Map();
-
-    const getServiceBaseUrl = (): string => {
-      try {
-        return localStorage.getItem("zion.pluginServiceUrl") || DEFAULT_PLUGIN_SERVICE_BASE_URL;
-      } catch {
-        return DEFAULT_PLUGIN_SERVICE_BASE_URL;
-      }
-    };
-
-    const connectWebSocket = (serviceUrl: string, devId: string, sourceDir?: string) => {
-      const wsUrl = serviceUrl.replace(/^http/, "ws") + `/plugins/dev/ws/${devId}`;
-      const ws = new WebSocket(wsUrl);
-      ws.onopen = () => {
-        devStatus.textContent = `Dev websocket connected: ${wsUrl}`;
-      };
-      ws.onmessage = async (ev) => {
-        try {
-          const msg = JSON.parse(ev.data);
-          if (msg.type === "dev:change" && msg.devId === devId) {
-            // 变更事件：重新读取 manifest 并热重载插件
-            const installer = (window as any).zion.pluginInstaller;
-            const baseUrl = getServiceBaseUrl() + `/plugins/dev/${devId}`;
-            const ret = await installer.installFromDevBase(baseUrl, devId, { sourceDir });
-            if (ret.success && ret.plugin) {
-              // 使用热重载方法（不检查版本变化）
-              try {
-                await pluginManager.hotReloadFromInfo(ret.plugin, { enabled: true });
-              } catch (e) {
-                console.error("[plugins] dev hot reload error:", e);
-                notificationManager.showHotReloadError(
-                  ret.plugin.name,
-                  (e as any)?.message || String(e)
-                );
-              }
-            } else {
-              console.warn("[plugins] dev install failed:", ret.error?.message);
-            }
-          } else if (msg.type === "dev:stop") {
-            devStatus.textContent = `Dev session stopped: ${devId}`;
-          }
-        } catch (e) {
-          // 非JSON消息或错误
-        }
-      };
-      ws.onclose = () => {
-        devStatus.textContent = `Dev websocket closed: ${devId}`;
-      };
-      return ws;
-    };
-
-    devStartBtn.onclick = async () => {
-      const p = devPathInput.value.trim();
-      if (!p) {
-        alert("请输入本地插件目录绝对路径");
-        return;
-      }
-      const serviceUrl = getServiceBaseUrl();
-      try {
-        const res = await fetch(`${serviceUrl}/plugins/dev/start`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ path: p })
-        });
-        if (!res.ok) {
-          const txt = await res.text();
-          throw new Error(txt || `HTTP ${res.status}`);
-        }
-        const data = await res.json();
-        const devId = data?.data?.devId;
-        const baseUrlRel = data?.data?.baseUrl;
-        const devDir = data?.data?.dir;
-        if (!devId || !baseUrlRel) {
-          throw new Error("invalid dev start response");
-        }
-        const baseUrl = serviceUrl + baseUrlRel;
-
-        // 开发模式安装（manifest.json）
-        const installer = (window as any).zion.pluginInstaller;
-        const ret = await installer.installFromDevBase(baseUrl, devId, { sourceDir: devDir });
-        if (ret.success && ret.plugin) {
-          await pluginManager.installFromInfo(ret.plugin, { enabled: true });
-          devStatus.textContent = `Dev session started: ${devId} (${ret.plugin.id})`;
-          const ws = connectWebSocket(serviceUrl, devId, devDir);
-          activeDevSessions.set(devId, { ws, baseUrl, pluginId: ret.plugin.id, dir: devDir });
-          
-          // 显示开发模式启动通知
-          notificationManager.showDevModeStarted(ret.plugin.name, devDir);
-
-          // 记录到全局 state 与本地存储（便于页面刷新后仍能显示开发目录信息）
-          try {
-            const sessions = (window.zion.state.get("plugins.devSessions") || {}) as Record<string, any>;
-            sessions[devId] = { ws, baseUrl, pluginId: ret.plugin.id, dir: devDir };
-            window.zion.state.set("plugins.devSessions", sessions);
-            pluginManager.saveDevSessionRecord({
-              pluginId: ret.plugin.id,
-              devId,
-              baseUrl,
-              dir: devDir
-            });
-          } catch {}
-
-          devStartBtn.disabled = true;
-          devStopBtn.disabled = false;
-        } else {
-          throw new Error(ret.error?.message || "开发模式安装失败");
-        }
-      } catch (e) {
-        console.error("[plugins] dev start error:", e);
-        alert(`启动开发模式失败：${(e as any)?.message || e}`);
-      }
-    };
-
-    devStopBtn.onclick = async () => {
-      // 简化：停止所有活跃会话
-      const serviceUrl = getServiceBaseUrl();
-      try {
-        for (const [devId, sess] of activeDevSessions.entries()) {
-          try {
-            const res = await fetch(`${serviceUrl}/plugins/dev/stop`, {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ devId })
-            });
-            sess.ws.close();
-          } catch {}
-          // 清理运行时会话映射
-          try {
-            const sessions = (window.zion.state.get("plugins.devSessions") || {}) as Record<string, any>;
-            delete sessions[devId];
-            window.zion.state.set("plugins.devSessions", sessions);
-            pluginManager.removeDevSessionRecord({ devId });
-          } catch {}
-          activeDevSessions.delete(devId);
-        }
-        devStatus.textContent = "Dev sessions stopped.";
-        
-        // 显示开发模式停止通知
-        notificationManager.showDevModeStopped("All plugins");
-      } catch (e) {
-        console.error("[plugins] dev stop error:", e);
-      } finally {
-        devStartBtn.disabled = false;
-        devStopBtn.disabled = true;
-      }
-    };
-
-    // 操作按钮
-    const footer = document.createElement("div");
-    footer.style.marginTop = "12px";
-    footer.style.display = "flex";
-    footer.style.justifyContent = "space-between";
-
-    const leftButtons = document.createElement("div");
-    leftButtons.style.display = "flex";
-    leftButtons.style.gap = "8px";
-
-    const reloadBtn = document.createElement("button");
-    reloadBtn.textContent = "Reload All";
-    reloadBtn.style.background = "var(--border)";
-    reloadBtn.style.color = "var(--fg)";
-    reloadBtn.style.border = "1px solid var(--accent)";
-    reloadBtn.style.borderRadius = "4px";
-    reloadBtn.style.padding = "4px 8px";
-    reloadBtn.style.fontSize = "12px";
-    reloadBtn.onclick = () => { void window.zion?.commands?.executeCommand("zion.reloadPlugins"); };
-    leftButtons.appendChild(reloadBtn);
-
-    const closeBtn = document.createElement("button");
-    closeBtn.textContent = "Close";
-    closeBtn.style.background = "var(--border)";
-    closeBtn.style.color = "var(--fg)";
-    closeBtn.style.border = "1px solid var(--accent)";
-    closeBtn.style.borderRadius = "4px";
-    closeBtn.style.padding = "4px 8px";
-    closeBtn.style.fontSize = "12px";
-    closeBtn.onclick = () => overlay.remove();
-
-    footer.appendChild(leftButtons);
-    footer.appendChild(closeBtn);
-    panel.appendChild(footer);
-
-    overlay.appendChild(panel);
-    document.body.appendChild(overlay);
-  } catch (e) {
-    console.error("openPluginsPanel error:", e);
-  }
+function openPluginsPanel(_pluginManager: PluginManager) {
+  return window.zion.commands.executeCommand("zion.plugins.show");
 }
 
 /**
@@ -5966,7 +5181,8 @@ async function preinstallBuiltinPlugins(pluginManager: PluginManager) {
       // 加载 manifest.json（新格式）
       const manifestJsons = (import.meta as any).glob([
         '/extensions/**/manifest.json',
-        '!/extensions/dev.identity/manifest.json'
+        '!/extensions/dev.identity/manifest.json',
+        '!/extensions/dev.byteintl-model/manifest.json'
       ], { eager: true }) as Record<string, any>;
 
       const existingIds = new Set(builtinPlugins.map(p => p.id));
@@ -5979,8 +5195,8 @@ async function preinstallBuiltinPlugins(pluginManager: PluginManager) {
 
         const zionData = manifest.zion || {};
         const pluginId = normalizePluginManifest(manifest).id;
-        if (EXTERNALIZED_BUILTIN_PLUGIN_IDS.has(pluginId)) {
-          console.log(`[PluginManager] 跳过已外迁内置插件: ${pluginId}`);
+        if (EXTERNALIZED_BUILTIN_PLUGIN_IDS.has(pluginId) || RETIRED_BUILTIN_PLUGIN_IDS.has(pluginId)) {
+          console.log(`[PluginManager] 跳过已移除的内置插件: ${pluginId}`);
           continue;
         }
         if (existingIds.has(pluginId)) continue;
@@ -6045,227 +5261,5 @@ async function preinstallBuiltinPlugins(pluginManager: PluginManager) {
     console.error('[PluginManager] 预安装内置插件失败:', error);
   }
 }
-
-/**
- * 页面刷新后恢复开发会话的WebSocket连接
- */
-// 开发会话恢复重试：app 启动竞态时本地服务可能暂不可达，稍后自动重试而不是放弃
-let devSessionsRestoreRetryTimer: ReturnType<typeof setTimeout> | null = null;
-let devSessionsRestoreRetryCount = 0;
-const DEV_SESSIONS_RESTORE_MAX_RETRY = 10;
-
-function scheduleDevSessionsRestoreRetry(pluginManager: PluginManager, pluginInstaller: any) {
-  if (devSessionsRestoreRetryTimer) return;
-  if (devSessionsRestoreRetryCount >= DEV_SESSIONS_RESTORE_MAX_RETRY) {
-    console.warn('[PluginManager] 开发会话恢复重试次数用尽，放弃（刷新页面可再次触发）');
-    return;
-  }
-  devSessionsRestoreRetryCount++;
-  console.log(`[PluginManager] 将在 3 秒后重试开发会话恢复（第 ${devSessionsRestoreRetryCount}/${DEV_SESSIONS_RESTORE_MAX_RETRY} 次）`);
-  devSessionsRestoreRetryTimer = setTimeout(async () => {
-    devSessionsRestoreRetryTimer = null;
-    await restoreDevSessions(pluginManager, pluginInstaller);
-  }, 3000);
-}
-
-async function restoreDevSessions(pluginManager: PluginManager, pluginInstaller: any) {
-  try {
-    console.log('[PluginManager] 尝试恢复开发会话...');
-
-    const getServiceBaseUrl = (): string => {
-      try {
-        return localStorage.getItem("zion.pluginServiceUrl") || DEFAULT_PLUGIN_SERVICE_BASE_URL;
-      } catch {
-        return DEFAULT_PLUGIN_SERVICE_BASE_URL;
-      }
-    };
-
-    const serviceUrl = getServiceBaseUrl();
-    let restoredCount = 0;
-    let failedCount = 0;
-    let hadUnreachable = false;
-
-    const wireDevSession = (pluginId: string, devId: string, baseUrl: string, dir: string) => {
-      const wsUrl = serviceUrl.replace(/^http/, "ws") + `/plugins/dev/ws/${devId}`;
-      const ws = new WebSocket(wsUrl);
-
-      ws.onopen = () => {
-        console.log(`[PluginManager] 开发会话WebSocket已连接: ${devId}`);
-      };
-
-      ws.onmessage = async (ev) => {
-        try {
-          const msg = JSON.parse(ev.data);
-          if (msg.type === "dev:change" && msg.devId === devId) {
-            const update = await pluginInstaller.installFromDevBase(baseUrl, devId, { sourceDir: dir });
-            if (update.success && update.plugin) {
-              await pluginManager.hotReloadFromInfo(update.plugin, { enabled: true });
-            } else {
-              console.warn("[PluginManager] 开发会话恢复安装失败:", update.error?.message);
-            }
-          } else if (msg.type === "dev:stop") {
-            pluginManager.removeDevSessionRecord({ devId });
-          }
-        } catch (error) {
-          console.error("[PluginManager] 开发会话恢复热重载错误:", error);
-        }
-      };
-
-      ws.onclose = () => {
-        console.log(`[PluginManager] 开发会话WebSocket已关闭: ${devId}`);
-      };
-
-      ws.onerror = () => {
-        console.error(`[PluginManager] 开发会话WebSocket错误: ${devId}`);
-      };
-
-      const sessions = (window.zion.state.get("plugins.devSessions") || {}) as Record<string, any>;
-      sessions[devId] = { ws, baseUrl, pluginId, dir };
-      window.zion.state.set("plugins.devSessions", sessions);
-    };
-
-    // 启动（或复用，服务端幂等）一个开发会话
-    const reviveDevSession = async (dir: string): Promise<{ devId: string; baseUrl: string }> => {
-      const res = await fetch(`${serviceUrl}/plugins/dev/start`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ path: dir })
-      });
-      if (!res.ok) {
-        throw new Error(`HTTP ${res.status}: ${await res.text()}`);
-      }
-      const data = await res.json();
-      const devId = String(data?.data?.devId || '').trim();
-      const baseUrlPath = String(data?.data?.baseUrl || '').trim();
-      if (!devId || !baseUrlPath) {
-        throw new Error("invalid dev start response");
-      }
-      const baseUrl = /^https?:\/\//i.test(baseUrlPath)
-        ? baseUrlPath
-        : `${serviceUrl.replace(/\/$/, '')}/${baseUrlPath.replace(/^\//, '')}`;
-      return { devId, baseUrl };
-    };
-
-    // 完整恢复一个会话目录：start + install + 记录 + WebSocket
-    const restoreOne = async (dir: string, hintPluginId?: string): Promise<{ pluginId: string } | null> => {
-      const started = await reviveDevSession(dir);
-      const ret = await pluginInstaller.installFromDevBase(started.baseUrl, started.devId, { sourceDir: dir });
-      if (!ret.success || !ret.plugin) {
-        throw new Error(ret.error?.message || "开发插件安装失败");
-      }
-      await pluginManager.hotReloadFromInfo(ret.plugin, { enabled: true, skipNotification: true });
-      if (hintPluginId && hintPluginId !== ret.plugin.id) {
-        pluginManager.removeDevSessionRecord({ pluginId: hintPluginId });
-      }
-      pluginManager.saveDevSessionRecord({
-        pluginId: ret.plugin.id,
-        devId: started.devId,
-        baseUrl: started.baseUrl,
-        dir
-      });
-      wireDevSession(ret.plugin.id, started.devId, started.baseUrl, dir);
-      return { pluginId: ret.plugin.id };
-    };
-
-    // ---- 阶段一：服务端注册表合并恢复（自愈本地记录丢失/被清理）----
-    try {
-      const listRes = await fetch(`${serviceUrl}/plugins/dev/list`);
-      if (listRes.ok) {
-        const listData = await listRes.json();
-        const serverSessions: any[] = listData?.data?.sessions || [];
-        const records = pluginManager.listDevSessionRecords();
-        const knownDirs = new Set(Object.values(records).map((r: any) => String(r?.dir || '').trim()).filter(Boolean));
-        console.log(`[PluginManager] 服务端开发会话注册表: ${serverSessions.length} 条`);
-        for (const s of serverSessions) {
-          if (!s?.devId || !s?.dir) continue;
-          if (s.dirExists === false) continue; // 目录已删除，服务端会自行清理注册表
-          if (externalizedPluginIdForDevSession(s)) {
-            pluginManager.removeDevSessionRecord({ devId: String(s.devId) });
-            continue;
-          }
-          if (knownDirs.has(String(s.dir).trim())) continue; // 本地已有记录，走阶段二
-          try {
-            const r = await restoreOne(String(s.dir));
-            restoredCount += 1;
-            console.log(`[PluginManager] 从服务端注册表恢复开发插件: ${r?.pluginId} (dir=${s.dir})`);
-          } catch (e) {
-            console.warn(`[PluginManager] 注册表恢复单个会话失败 (dir=${s.dir}):`, e);
-          }
-        }
-      }
-    } catch (e) {
-      console.warn('[PluginManager] 拉取服务端开发会话注册表失败（本地服务可能未就绪）:', e);
-    }
-
-    // ---- 阶段二：按本地记录恢复 ----
-    const saved = pluginManager.listDevSessionRecords();
-
-    if (Object.keys(saved).length === 0) {
-      console.log('[PluginManager] 没有需要恢复的开发会话');
-      if (!hadUnreachable) devSessionsRestoreRetryCount = 0;
-      return;
-    }
-    
-    console.log(`[PluginManager] 发现 ${Object.keys(saved).length} 个开发会话需要恢复`);
-    
-    // 恢复每个开发会话
-    for (const [pluginId, devInfo] of Object.entries(saved)) {
-      try {
-        if (EXTERNALIZED_BUILTIN_PLUGIN_IDS.has(pluginId)) {
-          pluginManager.removeDevSessionRecord({ pluginId });
-          continue;
-        }
-        const devId = devInfo.devId;
-        const dir = devInfo.dir;
-        
-        if (!devId || !dir) {
-          console.warn(`[PluginManager] 无效的开发会话信息: pluginId=${pluginId}`);
-          failedCount += 1;
-          continue;
-        }
-        
-        console.log(`[PluginManager] 恢复开发会话: pluginId=${pluginId}, devId=${devId}`);
-
-        const r = await restoreOne(dir, pluginId);
-        const restoredPluginId = r?.pluginId || pluginId;
-
-        // 清理旧 devId 的 WebSocket 登记与记录
-        const sessions = (window.zion.state.get("plugins.devSessions") || {}) as Record<string, any>;
-        const newDevId = pluginManager.listDevSessionRecords()[restoredPluginId]?.devId;
-        if (newDevId && newDevId !== devId) {
-          try { sessions[devId]?.ws?.close?.(); } catch {}
-          delete sessions[devId];
-          pluginManager.removeDevSessionRecord({ devId });
-        }
-
-        restoredCount += 1;
-        console.log(`[PluginManager] 开发会话恢复成功: pluginId=${restoredPluginId}`);
-      } catch (error: any) {
-        const errMsg = String(error?.message || error || "");
-        const isDefinitiveFailure = /^HTTP 4\d\d/.test(errMsg); // 目录不存在等明确失效
-        if (isDefinitiveFailure) {
-          failedCount += 1;
-          console.warn(`[PluginManager] 开发会话明确失效，清理记录: ${pluginId}`);
-          pluginManager.removeDevSessionRecord({ pluginId });
-        } else {
-          // 本地服务暂不可达（app/服务启动竞态）：保留记录，稍后重试
-          hadUnreachable = true;
-          console.warn(`[PluginManager] 本地服务暂不可达，保留开发会话 ${pluginId} 等待重试`);
-        }
-      }
-    }
-    
-    if (hadUnreachable) {
-      scheduleDevSessionsRestoreRetry(pluginManager, pluginInstaller);
-    } else {
-      devSessionsRestoreRetryCount = 0;
-    }
-
-    console.log(`[PluginManager] 开发会话恢复完成: restored=${restoredCount}, failed=${failedCount}`);
-  } catch (error) {
-    console.error('[PluginManager] 恢复开发会话失败:', error);
-  }
-}
-
 
 bootstrap();

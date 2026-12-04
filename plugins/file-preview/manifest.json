@@ -1,0 +1,12 @@
+{
+  "name": "dev.file-preview",
+  "version": "0.1.0",
+  "description": "预览工作区的音视频、表格、Office 文件与压缩包目录。",
+  "zion": {
+    "id": "dev.file-preview",
+    "name": "文件预览",
+    "version": "0.1.0",
+    "entries": { "workbench": "./workbench.mjs" },
+    "activationEvents": ["onStartupFinished"]
+  }
+}

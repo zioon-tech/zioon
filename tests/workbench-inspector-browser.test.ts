@@ -1,5 +1,6 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { initWorkbench } from "../src/ui/workbench/workbench";
+import { needsTopLevelDocument } from "../src/ui/workbench/document-navigation.mjs";
 import { bindWorkbenchCore, inspectorRuntime } from "../src/ui/workbench/runtime";
 
 function createState() {
@@ -39,6 +40,27 @@ function resetInspector() {
 describe("workbench inspector browser", () => {
   afterEach(() => {
     resetInspector();
+    vi.restoreAllMocks();
+  });
+
+  it("keeps Feishu document sign-in in one top-level tab and preserves the original URL", async () => {
+    const url = "https://team.feishu.cn/wiki/Abc?from=chat#section";
+    const external = vi.spyOn(HTMLAnchorElement.prototype,"click").mockImplementation(()=>{});
+    const host = document.body.appendChild(document.createElement("div"));
+    bindWorkbenchCore({state:createState(),events:{emit:()=>{},on:()=>({dispose(){}})}});
+    const wb = initWorkbench(host);
+    inspectorRuntime.show();
+    const address = host.querySelector<HTMLInputElement>(".zion-inspector-browser-address")!;
+    address.value = url; address.dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",bubbles:true}));
+    expect(external.mock.contexts[0]).toMatchObject({href:url,target:"_blank",rel:"noopener noreferrer"});
+    expect(host.querySelector(".zion-inspector-browser-frame")).toBeNull();
+    inspectorRuntime.open({id:"link",ownerId:"conversation",url,title:"飞书"});
+    expect(external).toHaveBeenCalledTimes(1);
+    expect(host.querySelector(".zion-inspector-state a")?.getAttribute("href")).toBe(url);
+    expect(host.querySelector("iframe")).toBeNull();
+    expect(needsTopLevelDocument("https://feishu.cn.example.com/wiki/Abc")).toBe(false);
+    expect(needsTopLevelDocument("https://team.larksuite.com/docx/Abc")).toBe(true);
+    wb.dispose();
   });
 
   it("opens a browser tab from the empty Inspector address bar", async () => {

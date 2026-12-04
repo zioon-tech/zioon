@@ -19,16 +19,16 @@ const I18N_NS = "dev.terminal-manager";
 const I18N_MESSAGES = {
   "zh-CN": {
     "category.terminal": "终端",
-    "cmd.openManager": "打开终端管理器",
-    "cmd.closeManager": "关闭终端管理器",
+    "cmd.openManager": "打开设备面板",
+    "cmd.closeManager": "关闭设备面板",
     "cmd.newSameLevel": "同级新建会话",
-    "ui.terminal": "终端",
+    "ui.devices": "设备",
     "ui.refresh": "刷新会话",
     "ui.sessions": "终端会话",
     "ui.loading": "正在读取会话...",
     "ui.newTerminal": "新建终端",
     "ui.collapseNew": "收起新建",
-    "ui.searchSessions": "搜索机器、项目或终端",
+    "ui.searchSessions": "搜索机器、目录或终端",
     "ui.create": "创建终端",
     "ui.cancel": "取消",
     "ui.injectContext": "在对话中注入终端上下文",
@@ -45,6 +45,7 @@ const I18N_MESSAGES = {
     "ui.noSessions": "还没有终端会话。点击“新建终端”创建一个本地会话。",
     "ui.noMatchingSessions": "没有匹配的终端会话。",
     "ui.sessionsUnit": "个会话",
+    "ui.terminalsUnit": "个终端",
     "ui.machinesUnit": "台机器",
     "ui.workspacesUnit": "个项目",
     "ui.available": "可用",
@@ -84,16 +85,16 @@ const I18N_MESSAGES = {
   },
   "en-US": {
     "category.terminal": "Terminal",
-    "cmd.openManager": "Open Terminal Manager",
-    "cmd.closeManager": "Close Terminal Manager",
+    "cmd.openManager": "Open Devices",
+    "cmd.closeManager": "Close Devices",
     "cmd.newSameLevel": "New Session at Same Level",
-    "ui.terminal": "Terminal",
+    "ui.devices": "Devices",
     "ui.refresh": "Refresh sessions",
     "ui.sessions": "Terminal Sessions",
     "ui.loading": "Loading sessions...",
     "ui.newTerminal": "New Terminal",
     "ui.collapseNew": "Collapse",
-    "ui.searchSessions": "Search machines, projects, or terminals",
+    "ui.searchSessions": "Search machines, folders, or terminals",
     "ui.create": "Create Terminal",
     "ui.cancel": "Cancel",
     "ui.injectContext": "Inject terminal context into chat",
@@ -110,6 +111,7 @@ const I18N_MESSAGES = {
     "ui.noSessions": "No terminal sessions yet. Click \"New Terminal\" to create a local session.",
     "ui.noMatchingSessions": "No matching terminal sessions.",
     "ui.sessionsUnit": "sessions",
+    "ui.terminalsUnit": "terminals",
     "ui.machinesUnit": "machines",
     "ui.workspacesUnit": "projects",
     "ui.available": "Available",
@@ -386,18 +388,18 @@ export async function activate(ctx) {
     const dispItem = window.zion.activityBar.registerItem({
       id: "terminal.activity",
       pluginId: "dev.terminal-manager",
-      icon: "$(remote)",
-      tooltip: "Terminal",
-      tooltipKey: "dev.terminal-manager.ui.terminal",
+      icon: "$(devices)",
+      tooltip: "Devices",
+      tooltipKey: "dev.terminal-manager.ui.devices",
       sideBarViewId: "terminal.manager",
       order: 30
     });
     const dispView = window.zion.sideBar.registerView({
       id: "terminal.manager",
       pluginId: "dev.terminal-manager",
-      title: "Terminal",
-      titleKey: "dev.terminal-manager.ui.terminal",
-      icon: "$(terminal)",
+      title: "Devices",
+      titleKey: "dev.terminal-manager.ui.devices",
+      icon: "$(devices)",
       order: 30,
       location: "sidebar",
       headerActions: [
@@ -495,9 +497,9 @@ export async function activate(ctx) {
         const enabled = include !== false;
         return [
           {
-            title: "打开终端管理器",
-            description: "打开终端会话管理面板",
-            icon: "$(window)",
+            title: "打开设备面板",
+            description: "查看设备、目录和终端会话",
+            icon: "$(devices)",
             execute: () => window.zion.commands.executeCommand("terminal.openManager")
           },
           {
@@ -620,15 +622,15 @@ export async function activate(ctx) {
       {
         id: "terminal.openManager",
         triggers: ["terminal-open", "term-open", "open-terminal"],
-        title: "打开终端管理器",
-        description: "打开终端会话管理面板",
+        title: "打开设备面板",
+        description: "查看设备、目录和终端会话",
         priority: 100
       },
       {
         id: "terminal.closeManager",
         triggers: ["terminal-close", "term-close", "close-terminal", "close-term"],
-        title: "关闭终端管理器",
-        description: "关闭终端会话管理面板",
+        title: "关闭设备面板",
+        description: "关闭设备侧栏",
         priority: 90
       },
       {

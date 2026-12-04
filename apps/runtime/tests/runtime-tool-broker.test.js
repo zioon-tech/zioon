@@ -110,6 +110,34 @@ function controlledLifecycle() {
 }
 
 describe("RuntimeToolBroker", () => {
+  it("retires only Python MCP aliases and preserves account MCP tools", async () => {
+    const aliases = ["mcpListTools", "mcpCall"];
+    const accountTool = { name: "mcp__account__echo", inputSchema: { type: "object" } };
+    const localTools = {
+      supportedToolNames: aliases, getToolDefinitions: () => aliases.map(name => ({ name })),
+      listTools: vi.fn(async () => aliases.map(name => ({ name }))), invoke: vi.fn()
+    };
+    const pluginTools = {
+      supportedToolNames: [accountTool.name], getToolDefinitions: () => [accountTool],
+      listTools: vi.fn(async () => [accountTool]), hasTool: name => name === accountTool.name,
+      invoke: vi.fn(async () => ({ ok: true, content: "account MCP result" }))
+    };
+    const receipts = { ...receiptStore(), getToolReceipt: vi.fn() };
+    const broker = new RuntimeToolBroker({ localTools, pluginTools, receipts });
+    const definitions = await broker.listTools({ policy: { allowedTools: [...aliases, accountTool.name] } });
+    expect(definitions.map(tool => tool.name)).toEqual([accountTool.name]);
+    for (const name of aliases) {
+      expect(broker.supportedToolNames).not.toContain(name);
+      await expect(broker.invoke(invocation(name), new CancellationController().signal))
+        .rejects.toMatchObject({ code: "legacy_mcp_retired" });
+    }
+    expect(receipts.getToolReceipt).not.toHaveBeenCalled();
+    expect(localTools.invoke).not.toHaveBeenCalled();
+    expect(await broker.invoke(invocation(accountTool.name), new CancellationController().signal))
+      .toMatchObject({ ok: true, content: "account MCP result" });
+    expect(pluginTools.invoke).toHaveBeenCalledTimes(1);
+  });
+
   it("disables MCP discovery and invocation before consulting durable receipts", async () => {
     const localDefinitions = ["Bash", "mcpListTools", "mcpCall"].map((name) => ({
       name, inputSchema: { type: "object" }
@@ -514,13 +542,14 @@ describe("RuntimeToolBroker", () => {
     expect(localTools.invoke).not.toHaveBeenCalled();
   });
 
-  it("enforces the durable mail quota before delegating", async () => {
+  it("enforces the durable mail quota before Runtime delivery without delegating", async () => {
     const receipts = receiptStore();
     const localTools = {
       listTools: async () => [{ name: "sendMail" }],
       invoke: vi.fn(async () => ({ ok: true, content: "sent" }))
     };
-    const broker = new RuntimeToolBroker({ localTools, receipts });
+    const mailService = { send: vi.fn(async () => ({ ok: true, content: "sent" })) };
+    const broker = new RuntimeToolBroker({ localTools, receipts, mailService });
     const base = invocation("sendMail", {
       to: ["allowed@example.com"],
       subject: "Report",
@@ -537,7 +566,8 @@ describe("RuntimeToolBroker", () => {
       ...base,
       invocationId: "invocation:sendMail:2"
     }, signal)).rejects.toThrow("mail quota exceeded");
-    expect(localTools.invoke).toHaveBeenCalledTimes(1);
+    expect(mailService.send).toHaveBeenCalledTimes(1);
+    expect(localTools.invoke).not.toHaveBeenCalled();
   });
 
   it("times out read tools as retryable and permits a fresh invocation", async () => {

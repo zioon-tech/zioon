@@ -1,7 +1,7 @@
 export const runtimeAnnotationFields = new Set([
   "id", "kind", "runId", "segmentKey", "toolCallId", "assistantBlockId",
   "requiresDocumentAnchor", "name", "args", "result", "ok", "text",
-  "status", "sequence", "artifactIds", "updatedAt", "executionContext", "from", "to",
+  "status", "sequence", "artifactIds", "updatedAt", "executionContext", "fileReference", "from", "to",
   "detailRef", "detailSessionId", "detailHydratedRef",
   "bodyRef", "bodySessionId", "bodyKind", "bodyBytes", "bodyHydratedRef"
 ]);

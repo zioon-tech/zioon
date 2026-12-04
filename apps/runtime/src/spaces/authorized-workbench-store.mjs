@@ -2,7 +2,6 @@ import { accountError } from "../accounts/account-policy.mjs";
 import { mergeSessionTree } from "../session-tree-merge.mjs";
 import { randomUUID, createHash } from "node:crypto";
 import { contentSpaceId } from "../sharing/content-scope.mjs";
-import { sessionCardDetails } from "../session-card-projection.mjs";
 
 const sessionIds = (tree) => tree?.type === "session" ? [tree.id] : (tree?.children || []).flatMap(sessionIds);
 const omitDeletedSessions = (tree, deleted) => {
@@ -59,23 +58,64 @@ export function createAuthorizedWorkbenchStore({ store, spaces, principal }) {
   if (principal.contentScope) {
     const documentId = principal.contentScope.documentId;
     const exact = id => { if (id !== documentId) throw accountError(403, "content_document_mismatch"); };
-    const contentRecord = record => !record ? record : { ...record, sharedContent: true,
-      meta: Object.fromEntries(Object.entries(record.meta || {}).filter(([key]) =>
-        ["id", "title", "createdAt", "updatedAt", "size", "hash", "titleAuto"].includes(key))) };
+    const visibleCardSource = async (source, client) => {
+      if (!source) return source;
+      const runIds = [...new Set(["tools", "thinking"].flatMap(kind =>
+        source.cards[kind].map(card => card.runId).filter(id => typeof id === "string" && id)))];
+      const rows = runIds.length ? (await client.query(
+        `SELECT id FROM runtime_runs WHERE space_id=$1 AND id=ANY($2::text[])
+         AND payload_json->>'sessionId'=$3
+         AND payload_json#>>'{principal,contentScope,originSpaceId}'=$1
+         AND payload_json#>>'{principal,contentScope,documentId}'=$3`,
+        [spaceId, runIds, documentId])).rows : [];
+      const visibleRuns = new Set(rows.map(row => row.id));
+      return { ...source, cards: Object.fromEntries(["tools", "thinking"].map(kind =>
+        [kind, source.cards[kind].filter(card => visibleRuns.has(card.runId))])) };
+    };
+    const contentRecord = async (record, client, source = null) => {
+      if (!record) return record;
+      const meta = Object.fromEntries(Object.entries(record.meta || {}).filter(([key]) =>
+        ["id", "title", "createdAt", "updatedAt", "size", "hash", "titleAuto"].includes(key)));
+      source ??= await visibleCardSource(await store.readSessionCardSource(documentId, client), client);
+      // Filter authoritative headers before any lazy body lookup. Metadata is
+      // only a preference overlay, not an authorization index.
+      meta.annotations = source?.cards || { tools: [], thinking: [] };
+      return { ...record, sharedContent: true, meta };
+    };
     const scoped = {
       async readSession(id, options) {
-        exact(id); await spaces.requireDocument(userId, spaceId, id);
-        const record = await store.readSession(id, undefined, options);
-        return contentRecord(record);
+        exact(id);
+        return mutate(id, "view", async client => {
+          const record = await store.readSession(id, client, { ...options, cardView: "references" });
+          const source = await visibleCardSource(await store.readSessionCardSource(id, client, record), client);
+          return contentRecord(record, client, source);
+        });
       },
       async readSessionMetadataRecord(id, options) {
-        exact(id); await spaces.requireDocument(userId, spaceId, id, "view");
-        return contentRecord(await store.readSessionMetadataRecord(id, options));
+        exact(id);
+        return mutate(id, "view", async client => {
+          const source = await visibleCardSource(await store.readSessionCardSource(id, client), client);
+          return contentRecord(source?.record ?? null, client, source);
+        });
       },
       async readSessionCardDetails(id, requests) {
         exact(id);
-        // A document-only sharing grant exposes content, not private Run metadata.
-        return mutate(id, "view", () => sessionCardDetails({ meta: {} }, requests));
+        return mutate(id, "view", async client => {
+          if (!Array.isArray(requests) || !requests.length || requests.length > 100
+            || requests.some(request => !["tools", "thinking"].includes(request?.kind)
+              || typeof request.id !== "string" || !/^[a-f0-9]{64}$/.test(request.ref || "")
+              || (request.storage != null && request.storage !== "body"))) {
+            throw accountError(400, "invalid_card_detail_request");
+          }
+          const source = await visibleCardSource(await store.readSessionCardSource(id, client), client);
+          if (!source || source.record?.deleted) return null;
+          for (const request of requests) {
+            if (!source.cards[request.kind].some(card => card.id === request.id)) {
+              throw accountError(404, "card_not_found");
+            }
+          }
+          return store.readSessionCardDetails(id, requests, client, source);
+        });
       },
       async listSessionRevisions(id) { exact(id); await spaces.requireDocument(userId, spaceId, id); return store.listSessionRevisions(id); },
       async updateSession(id, input) {
@@ -87,13 +127,13 @@ export function createAuthorizedWorkbenchStore({ store, spaces, principal }) {
           await spaces.requireDocument(userId, spaceId, id, "edit", client);
           if (allowed.text != null) await spaces.bindDocumentAssets(userId, spaceId, id,
             [...String(allowed.text).matchAll(/zion-asset:\/\/([A-Za-z0-9_-]+)/g)].map(m => m[1]), client);
-          return contentRecord(await store.updateSession(id, operation(allowed, "update", id), { client, afterCommit }));
+          return contentRecord(await store.updateSession(id, operation(allowed, "update", id), { client, afterCommit }), client);
         });
       },
       async restoreSessionRevision(id, revision, operationId) {
         exact(id);
         return mutate(id, "edit", async (client, afterCommit) => contentRecord(await store.restoreSessionRevision(id, revision,
-          operation({ operation_id: operationId }, "restore", id).operation_id, { client, afterCommit })));
+          operation({ operation_id: operationId }, "restore", id).operation_id, { client, afterCommit }), client));
       },
       async listEvents(after, options) {
         exact(options?.sessionId);

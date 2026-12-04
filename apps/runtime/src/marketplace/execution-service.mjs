@@ -25,6 +25,7 @@ export function withExtensionTools(plugins, service) {
     get supportedToolNames() { return [...plugins.supportedToolNames, EXTENSIONS_CALL_TOOL.name]; },
     getToolDefinitions: () => [...plugins.getToolDefinitions(), EXTENSIONS_CALL_TOOL],
     async authorizeInvocation(invocation) {
+      await plugins.authorizeInvocation?.(invocation);
       const args = invocation.toolCall?.arguments || {};
       if (invocation.toolCall?.name === EXTENSIONS_CALL_TOOL.name && args.action !== "list") {
         const fixed = await service.fixedOperation(args, invocation);
@@ -167,16 +168,17 @@ export class ExtensionExecutionService {
     return { ok, content: JSON.stringify({ listingId: args.listingId, nodeId, version: install.version, result }),
       ...(!ok ? { failureCode: "extension_tool_error", retryable: false } : {}) };
   }
-  async authorizeHost(context, install, { modelOnly = false } = {}) {
+  async authorizeHost(context, install, { modelOnly = false, reconnect = false, target } = {}) {
     const { nodeId, workspaceRoot } = install.config;
-    if (!await this.allowNode(nodeId, context.principal)) fail("extension_node_denied", "请选择账户沙箱或已授权的实体 Node，平台服务器不能执行扩展");
+    const authorizedModelHost = modelOnly && await this.bridge.authorizeModelHost?.(nodeId, context.principal, { reconnect, target });
+    if (!authorizedModelHost && !await this.allowNode(nodeId, context.principal)) fail("extension_node_denied", "请选择账户沙箱或已授权的实体 Node，平台服务器不能执行扩展");
     const canStageHost = context.policy?.preset === "trusted-automation"
       && ["write", "Bash"].every((name) => context.policy.allowedTools?.includes(name));
     // A selected, pinned model uses the native model Host independently of
     // exposed chat tools. Shell-based Host staging still requires write/Bash.
-    const nativeModelHost = modelOnly
+    const nativeModelHost = authorizedModelHost || (modelOnly
       && this.bridge.nativeInvoke
-      && await this.bridge.hasNativeHost(nodeId, context.principal);
+      && await this.bridge.hasNativeHost(nodeId, context.principal));
     if (!canStageHost && !nativeModelHost) fail("extension_policy_denied", "扩展执行需要原生模型 Host，或当前 Run 授权 write、Bash 和 trusted-automation");
     for (const path of [workspaceRoot, install.config.credentialsFile].filter(Boolean)) {
       if (context.policy.fileRoots?.length && !context.policy.fileRoots.some((root) => {
@@ -189,6 +191,7 @@ export class ExtensionExecutionService {
           && !relative.startsWith(`..${paths.sep}`));
       })) fail("extension_path_denied", "扩展目录或凭据文件超出当前 Run 授权");
     }
+    return authorizedModelHost?.resourceBindingId ? authorizedModelHost : undefined;
   }
   async commandOperation(pluginId, args, principal) {
     const snapshot = await this.marketplace.snapshot(String(principal?.userId || principal?.user?.id || ""));

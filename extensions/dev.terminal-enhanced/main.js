@@ -1,11 +1,13 @@
 import { workbenchStorage as localStorage } from "../../src/runtime/workbench-space.ts";
 import { installTerminalEnhancedPanel } from "./panel.js";
+import { workbenchAdcWorkspace } from "../../src/runtime/workbench-adc-workspace.mjs";
 import { getTerminalSessionRequirementError } from "../dev.tools/terminal-tool-context.js";
 import {
   runtimeDeviceServiceBaseUrl
 } from "../../src/runtime/workbench-runtime-config.ts";
 
 const I18N_NS = "dev.terminal-enhanced";
+const adcSequences = new Map();
 const TERMINAL_SESSION_REQUIRED_ERROR = "Missing session_id. Use terminal_inventory workspace preferred_session_id, or call terminalManage with action=\"list\" to choose a terminal session. Do not use machine_id, workspace_id, local, or ssh as session_id.";
 const I18N_MESSAGES = {
   "zh-CN": {
@@ -23,7 +25,7 @@ const I18N_MESSAGES = {
     "ui.ssh": "SSH",
     "ui.noSessions": "没有会话",
     "ui.newLocalSession": "新建本地会话",
-    "ui.openManager": "打开终端管理器",
+    "ui.openManager": "打开设备面板",
     "ui.switchSession": "切换终端会话",
     "ui.active": "当前",
     "ui.none": "无",
@@ -83,7 +85,7 @@ const I18N_MESSAGES = {
     "ui.ssh": "SSH",
     "ui.noSessions": "No sessions",
     "ui.newLocalSession": "New Local Session",
-    "ui.openManager": "Open Terminal Manager",
+    "ui.openManager": "Open Devices",
     "ui.switchSession": "Switch terminal session",
     "ui.active": "Active",
     "ui.none": "None",
@@ -196,13 +198,7 @@ function buildRecentTerminalOutputsXml(outputs) {
 function readBaseUrl() {
   const runtimeBase = runtimeDeviceServiceBaseUrl("local-tools");
   if (runtimeBase) return runtimeBase;
-  const st1 = window.zion?.state?.get("localTools.baseUrl");
-  if (typeof st1 === "string" && st1.trim()) return st1.trim();
-  try {
-    const s = localStorage.getItem("zion.localTools.baseUrl") || localStorage.getItem("zion.localSearch.baseUrl") || "";
-    if (s) return s.trim();
-  } catch {}
-  return "http://127.0.0.1:8765";
+  throw new Error("请先连接 Zioon Runtime，再从设备目录打开终端。");
 }
 
 /**
@@ -249,6 +245,9 @@ function pushHistory(record) {
  * - Syncs CWD into terminal.sessions if provided
  */
 async function executeInSession(sessionId, command, options = {}) {
+  if (String(sessionId).startsWith("adc-terminal-")) {
+    throw new Error("ADC 自动化命令请使用此工作区的 Bash 工具；交互命令直接在终端输入。");
+  }
   const base = readBaseUrl().replace(/\/$/, "");
   const payload = { command: String(command || ""), timeout: options.timeout && Number(options.timeout) || undefined };
   const started = Date.now();
@@ -1023,6 +1022,14 @@ export function connectCommandRelay(sessionId) {
  * - Returns { send(data), resize(cols, rows), dispose() }
  */
 export function connectPty(sessionId, cols = 80, rows = 24) {
+  if (String(sessionId).startsWith("adc-terminal-")) {
+    const session = window.zion?.state?.get?.("terminal.sessions")?.find(s => s.id === sessionId);
+    if (!session) throw new Error("ADC 终端引用已失效，请刷新工作区。");
+    const handle = workbenchAdcWorkspace().connectTerminal(session, cols, rows, adcSequences.get(sessionId) || 0);
+    const dispose = handle.dispose;
+    handle.dispose = () => { adcSequences.set(sessionId, handle.lastSequence); dispose(); };
+    return handle;
+  }
   const base = readBaseUrl().replace(/\/$/, "");
   if (base.includes("/v1/device-services/")) {
     return connectRuntimePty(base, sessionId, cols, rows);
@@ -1112,6 +1119,10 @@ export function connectPty(sessionId, cols = 80, rows = 24) {
  * Reactivate a session (for SSH sessions that have disconnected)
  */
 async function reactivateSession(sessionId) {
+  if (String(sessionId).startsWith("adc-terminal-")) {
+    try { await workbenchAdcWorkspace().api(`/v1/adc-workspaces/terminals/${encodeURIComponent(sessionId)}`); return true; }
+    catch { return false; }
+  }
   try {
     const base = readBaseUrl().replace(/\/$/, "");
     const res = await fetch(`${base}/sessions/${encodeURIComponent(sessionId)}/activate`, {
@@ -1449,7 +1460,7 @@ export async function activate(ctx) {
       pluginId: "dev.terminal-enhanced",
       title: "Terminal",
       titleKey: "dev.terminal-enhanced.ui.terminal",
-      icon: "$(remote)",
+      icon: "$(terminal-window)",
       order: 10,
       keepWhenActive: true,
       maximizable: true,
@@ -1520,7 +1531,7 @@ export async function activate(ctx) {
       pluginId: "dev.terminal-enhanced",
       title: "Terminal",
       titleKey: "dev.terminal-enhanced.ui.terminal",
-      icon: "$(remote)",
+      icon: "$(terminal-window)",
       order: 30,
       keepWhenActive: true,
       onActivate: () => {
@@ -1717,7 +1728,7 @@ export async function activate(ctx) {
           await window.zion.commands.executeCommand("terminal.openPanel");
         } catch {}
       });
-      addItem(t("ui.openManager", "Open Terminal Manager"), () => window.zion.commands.executeCommand("terminal.openManager"));
+      addItem(t("ui.openManager", "Open Devices"), () => window.zion.commands.executeCommand("terminal.openManager"));
     };
 
     const openMenu = async () => {

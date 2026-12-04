@@ -1,4 +1,41 @@
 import { DEFAULT_INTERACTION_PROFILE_ID } from "./interaction-profile-store.mjs";
+import { AsyncQueue } from "../../../packages/runtime/dist/async-queue.js";
+import { CancellationController } from "../../../packages/runtime/dist/index.js";
+
+function continueAdcTask(initial, executor, context, cancelAdc) {
+  const events = new AsyncQueue(), cancellation = new CancellationController();
+  let current = initial;
+  const deadline = Date.now() + Math.min(3600000, Number(context.timeoutMs) || 1800000);
+  const completion = (async () => {
+    try {
+      while (true) {
+        const forwarding = (async () => { for await (const event of current.events) events.push(event); })();
+        const result = await current.completion;
+        await forwarding;
+        if (result.status !== "waiting") return result;
+        cancellation.signal.throwIfCancelled();
+        if (Date.now() >= deadline) throw new Error("adc_agent_task_timeout");
+        await new Promise((resolve, reject) => {
+          let subscription;
+          const timer = setTimeout(() => { subscription?.dispose?.(); resolve(); }, 1000);
+          subscription = cancellation.signal.onCancel(() => {
+            clearTimeout(timer); subscription?.dispose?.(); reject(new Error("adc_agent_task_cancelled"));
+          });
+        });
+        current = await executor.resume(initial.runId, { waitId: result.waiting.id,
+          timeoutMs: Math.max(1000, deadline - Date.now()) });
+      }
+    } catch (error) {
+      await cancelAdc?.({ ...context, runId: initial.runId });
+      await current.abort(error.message).catch(() => {});
+      throw error;
+    } finally { events.close(); }
+  })();
+  return { ...initial, events, completion, async abort(reason) {
+    cancellation.cancel(reason); await current.abort(reason);
+    await cancelAdc?.({ ...context, runId: initial.runId });
+  } };
+}
 
 function stringList(value) {
   return Array.isArray(value)
@@ -127,7 +164,8 @@ export function deriveAgentTaskPolicy(task = {}, {
 export function createAgentRunnerPluginService({
   getExecutor,
   interactionProfiles,
-  resolveModel
+  resolveModel,
+  cancelAdc = null
 }) {
   const activeRuns = new Map();
   return Object.freeze({
@@ -136,6 +174,7 @@ export function createAgentRunnerPluginService({
       parentRunId = "",
       parentAttemptId = "",
       principal,
+      target,
       projectId = "",
       policy = {}
     } = {}) {
@@ -156,13 +195,14 @@ export function createAgentRunnerPluginService({
         profilePolicy: profile.policy,
         parentPolicy: policy
       });
-      const handle = executor.execute({
+      let handle = executor.execute({
         title: task.title || `Agent Task: ${task.id}`,
         messages: buildAgentTaskMessages(task),
         interactionProfileId: profile.id,
         sessionId,
         projectId: projectId || task.projectId || undefined,
         ...(principal ? { principal: { ...principal, parentRunId } } : {}),
+        ...(target ? { target: structuredClone(target) } : {}),
         model,
         policy: runPolicy,
         maxTurns: Math.max(1, Number(task.maxTurns || 8)),
@@ -175,6 +215,7 @@ export function createAgentRunnerPluginService({
           interactionProfileId: profile.id
         }
       });
+      if (target?.provider === "adc") handle = continueAdcTask(handle, executor, { principal, target }, cancelAdc);
       activeRuns.set(handle.runId, handle);
       handle.completion
         .finally(() => activeRuns.delete(handle.runId))

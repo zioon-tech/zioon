@@ -1,5 +1,6 @@
 import { json, readJson } from "../access-control.mjs";
 import { accountError } from "../accounts/account-policy.mjs";
+import { recordQuery } from "./record-query.mjs";
 
 export function createPlatformAdminHandler({ service, access }) {
   return async (request, response, url) => {
@@ -8,12 +9,23 @@ export function createPlatformAdminHandler({ service, access }) {
       return true;
     }
     if (!url.pathname.startsWith("/v1/platform-admin/")) return false;
+    response.setHeader("cache-control", "no-store");
     try {
       const principal = await access.requireLogin(request);
       const role = await service.requireRole(principal);
       const path = url.pathname.slice("/v1/platform-admin/".length);
       if (request.method === "GET") {
-        const reads = { overview: () => service.overview(), accounts: () => service.accounts(),
+        if (path === "run-details") {
+          json(response, 200, await service.runDetails(url.searchParams));
+          return true;
+        }
+        if (path === "account-directory" || path.startsWith("records/")) {
+          const query = recordQuery(url.searchParams);
+          json(response, 200, path === "account-directory" ? await service.accountDirectory(query)
+            : await service.records(path.slice(8), query));
+          return true;
+        }
+        const reads = { overview: () => service.overview(), operations: () => service.operations(), accounts: () => service.accounts(),
           runs: () => service.runs(), workspaces: () => service.workspaces(), roles: () => service.roles(),
           incidents: () => service.incidents(), audit: () => service.history(),
           me: () => ({ user: { id: principal.user.id, name: principal.user.name, email: principal.user.email }, ...role }) };

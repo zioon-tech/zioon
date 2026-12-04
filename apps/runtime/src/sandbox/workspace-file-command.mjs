@@ -6,7 +6,7 @@ export function workspaceFileCommand(name, args, { payloadPath = "", fileRoots =
     throw new Error("Invalid workspace payload path");
   }
   const python = `
-import os,json,base64,pathlib,hashlib,re,fnmatch,time,uuid
+import os,json,base64,pathlib,hashlib,re,fnmatch,time,uuid,mimetypes
 a=json.loads(${payloadPath
     ? `pathlib.Path('${payloadPath}').read_bytes()`
     : `base64.b64decode('${payload}')`})
@@ -44,14 +44,39 @@ def commit(content):
         os.replace(temporary,p)
     finally: temporary.unlink(missing_ok=True)
     d=os.open(p.parent,os.O_RDONLY); os.fsync(d); os.close(d)
-if name=='read':
+if name=='read' and a.get('_file_stat') and p.is_dir():
+    out={'path':str(p),'kind':'directory','size':0,'writable':os.access(p,os.W_OK)}
+elif name=='read' and (a.get('_file_bytes') or a.get('_file_stat')):
+    with open(p,'rb') as f:
+        st=os.fstat(f.fileno())
+        if a.get('stream')=='1':
+            version='stat:'+':'.join(str(v) for v in (st.st_dev,st.st_ino,st.st_size,st.st_mtime_ns,st.st_ctime_ns))
+        else:
+            h=hashlib.sha256()
+            while True:
+                chunk=f.read(256*1024)
+                if not chunk: break
+                h.update(chunk)
+            version=h.hexdigest()
+        if a.get('version') and a['version']!=version: raise ValueError('content_hash_conflict')
+        offset=max(0,int(a.get('byte_offset') or 0))
+        length=max(1,min(4*1024*1024,int(a.get('byte_limit') or 256*1024)))
+        f.seek(offset)
+        data=f.read(length) if a.get('_file_bytes') else b''
+        final=os.fstat(f.fileno())
+        if (st.st_mtime_ns,st.st_ctime_ns,st.st_size)!=(final.st_mtime_ns,final.st_ctime_ns,final.st_size): raise ValueError('content_hash_conflict')
+    out={'path':str(p),'size':st.st_size,('stream_version' if a.get('stream')=='1' else 'content_hash'):version,'writable':os.access(p,os.W_OK),
+        'media_type':mimetypes.guess_type(str(p))[0] or 'application/octet-stream',
+        'data':base64.b64encode(data).decode(),'bytes':len(data),'next_offset':offset+len(data),
+        'truncated':offset+len(data)<st.st_size,'kind':'file'}
+elif name=='read':
     content=load(); lines=content.splitlines(keepends=True)
     offset=int(a.get('offset') or 0); limit=int(a.get('limit') or 200)
     out={'path':str(p),'content':content if plugin else ''.join(lines[offset:offset+limit]),'content_hash':hashlib.sha256(content.encode()).hexdigest(),'truncated':False if plugin else offset+limit<len(lines)}
 elif name in ('write','edit'):
     if plugin: reject_symlinks()
     p.parent.mkdir(parents=True,exist_ok=True,mode=0o700)
-    lock=pathlib.Path(str(p)+'.zion-lock') if plugin else None
+    lock=pathlib.Path(str(p)+'.zion-lock')
     if lock:
         deadline=time.time()+10
         while True:
@@ -84,17 +109,22 @@ elif name=='tree' and plugin and a.get('_plugin_entries'):
     if not p.exists(): raise FileNotFoundError(str(p))
     if not p.is_dir(): raise ValueError('directory_path_required')
     entries=[]
+    offset=max(0,int(a.get('offset') or 0))
+    limit=max(1,min(500,int(a.get('limit') or 120)))
     for q in sorted(p.iterdir(),key=lambda item:item.name):
         if q.is_symlink() or q.name.endswith('.zion-lock'): continue
         resolved=q.resolve()
         if not allowed(resolved): continue
+        st=q.stat()
         entries.append({
             'name':q.name,
             'path':str(resolved),
-            'type':'directory' if q.is_dir() else 'file'
+            'type':'directory' if q.is_dir() else 'file',
+            'size':st.st_size,'modified':st.st_mtime*1000
         })
-        if len(entries)>=200: break
-    out={'path':str(p),'entries':entries,'truncated':len(entries)>=200}
+    page=entries[offset:offset+limit]
+    out={'path':str(p),'entries':page,'truncated':offset+len(page)<len(entries),
+        'next_offset':offset+len(page),'total':len(entries)}
 else:
     files=[]; matches=[]; scanned=0
     pattern=a.get('pattern','*')

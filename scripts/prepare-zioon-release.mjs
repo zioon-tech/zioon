@@ -11,9 +11,10 @@ const output = resolve(root, "../../ZIOON-RELEASE-20261025");
 const payload = join(output, "payload");
 await rm(payload, { recursive: true, force: true });
 await mkdir(join(payload, "source"), { recursive: true });
-const paths = ["apps/runtime/src", "apps/runtime/bin", "apps/runtime/package.json",
+const paths = ["apps/runtime/src", "apps/runtime/generated", "apps/runtime/bin", "apps/runtime/package.json",
   "apps/device-connector/src", "apps/device-connector/package.json", "src",
   "packages/runtime/dist", "packages/runtime/package.json", "packages/plugin-sdk/src",
+  "packages/device-runtime/src", "packages/device-runtime/package.json",
   "packages/runtime-client/src", "packages/local-tools-client/src", "packages/node-protocol/src",
   "packages/account-ui/src", "packages/sandbox", "packages/zioon-account", "extensions"];
 const ignore = (src) => !src.split("/").some((name) => [

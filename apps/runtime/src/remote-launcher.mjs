@@ -257,7 +257,7 @@ export async function runRemoteLauncher({
     "--port", String(port),
     "--data-dir", dataDirectory,
     "--workbench-dist", distPath,
-    "--runtime-plugins", "dev.session-manager,dev.skills,dev.tools,dev.plugins,dev.terminal-manager,dev.identity,dev.memory,dev.agents,dev.scheduler,dev.langchain-chat,dev.mail,dev.context-compression,dev.goal,dev.observability"
+    "--runtime-plugins", "dev.session-manager,dev.skills,dev.tools,dev.plugins,dev.terminal-manager,dev.identity,dev.agents,dev.scheduler,dev.langchain-chat,dev.mail,dev.context-compression,dev.goal,dev.observability"
   ], {
     cwd: REPOSITORY_ROOT,
     detached: process.platform !== "win32",

@@ -1,5 +1,5 @@
 import {
-  RECEIPT_CACHE_MAX_BYTES, encodeReceiptBody, hydrateReceiptRows, receiptReadSql, storeReceiptBody
+  RECEIPT_CACHE_MAX_BYTES, encodeReceiptBody, hydrateReceiptRows, receiptReadSql, insertReceiptBody
 } from "./receipt-bodies.mjs";
 
 function jsonValue(value) {
@@ -158,8 +158,8 @@ export class PostgresNodeStateStore {
     const write = await this.transaction(async client => {
       const inserted = await client.query(
       `INSERT INTO runtime_invocation_receipts
-       (space_id, invocation_id, node_id, result_json, completed_at, result_skip_reason)
-       VALUES ($1, $2, $3, $4::jsonb, $5, $6)
+        (space_id, invocation_id, node_id, result_json, completed_at, result_skip_reason, result_ref)
+        VALUES ($1, $2, $3, $4::jsonb, $5, $6, $7)
        ON CONFLICT (space_id, invocation_id) DO NOTHING
        RETURNING invocation_id, node_id, completed_at`,
       [
@@ -168,17 +168,18 @@ export class PostgresNodeStateStore {
         nodeId,
         JSON.stringify(encoded.body ? encoded.header : encoded.value),
         completedAt,
-        encoded.skipReason || null
+        encoded.skipReason || null,
+        encoded.body?.ref || null
       ]
       );
-      if (inserted.rowCount && encoded.body) await storeReceiptBody(client, "runtime_invocation_receipts",
-        this.spaceId, invocationId, result, encoded);
+      if (inserted.rowCount) await insertReceiptBody(client, this.spaceId, encoded);
       return inserted;
     });
     if (write.rowCount) {
       // The caller already owns the result; avoid transferring it back from
       // PostgreSQL. A competing write still uses the committed receipt.
-      return { invocationId, nodeId, result, completedAt, duplicate: false };
+      return { invocationId: String(invocationId), nodeId: String(nodeId),
+        result: encoded.value, completedAt: Number(completedAt), duplicate: false };
     }
     const receipt = await this.getReceipt(invocationId);
     if (!receipt) {

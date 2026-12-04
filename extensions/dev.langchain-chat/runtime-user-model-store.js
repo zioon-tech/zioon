@@ -76,6 +76,8 @@ export function mergeRuntimeModelProfileConfig(config, profile) {
   };
   copyDefined(profile, "temperature");
   copyDefined(profile, "maxOutputTokens", "max_tokens");
+  copyDefined(metadata, "description");
+  copyDefined(metadata, "maxOutputTokens");
   copyDefined(capabilities, "supportsImage");
   copyDefined(capabilities, "supportsThinking");
   copyDefined(capabilities, "supportsThinkingEffort");
@@ -89,6 +91,48 @@ export function mergeRuntimeModelProfileConfig(config, profile) {
   copyDefined(metadata, "defaultOutputTokens", "max_tokens");
   copyDefined(metadata, "pricing");
   return next;
+}
+
+// Plugin profiles are account-owned; never fall back to a browser-only save.
+export async function updateExtensionModel({
+  profileId, config = {},
+  state = globalThis.window?.zion?.state,
+  storage = localStorage,
+  fetchImpl = globalThis.fetch
+} = {}) {
+  const runtime = shouldUseRuntimeModelStore({ state, storage });
+  if (!runtime || !String(profileId || "").startsWith("extension."))
+    throw new Error("插件模型需要连接工作台后保存");
+  if (state?.get?.("workbench.accessChanged"))
+    throw new Error("账户或访问权限已变化，请重新进入工作台");
+  const nullable = value => value === undefined || value === "" ? null : value;
+  const client = createHttpRuntimeClient({ baseUrl: runtime.baseUrl, fetchImpl });
+  const profile = await client.upsertModelProfile(profileId, { profile: {
+    id: profileId, label: nullable(config.label),
+    temperature: nullable(config.temperature),
+    maxOutputTokens: nullable(config.max_tokens),
+    metadata: {
+      description: nullable(config.description),
+      contextWindowTokens: nullable(config.contextWindowTokens),
+      maxInputTokens: nullable(config.maxInputTokens),
+      maxOutputTokens: nullable(config.maxOutputTokens),
+      pricing: {
+        inputPerMTok: nullable(config.pricing?.inputPerMTok),
+        outputPerMTok: nullable(config.pricing?.outputPerMTok),
+        currency: "USD"
+      },
+      stream: config.stream !== false
+    },
+    capabilities: {
+      supportsImage: config.supportsImage === true,
+      thinkingMode: config.thinkingMode || "auto",
+      thinkingEffort: config.thinkingEffort || "auto",
+      preservedThinking: config.preservedThinking === true,
+      interleavedThinking: config.interleavedThinking === true
+    }
+  } });
+  invalidateRuntimeDynamicModelCache();
+  return { savedTo: "runtime", profile };
 }
 
 function objectValue(value) {
@@ -342,6 +386,14 @@ export async function loadDynamicModelStore({
   try {
     const remote = await loadRuntimeDynamicModelStore({ state, storage, fetchImpl });
     if (!remote) return local;
+    let changed = false;
+    for (const [id, config] of Object.entries(local)) {
+      if (config?._runtimeBacked && !Object.hasOwn(remote, id)) {
+        delete local[id];
+        changed = true;
+      }
+    }
+    if (changed) saveLocalDynamicModelStore(local, { storage });
     return { ...local, ...remote };
   } catch {
     return local;

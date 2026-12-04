@@ -519,7 +519,7 @@ describe("Runtime control CLI", () => {
     }
   });
 
-  it("starts a Device Tool Host from CLI scope without Workbench", async () => {
+  it("rejects retired device setup before network, credential or connector access", async () => {
     const toolHost = {
       assertHealthy: vi.fn(async () => {}),
       invoke: vi.fn()
@@ -534,7 +534,9 @@ describe("Runtime control CLI", () => {
     };
     const createConnector = vi.fn(() => connector);
 
-    const host = await createCliDeviceHost({
+    const deviceCredentialStore = { get: vi.fn(), set: vi.fn() };
+    const fetchImpl = vi.fn();
+    await expect(createCliDeviceHost({
       argv: [
         "--project", "zion-next",
         "--resource-id", "workspace:zion-next",
@@ -549,81 +551,26 @@ describe("Runtime control CLI", () => {
       },
       output: new PassThrough(),
       toolHost,
-      createConnector
-    });
-
-    expect(toolHost.assertHealthy).toHaveBeenCalledOnce();
-    expect(createConnector).toHaveBeenCalledWith(expect.objectContaining({
-      runtimeUrl: "https://runtime.test",
-      token: "device-secret",
-      toolHost,
-      registration: expect.objectContaining({
-        nodeId: "node:test",
-        resources: [{
-          resourceId: "workspace:zion-next",
-          kind: "workspace",
-          projectId: "zion-next",
-          label: "zion-next"
-        }]
-      })
-    }));
-    expect(host.snapshot).toMatchObject({ state: "running" });
+      createConnector,
+      deviceCredentialStore,
+      fetchImpl
+    })).rejects.toMatchObject({ code: "device_connector_migration_required", statusCode: 410 });
+    expect(toolHost.assertHealthy).not.toHaveBeenCalled();
+    expect(createConnector).not.toHaveBeenCalled();
+    expect(deviceCredentialStore.get).not.toHaveBeenCalled();
+    expect(deviceCredentialStore.set).not.toHaveBeenCalled();
+    expect(fetchImpl).not.toHaveBeenCalled();
   });
 
-  it("pairs and persists a Resource credential before connecting", async () => {
-    const toolHost = {
-      assertHealthy: vi.fn(async () => {}),
-      invoke: vi.fn()
-    };
-    const connector = {
-      start: vi.fn(async () => ({ state: "running", nodeId: "node:test" })),
-      stop: vi.fn(async () => {})
-    };
-    const createConnector = vi.fn(() => connector);
-    const deviceCredentialStore = {
-      get: vi.fn(async () => null),
-      set: vi.fn(async () => {})
-    };
-    const fetchImpl = vi.fn(async () => jsonResponse(200, {
-      paired: true,
-      credential: "zion_v1.credential:test.secret",
-      credentialId: "credential:test",
-      expiresAt: Date.now() + 60_000,
-      device: {
-        deviceId: "node:test",
-        kind: "resource"
-      }
-    }));
-
-    await createCliDeviceHost({
-      argv: [
-        "--project", "zion-next",
-        "--resource-id", "workspace:zion-next",
-        "--workspace-root", "/workspace/zion-next",
-        "--terminal-sessions", "terminal-1",
-        "--node-id", "node:test",
-        "--pairing-code", "ABCD-EFGH-JKLM"
-      ],
-      runtimeUrl: "https://runtime.test",
+  it("gives the same ADC migration result from the public CLI command", async () => {
+    const fetchImpl = vi.fn();
+    await expect(runRuntimeCli({
+      argv: ["device", "connect", "--url", "http://runtime.test"],
       environment: {},
       output: new PassThrough(),
-      fetchImpl,
-      toolHost,
-      deviceCredentialStore,
-      createConnector
-    });
-
-    expect(fetchImpl).toHaveBeenCalledOnce();
-    expect(deviceCredentialStore.set).toHaveBeenCalledWith(
-      "https://runtime.test|node:test",
-      expect.objectContaining({
-        credential: "zion_v1.credential:test.secret",
-        deviceId: "node:test"
-      })
-    );
-    expect(createConnector).toHaveBeenCalledWith(expect.objectContaining({
-      token: "zion_v1.credential:test.secret"
-    }));
+      fetchImpl
+    })).rejects.toMatchObject({ code: "device_connector_migration_required" });
+    expect(fetchImpl).not.toHaveBeenCalled();
   });
 
   it("uses a Keychain-backed OAuth device credential for cloud requests", async () => {

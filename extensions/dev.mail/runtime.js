@@ -150,9 +150,19 @@ export function activateRuntimePlugin(context) {
     }
   });
 
+  const notification = service.notifyRun && context.runs?.registerPostProcessor?.({
+    id: "dev.mail.notification",
+    order: 100,
+    async process(run) {
+      const profileId = run.request?.interactionProfileId || DEFAULT_INTERACTION_PROFILE_ID;
+      const key = notifyOnceKey(profileId, run.sessionId);
+      if (await service.notifyRun(run, state.get(key) === true)) state.set(key, null);
+    }
+  });
   return {
     dispose() {
       registration.dispose();
+      notification?.dispose();
     }
   };
 }

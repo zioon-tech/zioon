@@ -371,6 +371,7 @@ export async function runChatShell({
       }
       pending = { id: randomUUID(), content: payload, draft: content, images, attachments, branch: Boolean(local.branchHistory), status: "unconfirmed" };
       if (client.prepareMessage) pending.request = await client.prepareMessage(payload, pending.id);
+      else pending.request = { ...(sessionOptions.target ? { target: sessionOptions.target } : {}) };
       await save({ pending, draft: "" }, true);
     }
     if (retry && pending.branch) throw new Error("Seeded branch sends cannot be retried safely. Use /recover to check it, or /open its Session after recovery.");
@@ -378,7 +379,7 @@ export async function runChatShell({
     try {
       const accepted = pending.branch
         ? await client.startBranch(session.id, local.branchHistory, pending.content, {
-          ...sessionOptions, model: session.model, title: session.title,
+          ...sessionOptions, target: pending.request?.target, model: session.model, title: session.title,
           policy: session.policy || sessionOptions.policy, projectId: session.projectId || sessionOptions.projectId,
           metadata: { ...sessionOptions.metadata, ...session.metadata }
         })

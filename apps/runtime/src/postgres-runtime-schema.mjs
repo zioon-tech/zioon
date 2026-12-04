@@ -25,6 +25,13 @@ const migration021 = join(moduleDirectory, "postgres/migrations/021_receipt_bodi
 const migration022 = join(moduleDirectory, "postgres/migrations/022_observability_start.sql");
 const migration023 = join(moduleDirectory, "postgres/migrations/023_collaboration_updates.sql");
 const migration024 = join(moduleDirectory, "postgres/migrations/024_session_card_bodies.sql");
+const migration025 = join(moduleDirectory, "postgres/migrations/025_admin_operations.sql");
+const migration026 = join(moduleDirectory, "postgres/migrations/026_small_receipt_bodies.sql");
+const migration027 = join(moduleDirectory, "postgres/migrations/027_receipt_insert_final_state.sql");
+const migrationAdcResources = join(moduleDirectory, "postgres/migrations/2026112601_adc_execution_bindings.sql");
+const migrationAdcRollout = join(moduleDirectory, "postgres/migrations/2026112603_adc_rollout.sql");
+const migrationLegacyDrain = join(moduleDirectory, "postgres/migrations/2026112604_legacy_resource_drain.sql");
+const migrationAdcConsumption = join(moduleDirectory, "postgres/migrations/2026120401_adc_consumption.sql");
 
 const migrations = [
   [2, migration002],
@@ -48,7 +55,14 @@ const migrations = [
   [21, migration021],
   [22, migration022],
   [23, migration023],
-  [24, migration024]
+  [24, migration024],
+  [25, migration025],
+  [26, migration026],
+  [27, migration027],
+  [2026112601, migrationAdcResources],
+  [2026112603, migrationAdcRollout],
+  [2026112604, migrationLegacyDrain],
+  [2026120401, migrationAdcConsumption]
 ];
 
 export async function initializePostgresRuntimeSchema(pool, {

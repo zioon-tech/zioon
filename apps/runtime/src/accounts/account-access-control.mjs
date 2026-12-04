@@ -12,6 +12,11 @@ const writeMethod = (method) => !["GET", "HEAD", "OPTIONS"].includes(method);
 // Positive routing rules for non-admin writes. New service endpoints require an
 // explicit decision before ordinary members may mutate the control plane.
 export function accountRequestScope(method, pathname) {
+  if (pathname === "/v1/adc/connection" && ["GET", "POST"].includes(method)) return "runtime.read";
+  if (pathname === "/v1/mail/config") return writeMethod(method) ? "runtime.write" : "runtime.read";
+  if (/^\/v1\/execution-resources(?:\/|$)/.test(pathname)) {
+    return writeMethod(method) ? "resource.execute" : "runtime.read";
+  }
   if (method === "POST" && /^\/v1\/workbench-state\/sessions\/[^/]+\/card-details$/.test(pathname)) {
     return "runtime.read";
   }

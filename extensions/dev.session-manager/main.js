@@ -2520,7 +2520,6 @@ export async function activate(ctx) {
   else setLastActiveId(null);
   window.zion.state.set("sessions.currentId", currentId);
   window.zion.state.set("sessions.catalog", getIndex());
-  const sessionUiState = new Map();
 
   // 初始化页面标题
   updatePageTitle(currentId);
@@ -3217,19 +3216,6 @@ export async function activate(ctx) {
       window.zion.commands.executeCommand("zion.sessions.flushPendingSave", sessionId);
     } catch {}
     try {
-      const cursor = editor?.getCursor?.();
-      const view0 = editor?.core?.view;
-      const scrollTop = view0?.scrollDOM?.scrollTop;
-      let scrollAnchor = null;
-      try {
-        if (view0 && typeof scrollTop === "number" && isFinite(scrollTop)) {
-          const block = view0.lineBlockAtHeight(scrollTop);
-          scrollAnchor = { pos: block.from, yOffset: scrollTop - block.top };
-        }
-      } catch {}
-      sessionUiState.set(sessionId, { cursor, scrollTop, scrollAnchor });
-    } catch {}
-    try {
       const ann = window.zion?.commands?.executeCommand?.("zion.chatCards.getSessionAnnotations", sessionId);
       if (ann) {
         const metaPrev = loadMeta(sessionId);
@@ -3238,71 +3224,6 @@ export async function activate(ctx) {
       }
     } catch {}
     try { maybeUpdateLocalAutoTitle(sessionId); } catch {}
-  };
-
-  const restoreSessionViewState = (id, panelId) => {
-    try {
-      const state = sessionUiState.get(id);
-      const ed = getTargetEditor(panelId);
-      if (state && ed?.core?.view) {
-        requestAnimationFrame(() => requestAnimationFrame(() => {
-          try {
-            const view = ed.core.view;
-            const cursor = state?.cursor;
-            const anchor = state?.scrollAnchor;
-            const st = state?.scrollTop;
-            const hasExplicitScrollState = !!(anchor && typeof anchor.pos === "number" && isFinite(anchor.pos));
-            const preservedScroll = !hasExplicitScrollState && view?.scrollDOM
-              ? {
-                  top: Math.max(0, Number(view.scrollDOM.scrollTop) || 0),
-                  left: Math.max(0, Number(view.scrollDOM.scrollLeft) || 0)
-                }
-              : null;
-            const restorePreservedScroll = (phase) => {
-              if (!preservedScroll || !view?.scrollDOM) return;
-              try {
-                const beforeTop = Math.max(0, Number(view.scrollDOM.scrollTop) || 0);
-                view.scrollDOM.scrollTop = preservedScroll.top;
-                view.scrollDOM.scrollLeft = preservedScroll.left;
-              } catch {}
-            };
-            if (cursor && typeof cursor.line === "number" && typeof cursor.ch === "number") {
-              const doc = view.state.doc;
-              const line = doc.line(Math.max(1, Math.min(doc.lines, cursor.line + 1)));
-              const pos = line.from + Math.max(0, Math.min(line.length, cursor.ch));
-              view.dispatch({ selection: { anchor: pos } });
-              restorePreservedScroll("sync-after-selection");
-              requestAnimationFrame(() => {
-                try {
-                  restorePreservedScroll("raf1-after-selection");
-                  requestAnimationFrame(() => restorePreservedScroll("raf2-after-selection"));
-                } catch {}
-              });
-              setTimeout(() => restorePreservedScroll("timeout80-after-selection"), 80);
-              setTimeout(() => restorePreservedScroll("timeout180-after-selection"), 180);
-            }
-            const applyScroll = () => {
-              try {
-                if (!view?.scrollDOM) return;
-                const doc = view.state.doc;
-                if (anchor && typeof anchor.pos === "number" && isFinite(anchor.pos)) {
-                  const p = Math.max(0, Math.min(doc.length, anchor.pos));
-                  const block = view.lineBlockAt(p);
-                  const yOff = typeof anchor.yOffset === "number" && isFinite(anchor.yOffset) ? anchor.yOffset : 0;
-                  const nextTop = Math.max(0, block.top + yOff);
-                  view.scrollDOM.scrollTop = nextTop;
-                  return;
-                }
-                if (typeof st === "number" && isFinite(st)) {
-                }
-              } catch {}
-            };
-            applyScroll();
-            requestAnimationFrame(() => { try { applyScroll(); } catch {} });
-          } catch {}
-        }));
-      }
-    } catch {}
   };
 
   const documentRuntime = new SessionDocumentRuntime({
@@ -3325,7 +3246,6 @@ export async function activate(ctx) {
       if (window.zion.state.get("sessions.restoreWorkspace") === true && panelId) {
         return window.zion.commands.executeCommand("zion.panels.restoreInitialView", panelId);
       }
-      restoreSessionViewState(id, panelId);
     },
     afterSwitch: (id, panelId) => {
       try { maybeUpdateLocalAutoTitle(id); } catch {}

@@ -190,6 +190,7 @@ export function createChatAnnotationsApi(opts: CreateChatAnnotationsApiOptions) 
     }
   };
   const acceptsRunPayload = (payload: any) => {
+    if (payload?.cardsProjected === true) return false;
     const sessionId = String(payload?.sessionId || "");
     const runId = String(payload?.runId || "");
     if (!sessionId || !runId) return true;
@@ -572,6 +573,7 @@ export function createChatAnnotationsApi(opts: CreateChatAnnotationsApiOptions) 
         id,
         name: tc.name || "tool",
         args: tc.args,
+        executionContext: payload?.executionContext || tc.executionContext || null,
         result: null,
         ok: null,
         expanded: false,
@@ -592,7 +594,7 @@ export function createChatAnnotationsApi(opts: CreateChatAnnotationsApiOptions) 
       if (!sessionId || !id || !payload?.args || typeof payload.args !== "object") return;
       updateAnnotationItem(sessionId, "tools", id, {
         args: payload.args,
-        executionContext: payload?.executionContext || null
+        ...(payload?.executionContext ? { executionContext: payload.executionContext } : {})
       });
       debugLog("event.toolArgsResolved", { sessionId, id, name: payload?.toolName || "tool" });
     }));
@@ -603,7 +605,10 @@ export function createChatAnnotationsApi(opts: CreateChatAnnotationsApiOptions) 
       if (!sessionId || !id) return;
       updateAnnotationItem(sessionId, "tools", id, {
         result: payload?.result,
-        ok: payload?.ok
+        ok: payload?.ok,
+        ...(payload?.artifacts ? { artifacts: payload.artifacts } : {}),
+        ...(payload?.executionContext ? { executionContext: payload.executionContext } : {}),
+        ...(payload?.ok === true && payload?.fileReference ? { fileReference: payload.fileReference } : {})
       });
       debugLog("event.toolResult", { sessionId, panelId: payload?.panelId, id, ok: payload?.ok });
     }));

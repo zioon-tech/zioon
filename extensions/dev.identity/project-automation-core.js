@@ -43,6 +43,7 @@ export function normalizeProjectPolicy(input = {}) {
       MAX_CADENCE_MINUTES
     ),
     fileRoots: uniqueStrings(input?.fileRoots),
+    ...(input?.target ? { target: structuredClone(input.target) } : {}),
     allowedCommandPrefixes: uniqueStrings(input?.allowedCommandPrefixes),
     maxToolCalls: boundedNumber(
       input?.maxToolCalls,

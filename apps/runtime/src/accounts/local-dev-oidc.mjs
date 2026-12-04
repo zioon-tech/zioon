@@ -186,7 +186,7 @@ export async function createLocalDevOidc({
   databaseUrl, pool = null, host = "127.0.0.1", port = 18080,
   runtimeOrigin = "http://127.0.0.1:18866", clientId = "zion-local",
   publicIssuer = "", sendMail = null, github = null,
-  development = !publicIssuer, fetchImpl = fetch
+  development = !publicIssuer, fetchImpl = fetch, additionalClients = []
 } = {}) {
   if (!["127.0.0.1", "::1", "localhost"].includes(host)) {
     throw new Error("Local development identity provider must bind to loopback");
@@ -212,6 +212,16 @@ export async function createLocalDevOidc({
   }
   const runtimeBaseUrl = runtimeUrl.origin;
   const callbackUrl = `${runtimeBaseUrl}/v1/account/callback`;
+  const clients = new Map([[clientId, callbackUrl]]);
+  for (const client of additionalClients) {
+    const callback = new URL(client.redirectUri);
+    if (!client.id || clients.has(client.id) || callback.username || callback.password
+      || callback.hash || callback.search || (callback.protocol !== "https:"
+        && !(callback.protocol === "http:" && loopback(callback)))) {
+      throw new Error("Identity clients require a unique ID and exact HTTPS or loopback callback");
+    }
+    clients.set(client.id, callback.href);
+  }
   const cancelUrl = `${runtimeBaseUrl}/account?zionAuth=cancelled`;
   const renderPage = (title, content, options = {}) =>
     page(title, content, { returnHref: cancelUrl, ...options })
@@ -371,13 +381,13 @@ export async function createLocalDevOidc({
     `<h1>邮箱已经验证</h1><p>请登录刚创建的账号，然后继续进入 Zion。</p>
     <a class="button" href="${safeText(contextHref("/login", context))}">返回登录</a>`,
     { context: contextLabel(context), theme: context.theme });
-  const signTokens = async (user, { nonce = "" } = {}) => ({
+  const signTokens = async (user, { nonce = "", clientId: audience = clientId } = {}) => ({
     access_token: token(), token_type: "Bearer", expires_in: 300,
     id_token: await new SignJWT({
       name: user.name, email: user.email, email_verified: Boolean(user.verified),
       ...(nonce ? { nonce } : {})
     }).setProtectedHeader({ alg: "RS256", kid: publicJwk.kid, typ: "JWT" })
-      .setIssuer(issuer).setSubject(user.subject).setAudience(clientId)
+      .setIssuer(issuer).setSubject(user.subject).setAudience(audience)
       .setIssuedAt().setExpirationTime("5m").sign(privateKey)
   });
   const completeAuthorization = async (response, tx, user, headers = {}) => {
@@ -613,8 +623,9 @@ export async function createLocalDevOidc({
       } else if (request.method === "GET" && url.pathname === "/jwks") {
         json(response, 200, { keys: [publicJwk] });
       } else if (request.method === "GET" && url.pathname === "/authorize") {
-        if (url.searchParams.get("client_id") !== clientId
-          || url.searchParams.get("redirect_uri") !== callbackUrl
+        const requestedClient = url.searchParams.get("client_id");
+        if (!clients.has(requestedClient)
+          || url.searchParams.get("redirect_uri") !== clients.get(requestedClient)
           || url.searchParams.get("response_type") !== "code"
           || url.searchParams.get("code_challenge_method") !== "S256"
           || !url.searchParams.get("code_challenge")
@@ -627,12 +638,12 @@ export async function createLocalDevOidc({
         const tx = token(18);
         const theme = uiTheme(url.searchParams.get("zion_ui_theme"));
         await authorizationTransactions.set(tx, {
-          clientId, redirectUri: callbackUrl, state: url.searchParams.get("state"),
+          clientId: requestedClient, redirectUri: clients.get(requestedClient), state: url.searchParams.get("state"),
           nonce: url.searchParams.get("nonce"), challenge: url.searchParams.get("code_challenge"),
           uiTheme: theme,
           expiresAt: now() + 5 * 60_000
         });
-        const user = await currentUser(request);
+        const user = url.searchParams.get("prompt") === "login" ? null : await currentUser(request);
         if (user) return await completeAuthorization(response, tx, user);
         html(response, 200, loginPage({ tx, theme }));
       } else if (request.method === "GET" && url.pathname === "/authorize/complete") {
@@ -844,11 +855,12 @@ export async function createLocalDevOidc({
         await approveDevice(response, String(body.get("user_code") || "").toUpperCase(), user);
       } else if (request.method === "POST" && url.pathname === "/token") {
         const body = await formBody(request);
-        if (body.get("client_id") !== clientId) return json(response, 400, { error: "invalid_client" });
+        if (!clients.has(body.get("client_id"))) return json(response, 400, { error: "invalid_client" });
         if (body.get("grant_type") === "authorization_code") {
           const code = await authorizationCodes.take(hash(body.get("code")));
           const challenge = createHash("sha256").update(String(body.get("code_verifier") || "")).digest("base64url");
-          if (!code || code.expiresAt <= now() || code.redirectUri !== body.get("redirect_uri")
+          if (!code || code.expiresAt <= now() || code.clientId !== body.get("client_id")
+            || code.redirectUri !== body.get("redirect_uri")
             || code.challenge !== challenge) return json(response, 400, { error: "invalid_grant" });
           return json(response, 200, await signTokens(
             await userBySubject(code.subject),
@@ -856,6 +868,7 @@ export async function createLocalDevOidc({
           ));
         }
         if (body.get("grant_type") === "urn:ietf:params:oauth:grant-type:device_code") {
+          if (body.get("client_id") !== clientId) return json(response, 400, { error: "invalid_client" });
           const key = hash(body.get("device_code"));
           const flow = await deviceFlows.get(key);
           if (!flow || flow.expiresAt <= now()) return json(response, 400, { error: "expired_token" });

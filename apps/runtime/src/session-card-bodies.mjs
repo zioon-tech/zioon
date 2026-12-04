@@ -94,48 +94,7 @@ export async function readSessionCardBodies(client, spaceId, sessionId, entries,
 export async function prepareSessionCardBody(client, spaceId, sessionId, kind, card, now = Date.now(),
   mode = null) {
   if (!card || typeof card !== "object") return { card, writtenBytes: 0, reused: false };
-  mode ??= await sessionCardStorageMode(client);
-  if (card.bodyRef != null) {
-    const body = await readSessionCardBody(client, spaceId, sessionId, kind, card);
-    if (Object.keys(sessionCardBody(kind, card)).length) throw failure("CARD_BODY_DUPLICATE");
-    return { card: mode === "inline" ? hydratedSessionCard(card, body) : card,
-      writtenBytes: 0, reused: true };
-  }
-  if (mode === "inline") return { card, writtenBytes: 0, reused: false };
-  if (!isRuntimeAnnotation(card)) return { card, writtenBytes: 0, reused: false };
-  // Keep an unfinished reasoning segment available to the synchronous reducer.
-  // Completion is externalized; a resumed segment is hydrated before its delta.
-  if (kind === "thinking" && card.status === "running") {
-    return { card, writtenBytes: 0, reused: false };
-  }
-  // PostgreSQL JSONB can reorder object keys. Equivalent Y/metadata bodies
-  // must reuse one reference while preserving every JSON value and array order.
-  const body = JSON.stringify(canonical(JSON.parse(JSON.stringify(sessionCardBody(kind, card)))));
-  const size = Buffer.byteLength(body);
-  if (size < SESSION_CARD_BODY_MIN_BYTES || typeof card.id !== "string" || !card.id) {
-    return { card, writtenBytes: 0, reused: false };
-  }
-  const ref = hash(identity(spaceId, sessionId, kind, card, body));
-  const compact = { ...withoutSessionCardBody(kind, card), bodyRef: ref,
-    bodySessionId: sessionId, bodyKind: kind, bodyBytes: size };
-  const existing = (await client.query(
-    `SELECT 1 FROM runtime_session_card_bodies
-     WHERE space_id=$1 AND session_id=$2 AND kind=$3 AND card_id=$4 AND ref=$5`,
-    [spaceId, sessionId, kind, card.id, ref]
-  )).rowCount;
-  if (existing) {
-    await readSessionCardBody(client, spaceId, sessionId, kind, compact);
-    return { card: compact, writtenBytes: 0, reused: true };
-  }
-  const inserted = await client.query(
-    `INSERT INTO runtime_session_card_bodies
-       (space_id,session_id,kind,card_id,ref,run_id,body_json,byte_size,created_at)
-     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)
-     ON CONFLICT(space_id,session_id,kind,card_id,ref) DO NOTHING`,
-    [spaceId, sessionId, kind, card.id, ref, card.runId ?? null, body, size, now]);
-  // A concurrent creator must agree on both identity and exact bytes.
-  await readSessionCardBody(client, spaceId, sessionId, kind, compact);
-  return { card: compact, writtenBytes: inserted.rowCount ? size : 0, reused: !inserted.rowCount };
+  return (await prepareSessionCardBodies(client, spaceId, sessionId, [{ kind, card }], now, mode))[0];
 }
 
 export async function prepareSessionCardMetadata(client, spaceId, sessionId, meta, now) {

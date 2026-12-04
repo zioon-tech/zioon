@@ -6,7 +6,7 @@ export function normalizePluginModels(models) {
   return models.map((m) => {
     if (!m || !/^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,199}$/.test(m.id || "") || seen.has(m.id)) fail();
     seen.add(m.id);
-    for (const key of ["supportsStreaming", "supportsTools", "supportsImages"]) {
+    for (const key of ["supportsStreaming", "supportsTools", "supportsImages", "supportsThinkingEffort", "supportsTemperature"]) {
       if (m[key] !== undefined && typeof m[key] !== "boolean") fail();
     }
     return {
@@ -14,6 +14,8 @@ export function normalizePluginModels(models) {
       supportsStreaming: m.supportsStreaming === true,
       supportsTools: m.supportsTools === true,
       supportsImages: m.supportsImages === true,
+      ...(m.supportsThinkingEffort === true ? { supportsThinkingEffort: true } : {}),
+      ...(m.supportsTemperature === false ? { supportsTemperature: false } : {}),
       ...(Number.isSafeInteger(m.contextWindow) && m.contextWindow > 0 ? { contextWindow: m.contextWindow } : {})
     };
   });

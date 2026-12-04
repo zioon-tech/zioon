@@ -3,9 +3,6 @@
   padding: clamp(18px, 3.2vw, 40px); box-sizing: border-box; font-size: 13px;
   line-height: 1.6; container-type: inline-size;
 }
-.zion-plugin-marketplace-open { display: flex; gap: 8px; align-items: center; padding: 10px;
-  border: 0; border-bottom: 1px solid var(--border); background: transparent; color: var(--fg); font: inherit; cursor: pointer; text-align: left; }
-.zion-plugin-marketplace-open .codicon-arrow-right { margin-left: auto; opacity: .5; }
 .zion-marketplace * { box-sizing: border-box; }
 .zion-marketplace [hidden] { display: none !important; }
 .zm-header { display: flex; justify-content: space-between; align-items: start; gap: 16px; }

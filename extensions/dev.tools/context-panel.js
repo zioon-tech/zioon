@@ -1,12 +1,16 @@
-import { workbenchStorage as localStorage } from "../../src/runtime/workbench-space.ts";
+import { currentWorkbenchSpace, workbenchStorage as localStorage } from "../../src/runtime/workbench-space.ts";
 /* global CSS */
-import { getEditorCore } from "./editor-core.js";
-import { createFilesCodeEditor, createFilesCodeViewer, createFilesMarkdownPreview, detectPathKindForContext, ensureRevealSourceForPath, getProvider, iconForFile, isMarkdownTab, languageFromFilename, shouldShowMarkdownPreview, stableFileTabId } from "./files-panel.js";
+import { detectPathKindForContext, ensureAdcFileSource, iconForFile, languageFromFilename, openPathInInspector } from "./files-panel.js";
 import { formatCompactChangeCount, formatChangeSummary, getCurrentSessionChangeState, normalizeChangePath } from "./session-change-state.js";
-import { getContextFileResourceKey, getContextResourceDeviceKey, isKnownFileToolFailure, mergeContextFileResources } from "./context-file-resources.js";
+import { createContextFileResource, getContextFileResourceKey, getContextResourceDeviceKey, isKnownFileToolFailure, mergeContextFileResources, resolveContextFileResource } from "./context-file-resources.js";
+import { fileReferencePath } from "../../packages/runtime-client/src/file-reference.mjs";
 import { extractObsidianMetadata, findObsidianTargetPosition } from "../shared/obsidian-metadata.js";
 import { partitionSessionExtractedTags } from "../shared/session-tag-exclusions.js";
 import { createContextBiographyCache } from "./context-biography-cache.js";
+import { hydrateRemoteToolExecutionContexts } from "../dev.session-manager/storage/remote.js";
+import { needsFileExecutionContext } from "../../src/chat/tool-execution-context.mjs";
+import { trimBareLink } from "../../src/editor/link-targets.ts";
+import { openTopLevelDocument } from "../../src/ui/workbench/document-navigation.mjs";
 
 export const CONTEXT_VIEW_ID = "dev.tools.context";
 
@@ -17,11 +21,11 @@ const LS_CONTEXT_URL_TITLES = "zion.devTools.context.urlTitles";
 const LS_COMMENTS_THREADS = "zion.comments.threads.v1";
 const LS_AGENT_TASKS = "zion.agents.tasks.v1";
 const LS_MEMORY_ITEMS = "zion.memory.items.v1";
-const PREVIEW_AUX_WIDTH = 760;
 const MAX_SESSION_CONTEXT_RESOURCES = 80;
 const CONTEXT_BIOGRAPHY_KINDS = new Set(["decision", "milestone", "outcome", "lesson"]);
-let pendingContextOpenFilePayload = null;
 let contextFolderMenuEl = null;
+const sourceRestores = new WeakMap();
+const fileOpens = new WeakMap();
 
 function createContextIcon(codiconName, className) {
   const span = document.createElement("span");
@@ -70,37 +74,52 @@ export function registerContextPanel(ctx) {
   disposables.push(openUrlPreviewCommand);
 
   const openFilePreviewCommand = window.zion.commands.registerCommand("tools.context.openFilePreview", async (payload = {}) => {
-    const path = typeof payload === "string" ? payload : payload?.path;
+    const path = typeof payload === "string" ? payload : fileReferencePath(payload?.fileReference) || payload?.path;
     if (!String(path || "").trim()) return false;
-    const sourceId = typeof payload === "object" ? String(payload?.sourceId || "") : "";
-    const detected = await detectPathKindForContext(path, sourceId).catch(() => null);
-    const detectedKind = String(detected?.kind || "unknown");
-    const rawPath = String(path).trim();
-    const resourceKind = detectedKind === "directory" || (detectedKind === "unknown" && shouldTreatUnknownContextPathAsFolder(rawPath))
-      ? "folder"
-      : "file";
-    const resourceSourceId = detected?.sourceId || sourceId;
-    registerSessionContextResource({
-      kind: resourceKind,
-      path: rawPath,
-      sourceId: resourceSourceId,
-      sessionId: typeof payload === "object" ? String(payload?.sessionId || "") : "",
-      panelId: typeof payload === "object" ? String(payload?.panelId || "") : "",
-      source: "openFilePreview"
+    const sessionId = resolveContextResourceSessionId(typeof payload === "object" ? payload : {});
+    return withFileOpenFeedback(payload, sessionId, async () => {
+      let resource = resolveFileForPreview(typeof payload === "object" ? payload : { path }, sessionId);
+      if ((resource?.sourceId === "local" && !resource.sourceExplicit)
+        || /^terminal:(?:adc-terminal-|zterminal1:)/.test(resource?.sourceId || "")) {
+        await restoreSessionFileSources(sessionId);
+        resource = resolveFileForPreview(typeof payload === "object" ? payload : { path }, sessionId);
+      }
+      if (!resource) return false;
+      // A completed tool already tells us this is a file. Avoid a second
+      // device read to infer its kind. Only an explicit directory/link needs it.
+      if (resource.fileReference) return !!(await openResolvedContextFilePreview(resource));
+      const canDetect = !payload?.toolCallId && !readCatalogBackedContextFile(resource.path)
+        && /^(?:adc:|adc-binding:)/.test(resource.sourceId);
+      if (canDetect) {
+        const connectedSource = await ensureAdcFileSource(resource.sourceId, resource);
+        resource = createContextFileResource({ ...resource, sourceId: connectedSource }, getContextResourceOptions());
+      }
+      const detected = canDetect ? await detectPathKindForContext(resource.path, resource.sourceId).catch(() => null) : null;
+      const detectedKind = String(detected?.kind || "unknown");
+      const rawPath = resource.path;
+      const resourceKind = detectedKind === "directory" || (canDetect && detectedKind === "unknown" && shouldTreatUnknownContextPathAsFolder(rawPath))
+        ? "folder"
+        : "file";
+      const resourceSourceId = resource.sourceId;
+      const registration = {
+        ...resource,
+        kind: resourceKind,
+        path: rawPath,
+        sourceId: resourceSourceId,
+        sessionId,
+        panelId: typeof payload === "object" ? String(payload?.panelId || "") : "",
+        source: "openFilePreview"
+      };
+      if (resourceKind === "folder" || (canDetect && !shouldOpenContextFilePreview(rawPath, detectedKind))) {
+        if (detectedKind === "missing") throw new Error("文件或目录已不存在，请检查原设备上的路径。");
+        registerSessionContextResource(registration);
+        try { window.zion.auxiliaryBar?.activateView?.(CONTEXT_VIEW_ID); } catch {}
+        return true;
+      }
+      const opened = await openResolvedContextFilePreview({ ...resource, path: rawPath, sourceId: resourceSourceId });
+      if (opened) registerSessionContextResource(registration);
+      return !!opened;
     });
-    if (resourceKind === "folder" || !shouldOpenContextFilePreview(rawPath, detectedKind)) {
-      try { window.zion.auxiliaryBar?.activateView?.(CONTEXT_VIEW_ID); } catch {}
-      return true;
-    }
-    pendingContextOpenFilePayload = {
-      path: rawPath,
-      sourceId: resourceSourceId
-    };
-    try { window.zion.events?.emit?.("dev.tools.context/openFilePreview", pendingContextOpenFilePayload); } catch {}
-    setTimeout(() => {
-      try { window.zion.events?.emit?.("dev.tools.context/openFilePreview", pendingContextOpenFilePayload); } catch {}
-    }, 0);
-    return true;
   });
   disposables.push(openFilePreviewCommand);
 
@@ -186,20 +205,9 @@ function createContextPanel(container) {
   let cachedSnapshot = null;
   let cachedSnapshotSignature = "";
   let preservedScrollTop = 0;
-  const editorCore = getEditorCore(CONTEXT_VIEW_ID);
-  let activeFileTabId = editorCore.getActiveTabId();
-  let previewCodeView = null;
-  let previewMemoryEditorItemId = "";
-  let previewMemoryEditorSaveTimer = 0;
-  let previewMemoryEditorDirty = false;
-  let previewObjectUrl = "";
-  let explorerWidth = editorCore.getExplorerWidth();
-  let suppressEditorCoreRender = 0;
-  let previewScrollCleanup = null;
   const expanded = loadExpandedGroups();
   const urlTitleCache = loadUrlTitleCache();
   const pendingTitleFetches = new Set();
-  const openFileTabs = editorCore.tabs;
 
   const scheduleRender = () => {
     if (disposed) return;
@@ -234,6 +242,9 @@ function createContextPanel(container) {
   watchState("comments.activeThreadId");
   watchState("terminal.sessions");
   watchState("terminal.activeSessionId");
+  watchState("adc.workspaces");
+  watchState("adc.directories");
+  watchState("adc.fileBindingAliases");
   watchState("chat.includeTerminalContext");
   watchState("todo.tasks");
   watchState("todo.activeTaskId");
@@ -260,28 +271,6 @@ function createContextPanel(container) {
   })); } catch {}
   try { disposables.push(window.zion.events?.on?.("dev.tools.context/resourcesChanged", scheduleContextRefresh)); } catch {}
   try { disposables.push(window.zion.events?.on?.("i18n/changed", () => { cachedSnapshot = null; lastRenderedSignature = ""; scheduleRender(); })); } catch {}
-  try { disposables.push(window.zion.events?.on?.("dev.tools.context/openFilePreview", (payload) => {
-    const path = String(payload?.path || "").trim();
-    if (!path) return;
-    pendingContextOpenFilePayload = null;
-    openContextFilePreview({
-      path,
-      label: path,
-      sourceId: String(payload?.sourceId || "")
-    });
-  })); } catch {}
-  disposables.push(editorCore.subscribe((payload) => {
-    activeFileTabId = editorCore.getActiveTabId();
-    explorerWidth = editorCore.getExplorerWidth();
-    if (suppressEditorCoreRender > 0) return;
-    if (shouldRefreshPreviewOnly(payload?.reason)) {
-      if (openFileTabs.size) renderPreviewOnly();
-      else scheduleRender();
-      return;
-    }
-    lastRenderedSignature = "";
-    scheduleRender();
-  }));
   try {
     const onCommentsChanged = () => scheduleContextRefresh();
     window.addEventListener("zion:comments-changed", onCommentsChanged);
@@ -308,10 +297,6 @@ function createContextPanel(container) {
   disposables.push({ dispose: () => window.clearInterval(pollTimer) });
 
   render();
-  setTimeout(() => {
-    if (disposed || !pendingContextOpenFilePayload) return;
-    try { window.zion.events?.emit?.("dev.tools.context/openFilePreview", pendingContextOpenFilePayload); } catch {}
-  }, 0);
 
   return {
     dispose() {
@@ -319,7 +304,6 @@ function createContextPanel(container) {
       disposed = true;
       if (renderTimer) window.cancelAnimationFrame(renderTimer);
       closeContextFolderMenu();
-      disposePreviewResources();
       for (const d of disposables.splice(0)) {
         try { d?.dispose?.(); } catch {}
       }
@@ -344,22 +328,15 @@ function createContextPanel(container) {
     const changeState = getCurrentSessionChangeState();
     prefetchUrlTitles(snapshot.urls, urlTitleCache, pendingTitleFetches, scheduleContextRefresh);
     const renderSignature = getSnapshotRenderSignature(snapshot, expanded, changeState);
-    const hasPreviewPane = !!root.querySelector(".zion-context-preview-pane");
-    const hasLocalPreview = openFileTabs.size > 0 && !window.zion?.inspector?.open;
-    if (renderSignature === lastRenderedSignature && previousScroll && hasPreviewPane === hasLocalPreview) {
+    if (renderSignature === lastRenderedSignature && previousScroll) {
       syncSelectedRow(root, selectedKey);
       return;
     }
     lastRenderedSignature = renderSignature;
-    const existingWorkspace = root.querySelector(".zion-context-workspace");
-    const existingScroll = existingWorkspace?.querySelector(".zion-context-scroll");
-    const existingPreview = existingWorkspace?.querySelector(".zion-context-preview-pane");
-
     const workspace = document.createElement("div");
-    workspace.className = `zion-context-workspace${hasLocalPreview ? " has-preview" : ""}`;
+    workspace.className = "zion-context-workspace";
     const scroll = document.createElement("div");
     scroll.className = "zion-context-scroll";
-    if (hasLocalPreview) scroll.style.flexBasis = `${explorerWidth}px`;
     scroll.appendChild(renderResourceTree(snapshot, {
       expanded,
       defaultExpandFolders: autoExpandFileFolders,
@@ -381,24 +358,8 @@ function createContextPanel(container) {
       onOpenMemory: openContextMemoryPreview
     }));
 
-    if (existingWorkspace && existingScroll && existingPreview && hasLocalPreview) {
-
-      existingWorkspace.classList.add("has-preview");
-      scroll.style.flexBasis = `${explorerWidth}px`;
-      existingScroll.replaceWith(scroll);
-      const resizer = existingWorkspace.querySelector(".zion-context-split-resizer");
-      if (resizer) resizer.replaceWith(renderContextResizeHandle(existingWorkspace, scroll));
-      else existingWorkspace.insertBefore(renderContextResizeHandle(existingWorkspace, scroll), existingPreview);
-    } else {
-      workspace.appendChild(scroll);
-      if (hasLocalPreview) {
-
-        disposePreviewResources();
-        workspace.appendChild(renderContextResizeHandle(workspace, scroll));
-        workspace.appendChild(renderContextPreviewPane());
-      }
-      root.replaceChildren(workspace);
-    }
+    workspace.appendChild(scroll);
+    root.replaceChildren(workspace);
     restoreScrollTop(scroll, preservedScrollTop);
     if (!selectedKey || !root.querySelector(`.zion-context-tree-row[data-key="${cssEscape(selectedKey)}"]`)) {
       const firstRow = root.querySelector(".zion-context-tree-row[data-key]");
@@ -407,613 +368,134 @@ function createContextPanel(container) {
     syncSelectedRow(root, selectedKey);
   }
 
-  async function openContextFilePreview(item) {
-    const path = item?.path || item?.label || "";
-    if (!path) return;
+}
 
-    const resourceOptions = getContextResourceOptions();
-    const resourceKey = getContextFileResourceKey(item, resourceOptions);
-    const existingByPath = Array.from(openFileTabs.values()).find((tab) => {
-      const tabKey = tab.resourceKey || getContextFileResourceKey(tab, resourceOptions);
-      return resourceKey && tabKey === resourceKey;
-    });
-    if (existingByPath) {
+function resolveFileForPreview(item, sessionId = getCurrentSessionId()) {
+  if (fileReferencePath(item?.fileReference)) return createContextFileResource(item);
+  item = repairLegacyContextResources([item], sessionId)[0];
+  const tools = getCurrentTools(sessionId);
+  const tool = item?.toolCallId ? tools.find(tool =>
+    tool.id === item.toolCallId || tool.toolCallId === item.toolCallId) : null;
+  if (tool?.ok === true && fileReferencePath(tool.fileReference))
+    return createContextFileResource({ ...item, fileReference: tool.fileReference });
+  const executionContext = tool?.executionContext || item?.executionContext;
+  const candidate = executionContext ? { ...item, executionContext, sourceId: executionContext.sourceId || item.sourceId } : item;
+  const options = getContextResourceOptions();
+  const peers = [
+    ...extractFilesFromSessionContextResources(getSessionContextResources(sessionId)),
+    ...extractFilesFromTools(tools)
+  ];
+  const resolved = resolveContextFileResource(candidate,
+    item?.runId ? peers.filter(peer => peer.runId === item.runId) : peers, options);
+  if (resolved?.sourceExplicit || !item?.runId || item?.sourceId) return resolved;
+  // A link to a generated file may have no Read/Write receipt. Use the original
+  // message's Run and its recorded execution roots; never the current device.
+  const origins = mergeContextFileResources(tools.filter(tool => tool.runId === item.runId
+    && tool.executionContext?.sourceId && tool.ok !== false).map(tool => ({
+      ...item, executionContext: tool.executionContext, sourceId: tool.executionContext.sourceId,
+      sourceExplicit: true
+    })), options).filter(resource => resource.rootPath && resource.pathResolved
+      && (resource.path === resource.rootPath || resource.path.startsWith(`${resource.rootPath.replace(/\/$/, "")}/`)));
+  return origins.length === 1 ? origins[0] : resolved;
+}
 
-      if (existingByPath.id === activeFileTabId) {
-        return refreshExistingContextFileTab(item, existingByPath);
-      }
-      saveActivePreviewScrollState();
-      activeFileTabId = runWithoutEditorCoreRender(() => editorCore.setActiveTab(existingByPath.id));
+function withFileOpenFeedback(item, sessionId, open) {
+  const zion = window.zion;
+  let pending = fileOpens.get(zion);
+  if (!pending) fileOpens.set(zion, pending = new Map());
+  const path = typeof item === "string" ? item : item?.path;
+  const key = JSON.stringify([sessionId, item?.sourceId || "", path]);
+  if (pending.has(key)) return pending.get(key);
+  const work = Promise.resolve().then(open).catch(error => {
+    zion.notification?.show?.(error.message || "文件打开失败，请重试。", { type: "error" });
+    return false;
+  }).finally(() => { if (pending.get(key) === work) pending.delete(key); });
+  pending.set(key, work);
+  return work;
+}
 
-      renderPreviewOnly();
-      return refreshExistingContextFileTab(item, existingByPath);
-    }
-    const name = displayFileName(path);
-    const sourceHint = item.sourceId || inferFileSource();
-    const provisionalTabId = `file:pending:${resourceKey || `${sourceHint}:${path}`}`;
-    const existing = openFileTabs.get(provisionalTabId);
-    if (existing) {
-      if (existing.id === activeFileTabId) {
+function openContextFilePreview(item, sessionId = getCurrentSessionId()) {
+  return withFileOpenFeedback(item, sessionId, () => openResolvedContextFilePreview(resolveFileForPreview(item, sessionId)));
+}
 
-        return;
-      }
-      activeFileTabId = runWithoutEditorCoreRender(() => editorCore.setActiveTab(provisionalTabId));
+function isUnlocatedContextFile(resource) {
+  return !resource.sourceExplicit && (resource.pathResolved === false
+    || (resource.sourceId === "local" && (resource.toolCallId || resource.runId)));
+}
 
-      renderPreviewOnly();
-      return;
-    }
-    const hadPreview = openFileTabs.size > 0 || !!root.querySelector(".zion-context-preview-pane");
-    const token = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
-    if (!hadPreview && !window.zion?.inspector?.open) requestPreviewAuxWidth();
-    runWithoutEditorCoreRender(() => editorCore.openTab({
-      id: provisionalTabId,
-      title: name,
-      path,
-      displayPath: path,
-      language: languageFromFilename(name),
-      file: { kind: "loading" },
-      sourceId: sourceHint,
-      resourceKey,
-      token
-    }));
-    activeFileTabId = editorCore.getActiveTabId();
-    renderPreviewOnly();
-
-    let tabId = provisionalTabId;
-    try {
-      const sourceId = await ensureRevealSourceForPath(path, sourceHint);
-      const node = createContextFileNode(path, sourceId, name);
-      const resolvedTabId = `file:${stableFileTabId(node)}`;
-      const resolvedResourceKey = getContextFileResourceKey({ path, sourceId, kind: "file" }, resourceOptions);
-
-      const current = openFileTabs.get(provisionalTabId);
-      if (!current || current.token !== token) {
-
-        return;
-      }
-      if (resolvedTabId !== provisionalTabId) {
-        runWithoutEditorCoreRender(() => editorCore.closeTab(provisionalTabId, { reason: "resolve-file-tab" }));
-        const resolvedExisting = openFileTabs.get(resolvedTabId);
-        if (resolvedExisting) {
-          activeFileTabId = runWithoutEditorCoreRender(() => editorCore.setActiveTab(resolvedTabId));
-          renderPreviewOnly();
-          return;
-        }
-      }
-      tabId = resolvedTabId;
-      runWithoutEditorCoreRender(() => editorCore.openTab({
-        ...current,
-        id: tabId,
-        sourceId,
-        resourceKey: resolvedResourceKey,
-        file: { kind: "loading" }
-      }));
-      activeFileTabId = editorCore.getActiveTabId();
-      renderPreviewOnly();
-
-      const file = readCatalogBackedContextFile(path)
-        || await getProvider(sourceId).readFile(node);
-
-      const latest = openFileTabs.get(tabId);
-      if (!latest || latest.token !== token) {
-
-        return;
-      }
-      runWithoutEditorCoreRender(() => editorCore.openTab({
-        ...latest,
-        size: typeof file?.size === "number" ? file.size : latest.size,
-        file
-      }));
-      activeFileTabId = editorCore.getActiveTabId();
-
-      renderPreviewOnly();
-    } catch (e) {
-      const current = openFileTabs.get(tabId) || openFileTabs.get(provisionalTabId);
-
-      if (!current || current.token !== token) return;
-      runWithoutEditorCoreRender(() => editorCore.openTab({
-        ...current,
-        id: current.id || tabId,
-        file: { kind: "error", message: e?.message || String(e || "Failed to open file") }
-      }));
-      activeFileTabId = editorCore.getActiveTabId();
-      renderPreviewOnly();
-    }
+async function openResolvedContextFilePreview(resource) {
+  const path = resource?.path || "";
+  if (!path) return;
+  const catalogFile = resource.fileReference ? null : readCatalogBackedContextFile(path);
+  if (!catalogFile && (isUnlocatedContextFile(resource)
+    || /^terminal:(?:adc-terminal-|zterminal1:)/.test(resource.sourceId))) {
+    return chooseContextFileSource(resource);
   }
+  return openPathInInspector(path, resource.sourceId, {
+    fileReference: resource.fileReference,
+    ...(catalogFile ? { readFile: () => catalogFile } : {})
+  });
+}
 
-  async function refreshExistingContextFileTab(item, existingTab) {
-    const path = item?.path || item?.label || existingTab?.path || existingTab?.displayPath || "";
-    const tabId = existingTab?.id || "";
-    if (!path || !tabId) return;
-    saveActivePreviewScrollState(tabId);
-    const token = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
-
-    runWithoutEditorCoreRender(() => editorCore.updateTab(tabId, { token }, { reason: "refresh-existing" }));
-    renderPreviewOnly();
-    try {
-      const sourceId = existingTab.sourceId || await ensureRevealSourceForPath(path, item?.sourceId || inferFileSource());
-        const node = createContextFileNode(path, sourceId, existingTab.title || displayFileName(path));
-
-      const file = readCatalogBackedContextFile(path)
-        || await getProvider(sourceId).readFile(node);
-
-      const current = openFileTabs.get(tabId);
-      if (!current || current.token !== token) {
-
-        return;
+async function chooseContextFileSource(resource) {
+  const zion = window.zion, scope = currentWorkbenchSpace(), sessionId = getCurrentSessionId();
+  const sources = await zion.commands.executeCommand("tools.files.listSources");
+  if (zion !== window.zion || scope !== currentWorkbenchSpace()) return false;
+  const id = `file-source:${encodeURIComponent(JSON.stringify([scope, sessionId, resource.runId, resource.path]))}`;
+  zion.inspector.open({
+    id, ownerId: CONTEXT_VIEW_ID, title: displayFileName(resource.path), path: resource.path, file: { kind: "source-selection" },
+    render(container) {
+      const wrapper = document.createElement("div");
+      wrapper.className = "zion-context-empty-state";
+      const label = document.createElement("p");
+      label.textContent = "此历史文件缺少来源记录，请选择它原来所在的目录。";
+      const select = document.createElement("select");
+      select.className = "zion-files-source-select"; select.setAttribute("aria-label", "文件来源");
+      const placeholder = document.createElement("option");
+      placeholder.value = ""; placeholder.textContent = "选择来源"; select.append(placeholder);
+      for (const source of sources || []) {
+        const option = document.createElement("option"); option.value = source.id;
+        option.textContent = source.label; select.append(option);
       }
-      const sameFile = sameContextPreviewFile(current.file, file);
-
-      if (sameFile) {
-
-        return;
-      }
-      runWithoutEditorCoreRender(() => editorCore.openTab({
-        ...current,
-        sourceId,
-        size: typeof file?.size === "number" ? file.size : current.size,
-        file
-      }, { reason: "refresh-existing" }));
-      activeFileTabId = editorCore.getActiveTabId();
-
-      renderPreviewOnly();
-    } catch (e) {
-
-      window.showToast?.(e?.message || String(e || "Failed to refresh file"));
-    }
-  }
-
-  function sameContextPreviewFile(a, b) {
-    if (!a || !b || a.kind !== b.kind) return false;
-    if (a.kind === "text" || a.kind === "memory-text") return String(a.content || "") === String(b.content || "");
-    if (a.kind === "binary") return Number(a.size || 0) === Number(b.size || 0);
-    if (a.kind === "image") return Number(a.blob?.size || 0) === Number(b.blob?.size || 0);
-    return JSON.stringify(a) === JSON.stringify(b);
-  }
-
-  function openContextMemoryPreview(item) {
-    if (!item?.id) return;
-    const tabId = `memory:${item.id}`;
-    const latest = window.zion?.memory?.getMemory?.(item.id) || item;
-    const existing = openFileTabs.get(tabId);
-    const nextTab = {
-      id: tabId,
-      kind: "memory",
-      memoryId: item.id,
-      title: displayFileName(latest.path || latest.title || "memory.md"),
-      path: latest.path || latest.title || "memory.md",
-      displayPath: latest.path || latest.title || "memory.md",
-      language: languageFromFilename(latest.path || "memory.md"),
-      size: typeof latest.content === "string" ? latest.content.length : 0
-    };
-    if (existing?.id === activeFileTabId && sameContextPreviewFile(resolveContextPreviewTab(existing).file, resolveContextPreviewTab(nextTab).file)) return;
-    const hadPreview = openFileTabs.size > 0 || !!root.querySelector(".zion-context-preview-pane");
-    if (!hadPreview && !window.zion?.inspector?.open) requestPreviewAuxWidth();
-    runWithoutEditorCoreRender(() => editorCore.openTab(nextTab));
-    activeFileTabId = editorCore.getActiveTabId();
-    renderPreviewOnly();
-  }
-
-  function createContextFileNode(path, sourceId, name = displayFileName(path)) {
-    const sessionId = sourceId.startsWith("terminal:") ? sourceId.slice("terminal:".length) : "";
-    return {
-      key: `context:${sourceId}:${path}`,
-      sourceId,
-      provider: sourceId.startsWith("terminal:") ? "terminal" : "local",
-      sessionId,
-      entryId: sourceId === "local" ? "context-local" : "",
-      kind: "file",
-      name,
-      path,
-      displayPath: path
-    };
-  }
-
-  function renderPreviewOnly() {
-    const rawTab = openFileTabs.get(activeFileTabId) || openFileTabs.values().next().value;
-    const tab = rawTab ? resolveContextPreviewTab(rawTab) : null;
-    if (window.zion?.inspector?.open) {
-      releasePreviewAuxWidth();
-      if (tab) {
-        window.zion.inspector.open({
-          id: `context:${tab.id}`,
-          ownerId: CONTEXT_VIEW_ID,
-          title: tab.title,
-          path: tab.path,
-          displayPath: tab.displayPath,
-          language: tab.language,
-          file: tab.file?.kind === "memory-text"
-            ? { kind: "text", content: tab.file.content || "" }
-            : tab.file,
-          editable: tab.file?.kind === "memory-text",
-          onSave: tab.file?.kind === "memory-text"
-            ? (content) => window.zion?.memory?.updateMemory?.(tab.memoryId, { content })
-            : undefined
-        });
-      } else {
-        window.zion.inspector.clearOwner?.(CONTEXT_VIEW_ID);
-      }
-      disposePreviewResources();
-      root.querySelector(".zion-context-preview-pane")?.remove();
-      root.querySelector(".zion-context-split-resizer")?.remove();
-      root.querySelector(".zion-context-workspace")?.classList.remove("has-preview");
-      return;
-    }
-    const existing = root.querySelector(".zion-context-preview-pane");
-
-    if (!openFileTabs.size) {
-      if (existing) {
-        disposePreviewResources();
-        existing.remove();
-      }
-      releasePreviewAuxWidth();
-      root.querySelector(".zion-context-workspace")?.classList.remove("has-preview");
-      return;
-    }
-    if (existing) {
-      saveActivePreviewScrollState();
-
-      disposePreviewResources();
-      const next = renderContextPreviewPane();
-      existing.replaceWith(next);
-      return;
-    }
-    const workspace = root.querySelector(".zion-context-workspace");
-    if (workspace) {
-      const scroll = root.querySelector(".zion-context-scroll");
-      workspace.classList.add("has-preview");
-      if (scroll) scroll.style.flexBasis = `${explorerWidth}px`;
-      disposePreviewResources();
-      const next = renderContextPreviewPane();
-      if (scroll && !workspace.querySelector(".zion-context-split-resizer")) {
-        workspace.appendChild(renderContextResizeHandle(workspace, scroll));
-      }
-      workspace.appendChild(next);
-    } else {      lastRenderedSignature = "";
-      scheduleRender();
-    }
-  }
-
-  function renderContextResizeHandle(workspace, explorer) {
-    const handle = document.createElement("div");
-    handle.className = "zion-context-split-resizer";
-    handle.setAttribute("role", "separator");
-    handle.setAttribute("aria-orientation", "vertical");
-    handle.title = t("context.resizeExplorer", "Resize Context Explorer");
-    handle.onpointerdown = (event) => {
-      event.preventDefault();
-      const pointerId = event.pointerId;
-      try { handle.setPointerCapture(pointerId); } catch {}
-      root.classList.add("is-resizing-context");
-      const move = (moveEvent) => {
-        const rect = workspace.getBoundingClientRect();
-        const max = Math.max(220, rect.width - 280);
-        const next = Math.max(180, Math.min(max, moveEvent.clientX - rect.left));
-        explorerWidth = editorCore.setExplorerWidth(next, { silent: true });
-        explorer.style.flexBasis = `${explorerWidth}px`;
+      const button = document.createElement("button"); button.textContent = "打开文件"; button.disabled = true;
+      const status = document.createElement("p");
+      select.onchange = () => { button.disabled = !select.value; };
+      let closed = false;
+      button.onclick = async () => {
+        if (closed || !select.value || scope !== currentWorkbenchSpace()) return;
+        button.disabled = true; status.textContent = "正在确认文件…";
+        try {
+          const previewId = await openPathInInspector(resource.path, select.value);
+          if (!zion.inspector.getItems().some(item => item.id === id) || scope !== currentWorkbenchSpace()) return;
+          const preview = zion.inspector.getItems().find(item => item.id === previewId);
+          if (!preview || preview.file?.kind === "error") throw new Error(preview?.file?.message || "文件未找到。");
+          const reference = preview.file?.fileReference;
+          registerSessionContextResource({ ...resource, kind: "file", sessionId, path: preview.path,
+            observedPaths: [...(resource.observedPaths || []), resource.path],
+            source: "fileSourceSelection", sourceId: select.value, sourceExplicit: true,
+            ...(reference ? { fileReference: reference } : {}) });
+          zion.inspector.close(id);
+        } catch (error) { if (!closed) status.textContent = error.message || "文件打开失败。"; }
+        finally { if (!closed) button.disabled = !select.value; }
       };
-      const stop = () => {
-        root.classList.remove("is-resizing-context");
-        editorCore.notify("resize");
-        try { handle.releasePointerCapture(pointerId); } catch {}
-        window.removeEventListener("pointermove", move);
-        window.removeEventListener("pointerup", stop);
-        window.removeEventListener("pointercancel", stop);
-      };
-      window.addEventListener("pointermove", move);
-      window.addEventListener("pointerup", stop);
-      window.addEventListener("pointercancel", stop);
-    };
-    return handle;
-  }
-
-  function renderContextPreviewPane() {
-    const pane = document.createElement("div");
-    pane.className = "zion-files-preview-pane zion-context-preview-pane";
-    const tabs = document.createElement("div");
-    tabs.className = "zion-files-preview-tabs";
-    for (const tab of openFileTabs.values()) {
-      const item = document.createElement("button");
-      item.type = "button";
-      item.className = `zion-files-preview-tab${tab.id === activeFileTabId ? " is-active" : ""}${tab.file?.kind === "loading" ? " is-loading" : ""}`;
-      item.title = tab.displayPath || tab.title;
-      item.dataset.tabId = tab.id;
-      item.onclick = () => {
-        if (tab.id === activeFileTabId) return;
-        activeFileTabId = runWithoutEditorCoreRender(() => editorCore.setActiveTab(tab.id));
-        renderPreviewOnly();
-      };
-      const icon = createContextIcon(tab.kind === "memory" ? "database" : iconForFile(tab.title), "zion-files-preview-tab-icon");
-      const label = document.createElement("span");
-      label.className = "zion-files-preview-tab-label";
-      label.textContent = tab.title;
-      const close = createContextIcon("close", "zion-files-preview-tab-close");
-      close.title = t("context.close", "Close");
-      close.onclick = (event) => {
-        event.preventDefault();
-        event.stopPropagation();
-        closeContextFileTab(tab.id);
-      };
-      item.appendChild(icon);
-      item.appendChild(label);
-      item.appendChild(close);
-      tabs.appendChild(item);
+      wrapper.append(label, select, button, status); container.append(wrapper);
+      return { dispose() { closed = true; } };
     }
-    pane.appendChild(tabs);
-    const tab = openFileTabs.get(activeFileTabId) || openFileTabs.values().next().value;
-    if (tab) {
-      activeFileTabId = tab.id;
-      pane.appendChild(renderContextPreviewHeader(resolveContextPreviewTab(tab)));
-      const content = document.createElement("div");
-      content.className = "zion-files-preview-content";
-      renderContextFileTabContent(content, resolveContextPreviewTab(tab));
-      pane.appendChild(content);
-      pane.dataset.activeTabId = tab.id;
-      attachPreviewScrollTracking(tab.id, pane);
-      restorePreviewScrollState(tab.id, pane);
-    }
-    return pane;
-  }
+  });
+  return false;
+}
 
-  function resolveContextPreviewTab(tab) {
-    if (tab?.kind !== "memory") return tab;
-    const item = window.zion?.memory?.getMemory?.(tab.memoryId) || null;
-    if (!item) return { ...tab, file: { kind: "error", message: "Memory not found" } };
-    return {
-      ...tab,
-      title: displayFileName(item.path || item.title || "memory.md"),
-      path: item.path || item.title || "memory.md",
-      displayPath: item.path || item.title || "memory.md",
-      language: languageFromFilename(item.path || "memory.md"),
-      size: typeof item.content === "string" ? item.content.length : 0,
-      memory: item,
-      file: { kind: "memory-text", content: item.content || "" }
-    };
-  }
-
-  function renderContextPreviewHeader(tab) {
-    const header = document.createElement("div");
-    header.className = "zion-files-preview-header";
-    const icon = createContextIcon(iconForFile(tab.title), "zion-files-preview-header-icon");
-    const title = document.createElement("div");
-    title.className = "zion-files-preview-breadcrumb";
-    title.title = tab.displayPath || tab.path || tab.title;
-    title.textContent = compactMiddle(tab.displayPath || tab.path || tab.title, 72);
-    const meta = document.createElement("div");
-    meta.className = "zion-files-preview-meta";
-    meta.textContent = [
-      tab.kind === "memory" ? "Memory" : "",
-      typeof tab.size === "number" ? formatBytes(tab.size) : "",
-      tab.language && tab.language !== "text" ? tab.language : ""
-    ].filter(Boolean).join(" · ");
-    header.appendChild(icon);
-    header.appendChild(title);
-    if (meta.textContent) header.appendChild(meta);
-    if (isMarkdownTab(tab)) header.appendChild(renderMarkdownPreviewToggle(tab));
-    return header;
-  }
-
-  function renderMarkdownPreviewToggle(tab) {
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = `zion-files-preview-mode-button${shouldShowMarkdownPreview(tab) ? " is-active" : ""}`;
-    button.title = shouldShowMarkdownPreview(tab) ? "Disable Markdown preview" : "Preview Markdown";
-    const icon = createContextIcon("eye", "");
-    button.appendChild(icon);
-    button.onclick = () => {
-      runWithoutEditorCoreRender(() => editorCore.updateTab(tab.id, { markdownPreview: !shouldShowMarkdownPreview(tab) }, { reason: "markdown-preview" }));
-      renderPreviewOnly();
-    };
-    return button;
-  }
-
-  function renderContextFileTabContent(parent, tab) {    if (tab.file?.kind === "loading") {
-      parent.appendChild(renderContextPreviewMessage("Opening file..."));
-      return;
-    }
-    if (tab.file?.kind === "error") {
-      parent.appendChild(renderContextPreviewMessage(tab.file.message || "Failed to open file"));
-      return;
-    }
-    if (tab.file?.kind === "image" && tab.file.blob instanceof Blob) {
-      previewObjectUrl = URL.createObjectURL(tab.file.blob);
-      const stage = document.createElement("div");
-      stage.className = "zion-files-preview-image-stage";
-      const img = document.createElement("img");
-      img.className = "zion-files-preview-image";
-      img.src = previewObjectUrl;
-      img.alt = tab.title;
-      stage.appendChild(img);
-      parent.appendChild(stage);
-      return;
-    }
-    if (tab.file?.kind === "text") {
-        if (tab.file.truncated) parent.appendChild(renderContextTruncatedPreviewNotice(tab.file));
-      if (shouldShowMarkdownPreview(tab)) {
-        createFilesMarkdownPreview(parent, String(tab.file.content || ""));
-        return;
-      }
-      const codeHost = document.createElement("div");
-      codeHost.className = "zion-files-preview-code-host";
-      parent.appendChild(codeHost);
-      previewCodeView = createFilesCodeViewer(codeHost, String(tab.file.content || ""), tab);
-      return;
-    }
-    if (tab.file?.kind === "memory-text") {
-      if (shouldShowMarkdownPreview(tab)) {
-        createFilesMarkdownPreview(parent, String(tab.file.content || ""));
-        return;
-      }
-      const codeHost = document.createElement("div");
-      codeHost.className = "zion-files-preview-code-host";
-      parent.appendChild(codeHost);
-      previewMemoryEditorItemId = tab.memoryId || "";
-      previewCodeView = createFilesCodeEditor(codeHost, String(tab.file.content || ""), tab, (value) => {
-        previewMemoryEditorDirty = true;
-        if (previewMemoryEditorSaveTimer) window.clearTimeout(previewMemoryEditorSaveTimer);
-        previewMemoryEditorSaveTimer = window.setTimeout(() => {
-          previewMemoryEditorSaveTimer = 0;
-          previewMemoryEditorDirty = false;
-          try { window.zion?.memory?.updateMemory?.(previewMemoryEditorItemId, { content: value }, { silent: true }); } catch {}
-        }, 250);
-      });
-      codeHost.addEventListener("focusout", () => flushPreviewMemoryEditor());
-      return;
-    }
-    parent.appendChild(renderContextPreviewMessage("Binary preview is not supported yet"));
-  }
-
-  function renderContextTruncatedPreviewNotice(file) {
-    const notice = document.createElement("div");
-    notice.className = "zion-files-preview-truncated";
-    notice.textContent = t("files.previewTruncated", "Large file: showing the first {size} KB as read-only.", {
-      size: Math.max(1, Math.round(Number(file?.loadedBytes || 0) / 1024))
-    });
-    return notice;
-  }
-
-  function renderContextPreviewMessage(message) {
-    const el = document.createElement("div");
-    el.className = "zion-files-preview-empty";
-    el.textContent = message;
-    return el;
-  }
-
-  function closeContextFileTab(tabId) {
-    runWithoutEditorCoreRender(() => editorCore.closeTab(tabId));
-    activeFileTabId = editorCore.getActiveTabId();
-    renderPreviewOnly();
-  }
-
-  function requestPreviewAuxWidth() {
-    try { window.zion.auxiliaryBar?.requestTemporaryWidth?.(CONTEXT_VIEW_ID, PREVIEW_AUX_WIDTH); } catch {}
-  }
-
-  function releasePreviewAuxWidth() {
-    try { window.zion.auxiliaryBar?.releaseTemporaryWidth?.(CONTEXT_VIEW_ID); } catch {}
-  }
-
-  function shouldRefreshPreviewOnly(reason) {
-    return ["active", "open", "update", "close", "markdown-preview", "resolve-file-tab"].includes(String(reason || ""));
-  }
-
-  function runWithoutEditorCoreRender(fn) {
-    suppressEditorCoreRender += 1;
-    try {
-      return typeof fn === "function" ? fn() : undefined;
-    } finally {
-      suppressEditorCoreRender = Math.max(0, suppressEditorCoreRender - 1);
-      activeFileTabId = editorCore.getActiveTabId();
-      explorerWidth = editorCore.getExplorerWidth();
-    }
-  }
-
-  function disposePreviewResources() {
-
-    if (previewScrollCleanup) {
-      try { previewScrollCleanup(); } catch {}
-      previewScrollCleanup = null;
-    }
-    flushPreviewMemoryEditor();
-    try { previewCodeView?.destroy?.(); } catch {}
-    previewCodeView = null;
-    if (previewObjectUrl) {
-      try { URL.revokeObjectURL(previewObjectUrl); } catch {}
-      previewObjectUrl = "";
-    }
-  }
-
-  function saveActivePreviewScrollState(tabId = "") {
-    const pane = root.querySelector(".zion-context-preview-pane");
-    const id = tabId || pane?.dataset.activeTabId || activeFileTabId;
-    if (!id || !pane || pane.querySelector(".zion-files-preview-empty")) return;
-    const scrollEl = getPreviewScrollElement(pane);
-    if (!scrollEl) return;
-    editorCore.setPreviewScroll?.(id, {
-      top: scrollEl.scrollTop || 0,
-      left: scrollEl.scrollLeft || 0
-    });
-  }
-
-  function restorePreviewScrollState(tabId, pane) {
-    const state = editorCore.getPreviewScroll?.(tabId);
-    if (!state) return;
-    [0, 1, 4].forEach((frames) => restorePreviewScrollStateSoon(tabId, pane, state, frames));
-    for (const img of Array.from(pane.querySelectorAll("img"))) {
-      if (!img.complete) {
-        img.addEventListener("load", () => restorePreviewScrollStateSoon(tabId, pane, state, 0), { once: true });
-        img.addEventListener("error", () => restorePreviewScrollStateSoon(tabId, pane, state, 0), { once: true });
-      }
-    }
-  }
-
-  function restorePreviewScrollStateSoon(tabId, pane, state, frames) {
-    let leftFrames = Math.max(0, Number(frames || 0));
-    const apply = () => {
-      if (disposed || !pane.isConnected || pane.dataset.activeTabId !== tabId) return;
-      if (leftFrames > 0) {
-        leftFrames -= 1;
-        requestAnimationFrame(apply);
-        return;
-      }
-      const scrollEl = getPreviewScrollElement(pane);
-      if (!scrollEl) return;
-      scrollEl.scrollTop = state.top || 0;
-      scrollEl.scrollLeft = state.left || 0;
-    };
-    requestAnimationFrame(apply);
-  }
-
-  function attachPreviewScrollTracking(tabId, pane) {
-    if (previewScrollCleanup) {
-      try { previewScrollCleanup(); } catch {}
-      previewScrollCleanup = null;
-    }
-    requestAnimationFrame(() => {
-      if (disposed || !pane.isConnected || pane.dataset.activeTabId !== tabId) return;
-      const scrollEl = getPreviewScrollElement(pane);
-      if (!scrollEl) return;
-      let ticking = false;
-      const save = () => {
-        ticking = false;
-        if (disposed || !pane.isConnected || pane.dataset.activeTabId !== tabId) return;
-        editorCore.setPreviewScroll?.(tabId, {
-          top: scrollEl.scrollTop || 0,
-          left: scrollEl.scrollLeft || 0
-        });
-      };
-      const onScroll = () => {
-        if (ticking) return;
-        ticking = true;
-        requestAnimationFrame(save);
-      };
-      scrollEl.addEventListener("scroll", onScroll, { passive: true });
-      previewScrollCleanup = () => {
-        save();
-        scrollEl.removeEventListener("scroll", onScroll);
-      };
-    });
-  }
-
-  function getPreviewScrollElement(pane) {
-    if (previewCodeView?.scrollDOM && pane.contains(previewCodeView.dom)) return previewCodeView.scrollDOM;
-    return pane.querySelector(".zion-files-markdown-preview")
-      || pane.querySelector(".zion-files-preview-image-stage")
-      || pane.querySelector(".zion-files-preview-code-host .cm-scroller")
-      || pane.querySelector(".zion-files-preview-content");
-  }
-
-  function flushPreviewMemoryEditor() {
-    if (previewMemoryEditorSaveTimer) {
-      window.clearTimeout(previewMemoryEditorSaveTimer);
-      previewMemoryEditorSaveTimer = 0;
-    }
-    if (previewMemoryEditorDirty && previewCodeView && previewMemoryEditorItemId) {
-      try { window.zion?.memory?.updateMemory?.(previewMemoryEditorItemId, { content: previewCodeView.state.doc.toString() }); } catch {}
-    }
-    previewMemoryEditorItemId = "";
-    previewMemoryEditorDirty = false;
-  }
+function openContextMemoryPreview(item) {
+  if (!item?.id) return;
+  const latest = window.zion?.memory?.getMemory?.(item.id) || item;
+  window.zion?.inspector?.open?.({
+    id: `memory:${item.id}`, ownerId: CONTEXT_VIEW_ID,
+    title: displayFileName(latest.path || latest.title || "memory.md"),
+    path: latest.path || latest.title || "memory.md",
+    language: languageFromFilename(latest.path || "memory.md"),
+    file: { kind: "text", content: latest.content || "" }, editable: true,
+    onSave: content => window.zion?.memory?.updateMemory?.(item.id, { content })
+  });
 }
 
 function registerSessionContextResource(payload = {}) {
@@ -1071,14 +553,30 @@ function normalizeSessionContextResource(payload = {}) {
       addedAt: Number(payload?.addedAt) || 0
     };
   }
-  const path = stripLineSuffix(String(payload?.path || payload?.file || payload?.filename || payload?.label || "").trim());
+  const confirmedPath = fileReferencePath(payload.fileReference);
+  const path = confirmedPath || stripLineSuffix(String(payload?.path || payload?.file || payload?.filename || payload?.label || "").trim());
   if (!path) return null;
   const kind = kindHint === "folder" || kindHint === "directory" ? "folder" : "file";
   return {
     kind,
     path,
+    ...(confirmedPath ? { fileReference: payload.fileReference } : {}),
+    ...(payload.toolCallId ? { toolCallId: String(payload.toolCallId) } : {}),
+    ...(payload.runId ? { runId: String(payload.runId) } : {}),
     label: String(payload?.label || path).trim(),
-    sourceId: String(payload?.sourceId || "").trim() || "local",
+    sourceId: String(payload?.sourceId || payload?.executionContext?.sourceId || "").trim() || "local",
+    sourceExplicit: typeof payload?.sourceExplicit === "boolean"
+      ? payload.sourceExplicit : !!String(payload?.sourceId || payload?.executionContext?.sourceId || "").trim(),
+    canonicalPath: String(payload?.canonicalPath || "").trim(),
+    observedPath: String(payload?.observedPath || "").trim(),
+    observedPaths: Array.isArray(payload?.observedPaths) ? payload.observedPaths : [],
+    sourceIds: Array.isArray(payload?.sourceIds) ? payload.sourceIds : [],
+    sources: Array.isArray(payload?.sources) ? payload.sources : [],
+    resourceKey: String(payload?.resourceKey || ""),
+    resourceAliases: Array.isArray(payload?.resourceAliases) ? payload.resourceAliases : [],
+    rootPath: String(payload?.rootPath || ""),
+    deviceKey: String(payload?.deviceKey || ""),
+    pathResolved: payload?.pathResolved,
     source: String(payload?.source || "link").trim(),
     executionContext: payload?.executionContext && typeof payload.executionContext === "object"
       ? payload.executionContext
@@ -1098,7 +596,7 @@ function getSessionContextResources(sessionId) {
   const stateKey = `sessions.contextResources.${sid}`;
   try {
     const live = window.zion?.state?.get?.(stateKey);
-    if (Array.isArray(live)) return normalizeSessionContextResources(live);
+    if (Array.isArray(live)) return repairLegacyContextResources(normalizeSessionContextResources(live), sid);
   } catch {}
   try {
     const meta = window.zion?.commands?.executeCommand?.("zion.sessions.getMeta", sid);
@@ -1106,10 +604,84 @@ function getSessionContextResources(sessionId) {
     if (resources.length) {
       try { window.zion?.state?.set?.(stateKey, resources); } catch {}
     }
-    return resources;
+    return repairLegacyContextResources(resources, sid);
   } catch {
     return [];
   }
+}
+
+function repairLegacyContextResources(resources, sessionId) {
+  const tools = extractFilesFromTools(getCurrentTools(sessionId));
+  const normalizedPath = path => stripLineSuffix(String(path || "")).replace(/\\/g, "/").replace(/^\.\//, "");
+  const browserRoots = window.zion?.state?.get?.("fs.allowed") || [];
+  const browserHasPath = path => browserRoots.some(root => {
+    const prefix = normalizedPath(root.path || root.displayPath || root.name).replace(/\/$/, "");
+    return root.handle && prefix && (path === prefix || path.startsWith(`${prefix}/`));
+  });
+  return resources.map(item => {
+    if (fileReferencePath(item.fileReference)) return item;
+    const legacyChatSource = item.sourceId === `terminal:${sessionId}`;
+    const closedAdcTerminal = String(item.sourceId || "").startsWith("terminal:adc-terminal-")
+      && !getTerminalSessions().some(terminal => `terminal:${terminal.id}` === item.sourceId);
+    const legacyTerminal = String(item.sourceId || "").startsWith("terminal:zterminal1:");
+    const unlocatedLocal = item.sourceId === "local" && (!item.sourceExplicit || item.source === "openFilePreview")
+      && !browserHasPath(normalizedPath(item.path));
+    if (item.source !== "openFilePreview" && !unlocatedLocal) return item;
+    if ((!legacyChatSource && !closedAdcTerminal && !legacyTerminal && !unlocatedLocal)
+      || (item.executionContext?.sourceId && !legacyTerminal)) return item;
+    const paths = [item.observedPath, ...(item.observedPaths || []), item.path].map(normalizedPath).filter(Boolean);
+    const matches = mergeContextFileResources(tools.filter(tool => {
+      const canonical = resolveContextFileResource(tool, [], getContextResourceOptions());
+      return paths.includes(normalizedPath(tool.path)) || paths.includes(normalizedPath(canonical?.path));
+    }), getContextResourceOptions());
+    const tool = matches.length === 1 ? matches[0] : null;
+    // A closed ADC terminal can be replaced only by an unambiguous original
+    // ADC tool observation. Never route it to the currently selected device.
+    if ((closedAdcTerminal || legacyTerminal || unlocatedLocal)
+      && !tool?.fileReference && !tool?.executionContext?.sourceId?.startsWith("adc-binding:")) return item;
+    return { ...item, path: tool?.path || item.observedPath || item.path,
+      canonicalPath: "", resourceKey: "", deviceKey: "", rootPath: "", pathResolved: false,
+      sourceId: tool?.sourceId || "local", sourceExplicit: tool?.sourceExplicit || false,
+      sourceIds: (item.sourceIds || []).filter(source => source !== item.sourceId),
+      ...(tool?.fileReference ? { fileReference: tool.fileReference } : {}),
+      executionContext: tool?.executionContext || null };
+  });
+}
+
+async function restoreSessionFileSources(sessionId) {
+  const zion = window.zion;
+  if (!sessionId || !zion) return;
+  const missing = getCurrentTools(sessionId).filter(needsFileExecutionContext);
+  if (!missing.length) return;
+  let sessions = sourceRestores.get(zion);
+  if (!sessions) sourceRestores.set(zion, sessions = new Map());
+  const signature = JSON.stringify(missing.map(tool => [tool.id, tool.runId]));
+  const scope = currentWorkbenchSpace();
+  const restoreKey = JSON.stringify([scope, sessionId]);
+  const previous = sessions.get(restoreKey);
+  if (previous?.pending) return previous.pending;
+  if (previous?.signature === signature) return;
+  const entry = { signature };
+  entry.pending = hydrateRemoteToolExecutionContexts({ tools: missing }, { sessionId }).then(restored => {
+    if (window.zion !== zion || currentWorkbenchSpace() !== scope || zion.state?.get?.("workbench.accessChanged")) return;
+    const loaded = new Map(restored.tools.filter(tool => tool.executionContext?.sourceId)
+      .map(tool => [tool.id, tool]));
+    if (!loaded.size) return;
+    const merge = current => ({ ...current, tools: (current?.tools || []).map(tool => {
+      const original = loaded.get(tool.id);
+        return original?.runId === tool.runId && needsFileExecutionContext(tool)
+        ? { ...tool, executionContext: original.executionContext,
+          ...(original.fileReference ? { fileReference: original.fileReference } : {}) } : tool;
+    }) });
+    const key = `sessions.annotations.${sessionId}`;
+    zion.state?.set?.(key, merge(zion.state?.get?.(key) || { tools: getCurrentTools(sessionId) }));
+    const meta = zion.state?.get?.(`sessions.meta.${sessionId}`);
+    if (meta?.annotations) zion.state.set(`sessions.meta.${sessionId}`, { ...meta, annotations: merge(meta.annotations) });
+    zion.commands?.executeCommand?.("zion.chatCards.updateSessionAnnotations", { sessionId, updater: merge });
+    zion.events?.emit?.("chat/annotationsChanged", { sessionId });
+  }).finally(() => { entry.pending = null; });
+  sessions.set(restoreKey, entry);
+  return entry.pending;
 }
 
 function saveSessionContextResources(sessionId, resources) {
@@ -1144,14 +716,7 @@ function getSessionContextResourceKey(item) {
 function extractFilesFromSessionContextResources(resources) {
   return normalizeSessionContextResources(resources)
     .filter((item) => (item.kind === "file" || item.kind === "folder") && item.path)
-    .map((item) => ({
-      kind: item.kind,
-      path: item.path,
-      label: item.label || item.path,
-      source: item.source || "link",
-      sourceId: item.sourceId || "local",
-      executionContext: item.executionContext || null
-    }));
+    .map((item) => ({ ...item, label: item.label || item.path }));
 }
 
 function extractUrlsFromSessionContextResources(resources, urlTitleCache = {}, titleHints = {}) {
@@ -1162,6 +727,7 @@ function extractUrlsFromSessionContextResources(resources, urlTitleCache = {}, t
 
 function buildContextSnapshot(urlTitleCache = {}, options = {}) {
   const sessionId = options?.sessionId || getCurrentSessionId();
+  void restoreSessionFileSources(sessionId).catch(() => {});
   const editorText = getActiveEditorText();
   const tools = getCurrentTools(sessionId);
   const urlTitleHints = collectWebFetchTitleHints(editorText, tools);
@@ -1172,10 +738,7 @@ function buildContextSnapshot(urlTitleCache = {}, options = {}) {
   const files = mergeContextFileResources([
     ...extractFilesFromSessionContextResources(contextResources),
     ...extractFilesFromTools(tools)
-  ], {
-    terminalSessions,
-    activeSessionId: activeTerminalId
-  });
+  ], getContextResourceOptions());
   const urls = dedupeItems([
     ...extractUrlsFromSessionContextResources(contextResources, urlTitleCache, urlTitleHints),
     ...extractWebFetchUrls(editorText, tools, urlTitleCache, urlTitleHints)
@@ -1242,6 +805,9 @@ function getSnapshotRenderSignature(snapshot, expanded, changeState) {
       item.resourceKey || "",
       item.kind || "",
       item.path || "",
+      item.pathResolved,
+      item.sourceExplicit,
+      item.rootPath || "",
       item.sourceId || "",
       (item.sourceIds || []).join(","),
       (item.sources || []).join(",")
@@ -1265,13 +831,14 @@ function renderResourceTree(snapshot, state) {
   tree.className = "zion-context-tree";
   tree.setAttribute("role", "tree");
 
+  const fileCount = snapshot.files.filter(item => item.kind !== "folder").length;
   tree.appendChild(renderGroup({
     key: "files",
     depth: 0,
     label: t("context.files", "Files"),
-    count: snapshot.files.length,
-    meta: formatContextFilesMeta(snapshot.files.length, state.changeState?.summary),
-    metaNode: renderContextFilesMetaNode(snapshot.files.length, state.changeState?.summary),
+    count: fileCount,
+    meta: formatContextFilesMeta(fileCount, state.changeState?.summary),
+    metaNode: renderContextFilesMetaNode(fileCount, state.changeState?.summary),
     empty: t("context.emptyFiles", "No file paths detected in the current session."),
     children: renderFileTreeRows(snapshot.files.slice(0, 80), state),
     state
@@ -1625,6 +1192,7 @@ function buildDeviceFileRoot(deviceKey, entries) {
   const commonPath = formatTreePath(commonParts, entries);
   const root = createFileTreeRoot(deviceKey, commonParts);
   for (const entry of entries) {
+    if (entry.item.kind === "folder" && entry.fullPath === commonPath) continue;
     const relParts = entry.parts.slice(commonParts.length);
     const parts = relParts.length ? relParts : entry.parts.slice(-1);
     insertFileTreeEntry(root, parts, entry, commonParts);
@@ -1635,7 +1203,7 @@ function buildDeviceFileRoot(deviceKey, entries) {
     fullPath: commonPath,
     key: `device:${deviceKey}`,
     sourceId: preferredFileSourceId(entries),
-    count: entries.length,
+    count: countFileEntries(entries),
     meta: compactMiddle(commonPath || "workspace", 54),
     children: finalizeFileTreeChildren(root)
   };
@@ -1647,13 +1215,14 @@ function buildSourceFileRoots(entries) {
   const root = createFileTreeRoot(entries[0]?.sourceId || "local", commonParts);
 
   for (const entry of entries) {
+    if (entry.item.kind === "folder" && entry.fullPath === commonPath) continue;
     const relParts = entry.parts.slice(commonParts.length);
     const parts = relParts.length ? relParts : entry.parts.slice(-1);
     insertFileTreeEntry(root, parts, entry, commonParts);
   }
 
   let roots = finalizeFileTreeChildren(root);
-  if (commonParts.length && entries.length > 1) {
+  if (commonParts.length && (entries.length > 1 || entries.some(entry => entry.item.rootPath || entry.item.kind === "folder"))) {
     const rootName = commonParts[commonParts.length - 1] || "Files";
     roots = [{
       kind: "folder",
@@ -1661,7 +1230,7 @@ function buildSourceFileRoots(entries) {
       fullPath: commonPath,
       key: `folder:${commonPath}`,
       sourceId: preferredFileSourceId(entries),
-      count: entries.length,
+      count: countFileEntries(entries),
       meta: formatFileRootMeta(entries, commonPath),
       children: roots
     }];
@@ -1675,6 +1244,8 @@ function createFileTreeRoot(sourceId, commonParts) {
 }
 
 function preferredFileSourceId(entries) {
+  const adc = entries.find((entry) => entry.sourceId?.startsWith("adc"));
+  if (adc) return adc.sourceId;
   const terminal = entries.find((entry) => entry.sourceId?.startsWith("terminal:"));
   return terminal?.sourceId || entries[0]?.sourceId || "local";
 }
@@ -1691,7 +1262,8 @@ function groupByDevice(entries) {
 
 function insertFileTreeEntry(root, parts, entry, commonParts) {
   let node = root;
-  node.count += 1;
+  const fileCount = entry.item.kind === "folder" ? 0 : 1;
+  node.count += fileCount;
   for (let i = 0; i < parts.length; i += 1) {
     const name = parts[i] || "Untitled";
     const isLeaf = i === parts.length - 1;
@@ -1733,13 +1305,21 @@ function insertFileTreeEntry(root, parts, entry, commonParts) {
     }
     node = node.childrenMap.get(key);
     if (node.sourceId === "local" && entry.sourceId?.startsWith("terminal:")) node.sourceId = entry.sourceId;
-    node.count += 1;
+    node.count += fileCount;
   }
 }
 
 function finalizeFileTreeChildren(node) {
   return Array.from(node.childrenMap.values())
-    .map((child) => child.kind === "folder" ? { ...child, children: finalizeFileTreeChildren(child) } : child)
+    .map((child) => {
+      if (child.kind !== "folder") return child;
+      let folder = { ...child, children: finalizeFileTreeChildren(child) };
+      while (!folder.item && folder.children.length === 1 && folder.children[0].kind === "folder" && !folder.children[0].item) {
+        const next = folder.children[0];
+        folder = { ...next, name: `${folder.name}/${next.name}` };
+      }
+      return folder;
+    })
     .sort((a, b) => {
       if (a.kind !== b.kind) return a.kind === "folder" ? -1 : 1;
       return a.name.localeCompare(b.name, undefined, { sensitivity: "base" });
@@ -1764,7 +1344,10 @@ function formatTreePath(parts, entries) {
 
 function commonDirectoryParts(entries) {
   if (!entries.length) return [];
-  const dirs = entries.map((entry) => entry.parts.slice(0, -1));
+  const roots = [...new Set(entries.map(entry => normalizeTreePath(entry.item.rootPath)).filter(Boolean))];
+  if (roots.length === 1 && roots[0] !== "/" && entries.every(entry =>
+    entry.fullPath === roots[0] || entry.fullPath.startsWith(`${roots[0]}/`))) return splitTreePath(roots[0]);
+  const dirs = entries.map((entry) => entry.item.kind === "folder" ? entry.parts : entry.parts.slice(0, -1));
   if (!dirs.every((dir) => dir.length)) return [];
   const first = dirs[0];
   let end = first.length;
@@ -1780,6 +1363,10 @@ function commonDirectoryParts(entries) {
   return first.slice(0, end);
 }
 
+function countFileEntries(entries) {
+  return entries.filter(entry => entry.item.kind !== "folder").length;
+}
+
 function formatFileRootMeta(entries, path) {
   const deviceKeys = Array.from(new Set(entries.map((entry) => entry.deviceKey || "local").filter(Boolean)));
   const device = deviceKeys.length === 1 ? getFileDeviceLabel(deviceKeys[0], entries) : `${deviceKeys.length} devices`;
@@ -1793,7 +1380,13 @@ function getFileDeviceKey(sourceId) {
 
 function getFileDeviceLabel(deviceKey, entries = []) {
   const key = String(deviceKey || "local");
-  if (key === "local") return "Local";
+  if (key === "local") return entries.length && entries.every(entry =>
+    isUnlocatedContextFile(entry.item)) ? "位置未确认" : "Local";
+  if (key.startsWith("adc:")) {
+    const workspace = window.zion?.state?.get?.("adc.workspaces")?.find(value => `adc:${value.resourceBindingId}` === key);
+    const directory = window.zion?.state?.get?.("adc.directories")?.find(value => `adc:${value.resourceBindingId}` === key);
+    return workspace?.label || directory?.name || directory?.label || "ADC 工作区";
+  }
   const sample = entries.find((entry) => entry.deviceKey === key) || entries[0] || null;
   if (sample?.sourceId) return getFileSourceLabel(sample.sourceId);
   if (key.startsWith("ssh:")) return `SSH ${key.replace(/^ssh:/, "").replace(/^@/, "").replace(/:22$/, "")}`;
@@ -1802,8 +1395,20 @@ function getFileDeviceLabel(deviceKey, entries = []) {
 
 function getFileSourceLabel(sourceId) {
   const id = String(sourceId || "local");
+  if (id.startsWith("adc-binding:")) {
+    const workspace = window.zion?.state?.get?.("adc.workspaces")?.find(value => value.resourceBindingId === id.slice("adc-binding:".length));
+    return workspace?.label || "ADC 工作区";
+  }
+  if (id.startsWith("adc:")) {
+    const workspace = window.zion?.state?.get?.("adc.workspaces")?.find(value => value.id === id.slice(4));
+    return workspace?.label || "ADC 工作区";
+  }
   if (id === "local") return "Local";
   const session = getTerminalSessionForSource(id);
+  if (session?.provider === "adc") {
+    const workspace = window.zion?.state?.get?.("adc.workspaces")?.find(value => value.id === session.workspaceSessionId);
+    return workspace?.label || "ADC 工作区";
+  }
   const type = String(session?.type || "").trim();
   const host = String(session?.ssh_host || session?.host || session?.hostname || session?.remote_host || "").trim();
   if (type === "ssh" || host) return host ? `SSH ${host}` : "SSH";
@@ -1831,6 +1436,9 @@ function getTerminalSessions() {
 function getContextResourceOptions() {
   return {
     terminalSessions: getTerminalSessions(),
+    adcWorkspaces: window.zion?.state?.get?.("adc.workspaces") || [],
+    adcDirectories: window.zion?.state?.get?.("adc.directories") || [],
+    adcFileBindingAliases: window.zion?.state?.get?.("adc.fileBindingAliases") || [],
     activeSessionId: String(window.zion?.state?.get?.("terminal.activeSessionId") || "").trim()
   };
 }
@@ -1839,7 +1447,12 @@ function renderFileNode(node, depth, state) {
   if (node.kind === "file") return [renderFileTreeRow(node.item, node.key, node.name, depth, state)];
   if (state.defaultExpandFolders && !state.expanded.has(node.key)) state.expanded.add(node.key);
   const isExpanded = state.expanded.has(node.key) || state.defaultExpandFolders;
-  const folderItem = { path: node.fullPath, sourceId: node.sourceId || node.item?.sourceId || inferFileSource() };
+  const folderItem = {
+    ...node.item, kind: "folder", path: node.fullPath,
+    // A file reference names the file itself, not its parent directory.
+    fileReference: undefined,
+    sourceId: node.sourceId || node.item?.sourceId || inferFileSource()
+  };
   const rows = [renderTreeRow({
     key: node.key,
     depth,
@@ -1867,19 +1480,20 @@ function renderFileTreeRow(item, keySuffix, label, depth, state) {
   const key = `file:${keySuffix || `${item.sourceId || ""}:${item.path || item.label || ""}`}`;
   const path = normalizeChangePath(item.path || item.label || "");
   const change = path ? state.changeState?.byPath?.get?.(path) : null;
+  const unlocated = isUnlocatedContextFile(item);
   return renderTreeRow({
     key,
     depth,
     label: label || displayFileName(item.path || item.label),
     icon: iconForFile(label || item.path || item.label),
-    meta: formatChangeMetaText(change),
-    metaNode: renderChangeMetaNode(change),
-    title: item.path || item.label,
+    meta: unlocated ? "位置未确认" : formatChangeMetaText(change),
+    metaNode: unlocated ? null : renderChangeMetaNode(change),
+    title: `${item.path || item.label}${unlocated ? " · 位置未确认，请从原设备目录打开" : ""}`,
     kind: "file",
     selected: state.selectedKey === key,
     onClick: () => state.onOpenFile?.(item),
     onSelect: state.onSelect,
-    actionIcon: "codicon-folder-opened",
+    actionIcon: unlocated ? "" : "codicon-folder-opened",
     actionTitle: t("context.openInFolder", "Open in Folder"),
     onAction: () => openFileInLocalFolder(item),
     secondaryActionIcon: "codicon-copy",
@@ -1918,10 +1532,11 @@ function renderUrlTreeRow(item, index, state) {
 }
 
 function openUrlInInspector(value) {
-  const url = normalizeUrl(value);
+  const url = String(value || "").trim();
   if (!/^https?:\/\//i.test(url)) return false;
   try {
     const parsed = new URL(url);
+    if (openTopLevelDocument(parsed.href)) return true;
     if (typeof window.zion?.inspector?.open !== "function") return false;
     window.zion.inspector.open({
       id: `web:${stableContextHash(url)}`,
@@ -3072,42 +2687,19 @@ function handleContextFolderMenuKeydown(event) {
 function addFolderToFilesPanel(item) {
   const path = item?.path || item?.label || "";
   if (!path) return;
-  const payload = {
-    path,
-    sourceId: item.sourceId || inferFileSource()
-  };
-  try {
-    const ret = window.zion.commands?.executeCommand?.("tools.files.addFolderSource", payload);
-    Promise.resolve(ret)
-      .then((result) => {
-        if (result) window.showToast?.(t("context.addedFolderToFiles", "Added folder to Files panel"));
-      })
-      .catch((err) => {
-        try { console.error("[context.addFolderToFiles] failed", err); } catch {}
-      });
-  } catch (err) {
-    try { console.error("[context.addFolderToFiles] failed", err); } catch {}
-  }
+  void withFileOpenFeedback(item, getCurrentSessionId(), () =>
+    window.zion.commands.executeCommand("tools.files.addFolderSource", {
+      ...item, path, sourceId: item.sourceId || inferFileSource()
+    }));
 }
 
 function openFileInLocalFolder(item) {
   const path = item?.path || item?.label || "";
   if (!path) return;
-  const payload = {
-    path,
-    sourceId: item.sourceId || inferFileSource()
-  };
-  try { console.info("[context.openInFolder] click", { item, payload }); } catch {}
-  try {
-    const ret = window.zion.commands?.executeCommand?.("fs.openInFolder", payload);
-    Promise.resolve(ret).then((result) => {
-      try { console.info("[context.openInFolder] result", result); } catch {}
-    }).catch((err) => {
-      try { console.error("[context.openInFolder] failed", err); } catch {}
-    });
-  } catch (err) {
-    try { console.error("[context.openInFolder] failed", err); } catch {}
-  }
+  void withFileOpenFeedback(item, getCurrentSessionId(), () =>
+    window.zion.commands.executeCommand("tools.files.revealPath", {
+      ...item, path, sourceId: item.sourceId || inferFileSource(), open: false
+    }));
 }
 
 function handleTreeRowKeydown(event, row, { key, onClick, onSelect }) {
@@ -3234,7 +2826,7 @@ function hostFromUrl(url) {
 }
 
 function normalizeUrl(url) {
-  return String(url || "").trim().replace(/[),.;]+$/, "");
+  return trimBareLink(String(url || ""));
 }
 
 function loadUrlTitleCache() {
@@ -3401,10 +2993,12 @@ function getContextRefreshSignature() {
     tool?.name || "",
     contextReferenceId(tool?.args),
     contextReferenceId(tool?.result),
-    tool?.ok
+    tool?.ok,
+    stableStringify(tool?.executionContext)
   ].join(":")).join("|");
-  const resourceSig = contextResources.map((item) => getSessionContextResourceKey(item)).join("|");
-  return `${sessionId}:${textRevision}:${toolSig}:${resourceSig}`;
+  const resourceSig = stableStringify(contextResources);
+  const inventorySig = stableStringify(getContextResourceOptions());
+  return `${sessionId}:${textRevision}:${toolSig}:${resourceSig}:${inventorySig}`;
 }
 
 function stableStringify(value) {
@@ -3419,9 +3013,10 @@ function stableStringify(value) {
 
 function getCurrentTools(sessionId) {
   try {
-    if (window.zion?.tools?.getAllToolCalls) return window.zion.tools.getAllToolCalls() || [];
     const ann = window.zion?.commands?.executeCommand?.("zion.chatCards.getSessionAnnotations", sessionId);
-    return Array.isArray(ann?.tools) ? ann.tools : [];
+    if (Array.isArray(ann?.tools)) return ann.tools;
+    if (sessionId === getCurrentSessionId() && window.zion?.tools?.getAllToolCalls) return window.zion.tools.getAllToolCalls() || [];
+    return [];
   } catch {
     return [];
   }
@@ -3538,18 +3133,29 @@ function makeUrlItem(url, urlTitleCache = {}, titleHints = {}) {
 function extractFilesFromTools(tools) {
   const out = [];
   for (const tool of Array.isArray(tools) ? tools : []) {
+    if (tool.ok === true) for (const artifact of tool.artifacts || []) {
+      const path = fileReferencePath(artifact.fileReference);
+      if (path) out.push({ toolCallId: tool.toolCallId || tool.id, runId: tool.runId,
+        path, fileReference: artifact.fileReference, source: "artifact", sourceExplicit: true,
+        executionContext: tool.executionContext });
+    }
     if (!isContextFileTool(tool)) continue;
-    if (!isSuccessfulFileTool(tool)) continue;
+    const confirmedPath = tool.ok === true ? fileReferencePath(tool.fileReference) : "";
+    if (!confirmedPath && !isSuccessfulFileTool(tool)) continue;
     const args = normalizeToolArgs(tool?.args);
-    const path = getToolFilePath(args);
+    const path = confirmedPath || getToolFilePath(args);
     if (!path) continue;
     const executionContext = tool?.executionContext && typeof tool.executionContext === "object"
       ? tool.executionContext
       : null;
     out.push({
-      path: stripLineSuffix(path),
+      toolCallId: tool.toolCallId || tool.id,
+      runId: tool.runId,
+      path: confirmedPath || stripLineSuffix(path),
+      ...(confirmedPath ? { fileReference: tool.fileReference } : {}),
       source: normalizeContextToolName(tool?.name),
       sourceId: executionContext?.sourceId || inferToolFileSource(args) || "local",
+      sourceExplicit: !!(executionContext?.sourceId || inferToolFileSource(args)),
       executionContext
     });
   }

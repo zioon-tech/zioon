@@ -1,12 +1,12 @@
 import {
   createPluginDevelopmentClient,
-  developmentBaseUrl,
   developmentBuildBaseUrl,
   watchDevelopmentSource
 } from '../../packages/runtime-client/src/plugin-development.mjs';
 import type { PluginManager } from './manager';
 import type { HttpPluginInstaller } from './http-installer';
 import { withPluginSync } from './sync-lock';
+import { createDevelopmentController } from './development-controller.mjs';
 
 type Source = { pluginId: string; name: string; version: string; nodeId: string; devId: string; directory: string;
   build?: { digest: string; generation: number; hasWorkbench?: boolean } };
@@ -49,7 +49,16 @@ export function syncDevelopmentPlugins({
     if (disposed || busy) return;
     busy = true;
     try {
-      const snapshot = await client.snapshot();
+      let snapshot = await client.snapshot();
+      // ADC publishes a checked snapshot to the existing immutable build
+      // service. Its digest changes drive the normal Workbench hot reload.
+      for (const record of snapshot.entries) {
+        if (!record.nodeId.startsWith("adc:") || disposed || document.hidden) continue;
+        try {
+          await client.publish(record.pluginId);
+          snapshot = await client.snapshot();
+        } catch (error) { onStatus(record.pluginId, 'source-unavailable', error); }
+      }
       if (disposed) return;
       if (snapshot.revision !== revision) {
         onEntries(snapshot.entries);
@@ -68,9 +77,11 @@ export function syncDevelopmentPlugins({
         }
         for (const record of desired.values()) {
           if (disposed || sources.has(record.pluginId)) continue;
-          const sourceUrl = record.build
-            ? developmentBuildBaseUrl(baseUrl, record.pluginId, record.build.digest)
-            : developmentBaseUrl(baseUrl, record.devId, record.nodeId);
+          if (!record.build) {
+            onStatus(record.pluginId, 'migration-required');
+            continue;
+          }
+          const sourceUrl = developmentBuildBaseUrl(baseUrl, record.pluginId, record.build.digest);
           const active = {
             record,
             watcher: null as unknown as { dispose(): void }
@@ -120,6 +131,7 @@ export function syncDevelopmentPlugins({
   window.addEventListener('online', onResume);
   void refresh();
   return {
+    ...createDevelopmentController({ baseUrl, manager, refresh }),
     dispose() {
       disposed = true;
       clearTimeout(timer);

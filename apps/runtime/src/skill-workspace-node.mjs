@@ -4,12 +4,12 @@ import { lstat, mkdir, open, readdir, rename, rm } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { createHash } from "node:crypto";
 
-const input = JSON.parse(Buffer.from(process.argv[1], "base64").toString("utf8"));
 const fail = (code) => { throw Object.assign(new Error(code), { code }); };
 const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const safe = (path) => typeof path === "string" && path.length <= 240
   && !path.includes("\\") && !path.includes("\0") && !/^[A-Za-z]:/.test(path)
   && !path.split("/").some((p) => !p || p === "." || p === "..");
+export async function prepareSkillWorkspace(input) {
 const directory = resolve(input.directory);
 if (!/^[a-f0-9]{64}$/.test(input.stageId || "")) fail("skill_stage_invalid");
 const stage = `${directory}.stage.${input.stageId}`;
@@ -66,11 +66,11 @@ try {
   await parents(dirname(directory));
   if (input.action === "cleanup") {
     await rm(stage, { recursive: true, force: true });
-    console.log("ZIOON_SKILL_RESULT:" + JSON.stringify({ ok: true }));
+    return { ok: true };
   } else if (input.action === "probe") {
     await pruneAbandonedStages();
     const ready = await verify(directory);
-    console.log("ZIOON_SKILL_RESULT:" + JSON.stringify({ ok: true, ready }));
+    return { ok: true, ready };
   } else if (input.action === "chunk") {
     const file = input.manifest.find((f) => f.path === input.path);
     const bytes = Buffer.from(input.data || "", "base64");
@@ -88,7 +88,7 @@ try {
       }
       await handle.sync();
     } finally { await handle.close(); }
-    console.log("ZIOON_SKILL_RESULT:" + JSON.stringify({ ok: true }));
+    return { ok: true };
   } else if (input.action === "commit") {
     if (!await verify(stage)) fail("skill_stage_missing");
     try { await rename(stage, directory); }
@@ -96,9 +96,14 @@ try {
       if (!["EEXIST", "ENOTEMPTY", "EPERM"].includes(error.code) || !await verify(directory)) throw error;
       await rm(stage, { recursive: true, force: true });
     }
-    console.log("ZIOON_SKILL_RESULT:" + JSON.stringify({ ok: true, ready: true }));
+    return { ok: true, ready: true };
   } else fail("skill_action_invalid");
 } catch (error) {
-  console.log("ZIOON_SKILL_RESULT:" + JSON.stringify({ ok: false, code: error.code || "skill_workspace_error" }));
-  process.exitCode = 1;
+  return { ok: false, code: error.code || "skill_workspace_error" };
+}
+}
+if (import.meta.url.startsWith("data:")) {
+  const value = await prepareSkillWorkspace(JSON.parse(Buffer.from(process.argv[1], "base64").toString("utf8")));
+  console.log("ZIOON_SKILL_RESULT:" + JSON.stringify(value));
+  if (!value.ok) process.exitCode = 1;
 }

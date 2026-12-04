@@ -62,7 +62,7 @@ export function activateRuntimePlugin(context) {
     inputSchema: definition.inputSchema,
     execution: { effect: "write" },
     policy: { minimumPreset: "trusted-automation" },
-    async invoke(args = {}) {
+    async invoke(args = {}, meta = {}) {
       try {
         const action = String(args.action || "").trim();
         if (!TOOLS_MANAGE_ACTIONS.includes(action)) {
@@ -71,7 +71,7 @@ export function activateRuntimePlugin(context) {
 
         const interactionProfileId = profileIdFromArgs(args);
         const [tools, profile] = await Promise.all([
-          service.listTools(),
+          service.listTools(meta),
           service.getProfile(interactionProfileId)
         ]);
         if (!profile) {

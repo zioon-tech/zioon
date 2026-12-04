@@ -110,7 +110,7 @@ function sameProjectedValue(left, right) {
       && sameProjectedValue(left[key], right[key]));
 }
 
-function mergeProjectedCards(current, cards) {
+export function mergeProjectedCards(current, cards) {
   const previous = current && typeof current === "object" ? current : {};
   const tools = new Map(
     (Array.isArray(previous.tools) ? previous.tools : [])
@@ -226,8 +226,8 @@ export function createSessionCollaborationManager({
         state: zion?.state,
         cycleId: entry?.followCycleId || entry?.runId || runId,
         initial,
-        // Completing a submitted turn reveals its new input once, even if
-        // streaming follow was paused. Other panes keep their own follow state.
+        // Prefer the next input over late token/card reveals while following.
+        // A manually detached viewport keeps its position and selection.
         once: revealInput && entry?.sourceView === view,
         reveal: () => {
           if (!view?.scrollDOM || !record.views.has(view)) return false;
@@ -371,7 +371,7 @@ export function createSessionCollaborationManager({
         (value[kind] || []).map(card => [kind, card.id, card.bodyRef])));
       try {
         if (pending.tools.length || pending.thinking.length) {
-          const hydrated = await hydrateRemoteAnnotations(pending);
+          const hydrated = await hydrateRemoteAnnotations(pending, { sessionId });
           if (records.get(sessionId) !== record) return;
           const latest = zion?.state?.get?.(key) || {};
           const next = { ...latest };
@@ -453,6 +453,7 @@ export function createSessionCollaborationManager({
   // Final projection protects the editable document. Display the ordered run
   // activity separately until that projection acknowledges its durable write.
   const updateFinalActivity = (topic, payload = {}) => {
+    if (payload.requestSource === "comments") return true;
     if (payload.backend !== "runtime" || !isFinalProjection(payload)) return false;
     const sessionId = String(payload.sessionId || "");
     const runId = String(payload.runId || "");
@@ -579,6 +580,7 @@ export function createSessionCollaborationManager({
       for (const record of records.values()) record.provider.destroy();
     }));
     const showSubmitted = (payload = {}) => {
+      if (String(payload.sessionId || "").startsWith("comment:")) return;
       const sessionId = String(payload.sessionId || "");
       const runId = String(payload.submissionId || "");
       if (!sessionId || !runId) return;
@@ -648,6 +650,7 @@ export function createSessionCollaborationManager({
       }
     }));
     eventDisposables.push(zion?.events?.on?.("chat/token", (payload = {}) => {
+      if (payload.requestSource === "comments") return;
       if (updateFinalActivity("chat/token", payload)) return;
       if (payload.backend !== "runtime") return;
       const sessionId = String(payload.sessionId || "");

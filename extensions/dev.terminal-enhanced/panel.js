@@ -3303,13 +3303,7 @@ export function installTerminalEnhancedPanel(api = { execute: async () => {}, co
   function readBaseUrl() {
     const runtimeBase = runtimeDeviceServiceBaseUrl("local-tools");
     if (runtimeBase) return runtimeBase;
-    const st1 = window.zion?.state?.get("localTools.baseUrl");
-    if (typeof st1 === "string" && st1.trim()) return st1.trim();
-    try {
-      const s = localStorage.getItem("zion.localTools.baseUrl") || localStorage.getItem("zion.localSearch.baseUrl") || "";
-      if (s) return s.trim();
-    } catch {}
-    return "http://127.0.0.1:8765";
+    throw new Error("请先连接 Zioon Runtime，再从设备目录打开文件。");
   }
 
   async function readFileRaw(path, sessionId) {

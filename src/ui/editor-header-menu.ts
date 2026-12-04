@@ -18,27 +18,35 @@ const mounts = new WeakMap<HTMLElement, { dispose(): void }>();
 
 /** Workbench's original grouped header menu, with the contribution host supplied
  * explicitly so the same renderer can be used by a reading-only surface. */
-export function mountEditorHeaderMenu(headerEl: HTMLElement, registry: MenuHost) {
+export function mountEditorHeaderMenu(headerEl: HTMLElement, registry: MenuHost,
+  options: { trigger?: "contextmenu"; label?: string } = {}) {
   mounts.get(headerEl)?.dispose();
-  const btn = document.createElement("button");
-  btn.type = "button";
-  btn.className = "zion-editor-header-action is-icon zion-editor-settings-menu-button";
-  btn.innerHTML = zionIconHtml("more-horizontal");
-  btn.title = "设置";
-  btn.setAttribute("aria-label", "设置");
-  btn.setAttribute("aria-haspopup", "menu");
-  btn.setAttribute("aria-expanded", "false");
-  btn.setAttribute("data-zion-editor-settings-menu-button", "1");
-  btn.dataset.action = "settings";
-  btn.style.marginRight = "0";
+  const contextMenu = options.trigger === "contextmenu";
+  const btn = contextMenu ? null : document.createElement("button");
+  if (btn) {
+    btn.type = "button";
+    btn.className = "zion-editor-header-action is-icon zion-editor-settings-menu-button";
+    btn.innerHTML = zionIconHtml("more-horizontal");
+    btn.title = "设置";
+    btn.setAttribute("aria-label", "设置");
+    btn.setAttribute("aria-haspopup", "menu");
+    btn.setAttribute("aria-expanded", "false");
+    btn.setAttribute("data-zion-editor-settings-menu-button", "1");
+    btn.dataset.action = "settings";
+    btn.style.marginRight = "0";
+  }
   let menuEl: HTMLDivElement | null = null;
+  let menuPoint: { x: number; y: number } | null = null;
+  let returnFocus: HTMLElement | null = null;
   let context = registry.context();
   let cleanup: (() => void) | null = null;
   let collapsedSections: Record<string, boolean> = {};
   const COLLAPSE_KEY = "zion.editorHeaderMenu.collapsedSections";
   const closeMenu = () => {
+    const restoreFocus = contextMenu && menuEl?.contains(document.activeElement);
     cleanup?.(); cleanup = null; menuEl?.remove(); menuEl = null;
-    btn.setAttribute("aria-expanded", "false");
+    btn?.setAttribute("aria-expanded", "false");
+    if (restoreFocus) returnFocus?.focus({ preventScroll: true });
   };
   const loadCollapsed = () => {
     collapsedSections = {};
@@ -49,12 +57,13 @@ export function mountEditorHeaderMenu(headerEl: HTMLElement, registry: MenuHost)
   };
   const positionMenu = () => {
     if (!menuEl) return;
-    const r = btn.getBoundingClientRect();
+    const r = (btn || headerEl).getBoundingClientRect();
     const mw = menuEl.offsetWidth || 200, mh = menuEl.offsetHeight || 120, pad = 8;
     const vw = window.innerWidth || 0, vh = window.innerHeight || 0;
-    let left = Math.round(r.right - mw), top = Math.round(r.bottom + 6);
+    let left = menuPoint ? menuPoint.x : Math.round(r.right - mw);
+    let top = menuPoint ? menuPoint.y : Math.round(r.bottom + 6);
     left = Math.max(pad, Math.min(left, Math.max(pad, vw - mw - pad)));
-    if (top + mh + pad > vh) {
+    if (!menuPoint && top + mh + pad > vh) {
       const above = Math.round(r.top - 6 - mh);
       if (above >= pad) top = above;
     }
@@ -70,6 +79,31 @@ export function mountEditorHeaderMenu(headerEl: HTMLElement, registry: MenuHost)
       row.className = "zion-context-menu-row"; item.className = "zion-context-menu-item";
       item.type = "button"; item.textContent = "暂无设置项"; item.disabled = true;
       row.appendChild(item); menuEl.appendChild(row); return;
+    }
+    const appendItem = (item: EditorHeaderMenuItem) => {
+      const checked = item.kind === "toggle" && !!item.getChecked?.();
+      const row = document.createElement("div"), button = document.createElement("button");
+      row.className = "zion-context-menu-row";
+      button.className = "zion-context-menu-item zion-editor-header-menu-item";
+      button.type = "button"; button.title = String(item.title || item.id);
+      if (item.kind === "toggle") {
+        button.setAttribute("role", "menuitemcheckbox"); button.setAttribute("aria-checked", String(checked));
+      } else button.setAttribute("role", "menuitem");
+      button.innerHTML = `<span class="zion-editor-header-menu-item-content"><span class="zion-editor-header-menu-item-left"><span class="zion-editor-header-menu-item-title"></span></span><span class="zion-editor-header-menu-item-state ${item.kind === "toggle" ? `is-toggle${checked ? " is-checked" : ""}` : "is-placeholder"}">${zionIconHtml("check", "zion-icon-sm")}</span></span>`;
+      button.querySelector(".zion-editor-header-menu-item-title")!.textContent = button.title;
+      button.onclick = event => {
+        event.stopPropagation();
+        const selectedContext = context;
+        if (contextMenu || item.kind !== "toggle") closeMenu();
+        if (item.onClick) item.onClick(selectedContext);
+        else if (item.command) registry.execute?.(item.command, ...(item.args || []));
+        renderMenu(); positionMenu();
+      };
+      row.appendChild(button); menuEl!.appendChild(row);
+    };
+    if (contextMenu) {
+      items.filter(item => item && item.kind !== "separator").forEach(appendItem);
+      return;
     }
     const groups = new Map<string, EditorHeaderMenuItem[]>();
     for (const item of items.filter(item => item && item.kind !== "separator")) {
@@ -103,41 +137,35 @@ export function mountEditorHeaderMenu(headerEl: HTMLElement, registry: MenuHost)
       };
       secRow.appendChild(secBtn); menuEl.appendChild(secRow);
       if (collapsed) continue;
-      for (const item of secItems) {
-        const checked = item.kind === "toggle" && !!item.getChecked?.();
-        const row = document.createElement("div"), button = document.createElement("button");
-        row.className = "zion-context-menu-row";
-        button.className = "zion-context-menu-item zion-editor-header-menu-item";
-        button.type = "button"; button.title = String(item.title || item.id);
-        if (item.kind === "toggle") {
-          button.setAttribute("role", "menuitemcheckbox"); button.setAttribute("aria-checked", String(checked));
-        } else button.setAttribute("role", "menuitem");
-        button.innerHTML = `<span class="zion-editor-header-menu-item-content"><span class="zion-editor-header-menu-item-left"><span class="zion-editor-header-menu-item-title"></span></span><span class="zion-editor-header-menu-item-state ${item.kind === "toggle" ? `is-toggle${checked ? " is-checked" : ""}` : "is-placeholder"}">${zionIconHtml("check", "zion-icon-sm")}</span></span>`;
-        button.querySelector(".zion-editor-header-menu-item-title")!.textContent = button.title;
-        button.onclick = event => {
-          event.stopPropagation();
-          const selectedContext = context;
-          if (item.kind !== "toggle") closeMenu();
-          if (item.onClick) item.onClick(selectedContext);
-          else if (item.command) registry.execute?.(item.command, ...(item.args || []));
-          renderMenu(); positionMenu();
-        };
-        row.appendChild(button); menuEl.appendChild(row);
-      }
+      secItems.forEach(appendItem);
     }
   };
   const openMenu = () => {
     if (menuEl) return;
-    context = registry.context(); loadCollapsed();
+    context = registry.context();
+    returnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    if (!contextMenu) loadCollapsed();
     const menu = document.createElement("div");
     menu.className = "zion-context-menu zion-editor-header-menu"; menu.setAttribute("role", "menu");
+    if (options.label) menu.setAttribute("aria-label", options.label);
     Object.assign(menu.style, { position: "fixed", zIndex: "99999", maxWidth: "280px",
-      width: "min(280px, calc(100vw - 16px))", maxHeight: "70vh", overflowY: "auto" });
+      width: `min(${contextMenu ? 208 : 280}px, calc(100vw - 16px))`, maxHeight: "70vh", overflowY: "auto" });
     document.body.appendChild(menu); menuEl = menu;
-    btn.setAttribute("aria-expanded", "true"); renderMenu(); positionMenu();
-    const escape = (event: KeyboardEvent) => { if (event.key === "Escape") { closeMenu(); btn.focus(); } };
+    btn?.setAttribute("aria-expanded", "true"); renderMenu(); positionMenu();
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault(); closeMenu(); (btn || returnFocus)?.focus({ preventScroll: true });
+      } else if (contextMenu && ["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) {
+        event.preventDefault();
+        const buttons = Array.from(menu.querySelectorAll<HTMLButtonElement>("button:not(:disabled)"));
+        const current = buttons.indexOf(document.activeElement as HTMLButtonElement);
+        const index = event.key === "Home" ? 0 : event.key === "End" ? buttons.length - 1
+          : (current + (event.key === "ArrowDown" ? 1 : -1) + buttons.length) % buttons.length;
+        buttons[index]?.focus({ preventScroll: true });
+      }
+    };
     const outside = (event: MouseEvent) => {
-      if (!menuEl?.contains(event.target as Node) && !btn.contains(event.target as Node)) closeMenu();
+      if (!menuEl?.contains(event.target as Node) && !btn?.contains(event.target as Node)) closeMenu();
     };
     const resize = () => { renderMenu(); positionMenu(); };
     document.addEventListener("keydown", escape); document.addEventListener("mousedown", outside, true);
@@ -147,11 +175,22 @@ export function mountEditorHeaderMenu(headerEl: HTMLElement, registry: MenuHost)
       document.removeEventListener("keydown", escape); document.removeEventListener("mousedown", outside, true);
       window.removeEventListener("resize", resize); subscription.dispose();
     };
+    if (contextMenu) menu.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus({ preventScroll: true });
   };
-  btn.onclick = event => { event.stopPropagation(); if (menuEl) closeMenu(); else openMenu(); };
-  headerEl.appendChild(btn);
-  const mounted = { dispose() {
-    closeMenu(); btn.remove(); window.removeEventListener("pagehide", mounted.dispose); mounts.delete(headerEl);
+  const onContextMenu = (event: MouseEvent) => {
+    event.preventDefault(); event.stopPropagation(); closeMenu();
+    const r = headerEl.getBoundingClientRect();
+    menuPoint = event.clientX || event.clientY ? { x: event.clientX, y: event.clientY }
+      : { x: r.left + 8, y: r.top + 8 };
+    openMenu();
+  };
+  if (btn) {
+    btn.onclick = event => { event.stopPropagation(); if (menuEl) closeMenu(); else openMenu(); };
+    headerEl.appendChild(btn);
+  } else headerEl.addEventListener("contextmenu", onContextMenu);
+  const mounted = { close: closeMenu, dispose() {
+    closeMenu(); btn?.remove(); headerEl.removeEventListener("contextmenu", onContextMenu);
+    window.removeEventListener("pagehide", mounted.dispose); mounts.delete(headerEl);
   } };
   window.addEventListener("pagehide", mounted.dispose); mounts.set(headerEl, mounted);
   return mounted;

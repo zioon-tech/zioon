@@ -41,7 +41,7 @@ export function activateRuntimePlugin(context) {
         if (nodeId && runContext.target?.nodeId && nodeId !== runContext.target.nodeId) {
           throw new Error("Plugin Host node_id conflicts with the requested target");
         }
-        if (nodeId) {
+        if (nodeId && !nodeId.startsWith("adc:")) {
           runContext = {
             ...runContext,
             target: { ...runContext.target, nodeId }
@@ -79,6 +79,7 @@ export function activateRuntimePlugin(context) {
             ok: true,
             content: json(await service.startDev({
               path: args.path,
+              ...(nodeId ? { nodeId } : {}),
               runContext
             }))
           };

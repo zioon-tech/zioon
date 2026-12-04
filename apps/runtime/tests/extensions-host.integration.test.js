@@ -52,6 +52,59 @@ async function setup(code, { credentials } = {}) {
     replace: () => { host.close(); host = new ExtensionHost(); return host; } };
 }
 describe("execution-side isolated persistent extension Host", () => {
+  it("passes model requests above 750 KB through the actual worker and upstream without truncation", async () => {
+    const received = [];
+    const server = createServer(async (request, response) => {
+      const chunks = [];
+      for await (const chunk of request) chunks.push(chunk);
+      const body = Buffer.concat(chunks);
+      received.push(body);
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify({ bytes: body.length, digest: createHash("sha256").update(body).digest("hex") }));
+    });
+    await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+    resources.push(() => new Promise(resolve => { server.closeAllConnections(); server.close(resolve); }));
+    const url = `http://127.0.0.1:${server.address().port}`;
+    const f = await setup(`export function activateRuntimePlugin(ctx) {
+      ctx.models.registerProvider({ id:"relay",models:[{id:"large",supportsStreaming:true}],
+        request(input, context) { return fetch(${JSON.stringify(url)}, {
+          method:"POST",body:JSON.stringify(input),headers:{"content-type":"application/json"},
+          redirect:"error",signal:context.abortSignal }); } }); return {};
+    }`);
+    const bridge = new ExtensionHostBridge({
+      tools: () => { throw new Error("No shell fallback"); },
+      hasNativeHost: () => true,
+      nativeInvoke: (invocation, signal) => f.host.invoke(invocation.toolCall.arguments, signal, invocation)
+    });
+    for (const bytes of [755000, 909000, 907000, 2 * 1024 * 1024, 12 * 1024 * 1024]) {
+      const input = { messages: [{ role: "user", content: "界".repeat(Math.ceil(bytes / 3)) + "完整结尾🙂" }], stream: false };
+      const expected = Buffer.from(JSON.stringify(input));
+      expect(expected.length).toBeGreaterThan(750000);
+      const chunks = [];
+      for await (const event of bridge.invokeStream(f.binding, f.description, f.description.handlers[0], input,
+        { ...f.context, runId: "run:large", invocationId: `inv:large:${bytes}`, signal: f.context.signal })) {
+        if (event.type === "chunk") chunks.push(Buffer.from(event.payload, "base64"));
+      }
+      expect(received.at(-1)).toEqual(expected);
+      expect(JSON.parse(Buffer.concat(chunks).toString("utf8"))).toEqual({
+        bytes: expected.length, digest: createHash("sha256").update(expected).digest("hex")
+      });
+    }
+    expect(received).toHaveLength(5);
+  }, 30000);
+
+  it("retains invocation identity validation after removing the request size gate", async () => {
+    const f = await setup(`export function activateRuntimePlugin(ctx) {
+      ctx.tools.registerTool({name:"echo",invoke(input){return {size:input.content.length};}});return {};
+    }`);
+    const handle = f.description.handlers[0].handle;
+    await expect(f.invoke({ action: "invoke", hostEpoch: f.description.hostEpoch, handle,
+      invocationId: "../invalid", input: { content: "x".repeat(1024 * 1024) } }))
+      .rejects.toMatchObject({ code: "invalid_host_invocation" });
+    expect((await f.call(handle, "inv:large-tool", { content: "x".repeat(1024 * 1024) })).result)
+      .toEqual({ size: 1024 * 1024 });
+  });
+
   it("keeps closures alive, persists state, and replays durable tool results after replacement", async () => {
     const f = await setup(`export function activateRuntimePlugin(ctx) {
       let count = 0;

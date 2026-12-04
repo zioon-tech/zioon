@@ -6,7 +6,7 @@ import { watchDevelopmentSource } from "../packages/runtime-client/src/plugin-de
 
 const baseUrl = "https://runtime.test";
 const record = { pluginId: "dev.live", name: "Live", version: "0.1.0",
-  nodeId: "node:mac", devId: "dev-live", directory: "/tmp/live" };
+  nodeId: `adc:erb_${"a".repeat(32)}`, devId: "dev-live", directory: "/tmp/live" };
 const manifest = { name: record.pluginId, version: record.version, zion: {
   manifestVersion: 2, id: record.pluginId, name: record.name, version: record.version,
   entries: { workbench: "./main.js" }, contributes: { styles: ["./styles.css"] }
@@ -27,6 +27,16 @@ beforeEach(() => {
     if (url.pathname.endsWith("/plugin-development")) return Response.json({
       revision: registryRevision, entries
     });
+    if (url.pathname.endsWith("/source/build")) {
+      if (!online) return Response.json({ error: "ADC source unavailable" }, { status: 503 });
+      const digest = String(contentRevision).repeat(64);
+      const active = entries[0];
+      if (active.build?.digest !== digest) {
+        entries = [{ ...active, build: { digest, generation: (active.build?.generation || 0) + 1 } }];
+        registryRevision++;
+      }
+      return Response.json({ revision: registryRevision, entries, build: entries[0].build });
+    }
     if (url.pathname.includes("/builds/")) {
       const build = url.pathname.split("/builds/")[1].split("/")[0];
       if (build === "3".repeat(64)) return Response.json({ error: "unavailable" }, { status: 503 });
@@ -37,7 +47,7 @@ beforeEach(() => {
       if (url.pathname.endsWith("/styles.css")) return new Response(`.live { --revision: ${build[0]}; }`);
       return Response.json({}, { status: 404 });
     }
-    expect(url.searchParams.get("node_id")).toBe(record.nodeId);
+    expect(url.pathname.startsWith("/fixture-watcher/")).toBe(true);
     if (!online) return Response.json({ error: "offline" }, { status: 503 });
     if (url.pathname.endsWith("/__revision")) return Response.json({ revision: `revision-${contentRevision}` });
     if (url.pathname.endsWith("/manifest.json")) return Response.json(manifest);
@@ -74,6 +84,21 @@ const client = () => {
   return { manager, installer, sync, statuses };
 };
 describe("directory discovery and reload in independent Workbench clients", () => {
+  it("publishes ADC source changes and adopts checked immutable builds without device-service traffic", async () => {
+    entries = [{ ...record, nodeId: `adc:erb_${"a".repeat(32)}`, build: { digest: "1".repeat(64), generation: 1 } }];
+    const active = client(); await settle();
+    expect(active.manager.get(record.pluginId)?.state).toBe("active");
+    contentRevision = 2;
+    await vi.advanceTimersByTimeAsync(200); await settle();
+    expect(active.manager.get(record.pluginId)?.scriptContents?.["nested/label.js"]).toContain("'2'");
+    expect(live).toBe(1);
+    online = false; contentRevision = 3;
+    await vi.advanceTimersByTimeAsync(200); await settle();
+    expect(active.statuses).toContain("source-unavailable");
+    expect(active.manager.get(record.pluginId)?.scriptContents?.["nested/label.js"]).toContain("'2'");
+    expect(requests.some(url => url.pathname.includes("/source/build"))).toBe(true);
+    expect(requests.every(url => !url.pathname.includes("/device-services/"))).toBe(true);
+  });
   it("loads immutable builds in a fresh offline client and keeps the active UI while an update is unavailable", async () => {
     online = false;
     entries = [{ ...record, build: { digest: "1".repeat(64), generation: 1 } }];
@@ -93,14 +118,14 @@ describe("directory discovery and reload in independent Workbench clients", () =
     expect(activations).toBe(2);
   });
 
-  it("loads nested modules and styles using the exact source Node in both clients", async () => {
+  it("loads nested modules and styles from checked builds in both clients", async () => {
     const first = client(), second = client();
     await settle();
     expect(first.manager.get(record.pluginId)?.state).toBe("active");
     expect(second.manager.get(record.pluginId)?.state).toBe("active");
     expect(live).toBe(2);
     expect(first.manager.get(record.pluginId)).toMatchObject({
-      sourceNodeId: "node:mac",
+      sourceNodeId: record.nodeId,
       scriptContents: { "nested/label.js": "export const label = '1';" },
       styleContents: { "styles.css": ".live { --revision: 1; }" }
     });
@@ -119,7 +144,7 @@ describe("directory discovery and reload in independent Workbench clients", () =
     const active = client(); await settle();
     online = false; contentRevision++;
     await vi.advanceTimersByTimeAsync(3100); await settle();
-    expect(active.statuses).toContain("offline");
+    expect(active.statuses).toContain("source-unavailable");
     expect(live).toBe(1); expect(activations).toBe(1);
     online = true;
     await vi.advanceTimersByTimeAsync(3100); await settle();
@@ -135,11 +160,20 @@ describe("directory discovery and reload in independent Workbench clients", () =
     expect(document.querySelectorAll("style")).toHaveLength(0);
   });
 
+  it("preserves old records without restarting the retired Plugin Host", async () => {
+    entries = [{ ...record, nodeId: "node:old-connector" }];
+    const active = client(); await settle();
+    expect(active.statuses).toContain("migration-required");
+    expect(active.manager.get(record.pluginId)).toBeNull();
+    expect(entries[0].directory).toBe("/tmp/live");
+    expect(requests.every(url => url.pathname.endsWith("/plugin-development"))).toBe(true);
+  });
+
   it("cancels a source check on disposal before stale code can be activated", async () => {
     let release!: (response: Response) => void;
     const changed = vi.fn();
     const watcher = watchDevelopmentSource({
-      baseUrl: `${baseUrl}/v1/device-services/plugin-service/plugins/dev/dev-live?node_id=node%3Amac`,
+      baseUrl: `${baseUrl}/fixture-watcher`,
       loadInitially: true, onChange: changed,
       fetchImpl: () => new Promise<Response>((resolve) => { release = resolve; })
     });
@@ -154,7 +188,7 @@ describe("directory discovery and reload in independent Workbench clients", () =
   it("serializes successive changes while a reload callback is still pending", async () => {
     let release!: () => void, calls = 0;
     const watcher = watchDevelopmentSource({
-      baseUrl: `${baseUrl}/v1/device-services/plugin-service/plugins/dev/dev-live?node_id=node%3Amac`,
+      baseUrl: `${baseUrl}/fixture-watcher`,
       intervalMs: 10,
       onChange: async () => { calls++; await new Promise<void>((resolve) => { release = resolve; }); }
     });
@@ -173,7 +207,7 @@ describe("directory discovery and reload in independent Workbench clients", () =
     let visible = true;
     const changed = vi.fn();
     const watcher = watchDevelopmentSource({
-      baseUrl: `${baseUrl}/v1/device-services/plugin-service/plugins/dev/dev-live?node_id=node%3Amac`,
+      baseUrl: `${baseUrl}/fixture-watcher`,
       intervalMs: 10, isVisible: () => visible, onChange: changed
     });
     cleanups.push(() => watcher.dispose());

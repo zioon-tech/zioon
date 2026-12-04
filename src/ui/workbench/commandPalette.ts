@@ -1,7 +1,7 @@
 import { workbenchStorage as localStorage } from "../../runtime/workbench-space";
 import { matchSorter, rankings } from "match-sorter";
 import { BUILT_IN_THEME_OPTIONS, getRegisteredThemeOptions } from "../../theme/themes";
-import { EXTERNALIZED_BUILTIN_PLUGIN_IDS } from "../../plugin/externalized";
+import { EXTERNALIZED_BUILTIN_PLUGIN_IDS, RETIRED_BUILTIN_PLUGIN_IDS } from "../../plugin/externalized";
 import { cachedSessionTags } from "../../session/cached-tags";
 
 type CommandMeta = {
@@ -685,12 +685,13 @@ function loadManifestMeta(): Map<string, CommandMetaContribution> {
   try {
     const manifests = (import.meta as any).glob([
       "/extensions/**/manifest.json",
-      "!/extensions/dev.identity/manifest.json"
+      "!/extensions/dev.identity/manifest.json",
+      "!/extensions/dev.byteintl-model/manifest.json"
     ], { eager: true }) as Record<string, any>;
     for (const mod of Object.values(manifests)) {
       const manifest = mod?.default || mod;
       const pluginId = safeText(manifest?.zion?.id || "");
-      if (EXTERNALIZED_BUILTIN_PLUGIN_IDS.has(pluginId)) continue;
+      if (EXTERNALIZED_BUILTIN_PLUGIN_IDS.has(pluginId) || RETIRED_BUILTIN_PLUGIN_IDS.has(pluginId)) continue;
       addManifest(manifest);
     }
   } catch {}
@@ -1158,9 +1159,8 @@ export function initCommandPalette() {
     });
   };
 
-  const buildFilesOpenActionItems = (): PaletteItem[] => {
-    const terminalSessions = ((window as any).zion?.state?.get?.("terminal.sessions") || []) as any[];
-    const activeTerminalId = safeText((window as any).zion?.state?.get?.("terminal.activeSessionId")).trim();
+  const buildFilesOpenActionItems = async (): Promise<PaletteItem[]> => {
+    const sources = await window.zion?.commands?.executeCommand?.("tools.files.listSources") || [];
     const items: PaletteItem[] = [{
       kind: "action",
       id: "files.open.localFolder",
@@ -1173,24 +1173,17 @@ export function initCommandPalette() {
       }
     }];
 
-    for (const session of Array.isArray(terminalSessions) ? terminalSessions : []) {
-      const id = safeText(session?.id).trim();
-      if (!id) continue;
-      const type = safeText(session?.type || "local").trim() || "local";
-      const host = safeText(session?.ssh_host || session?.host).trim();
-      const cwd = safeText(session?.cwd || session?.initial_cwd).trim();
-      const project = basenameFromPath(cwd) || id;
-      const isActive = id === activeTerminalId;
-      const scope = type === "ssh" ? (host ? `SSH ${host}` : "SSH") : "Local";
+    for (const source of Array.isArray(sources) ? sources : []) {
+      const id = safeText(source?.id).trim();
+      if (!id || id === "local") continue;
       items.push({
         kind: "action",
-        id: `files.open.terminal:${id}`,
-        title: `${isActive ? "✓ " : ""}${scope} · ${project}`,
-        description: cwd || id,
-        badge: isActive ? "Active Terminal" : "Terminal",
-        keywords: [id, type, host, cwd, project, "terminal", "session", "Files", "终端", "目录"],
+        id: `files.open.${id}`,
+        title: safeText(source.label),
+        description: safeText(source.title) || id,
+        keywords: [id, safeText(source.label), safeText(source.title), "Files", "文件", "目录"],
         run: async () => {
-          await Promise.resolve(window.zion?.commands?.executeCommand?.("tools.files.openSource", `terminal:${id}`));
+          await Promise.resolve(window.zion?.commands?.executeCommand?.("tools.files.openSource", id));
         }
       });
     }
@@ -1202,9 +1195,9 @@ export function initCommandPalette() {
       currentSubmenu = {
         id: "files-open",
         title: t("dev.tools.files.openSubmenu", "Open Files"),
-        placeholder: t("dev.tools.files.openSubmenuPlaceholder", "Search local folders or terminal sessions..."),
+        placeholder: t("dev.tools.files.openSubmenuPlaceholder", "搜索文件夹或工作区…"),
         emptyText: t("dev.tools.files.openSubmenuEmpty", "No matching entries"),
-        items: buildFilesOpenActionItems()
+        items: await buildFilesOpenActionItems()
       };
       input.value = "";
       render("");

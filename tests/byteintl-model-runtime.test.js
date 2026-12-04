@@ -23,6 +23,10 @@ import {
 import {
   activateRuntimePlugin
 } from "../extensions/dev.byteintl-model/runtime.js";
+import {
+  activateRuntimePlugin as activateAccountModel,
+  batchByteIntlStream
+} from "../extensions/dev.byteintl-model/model-provider.js";
 
 const resources = [];
 
@@ -51,13 +55,14 @@ async function startAdapter(options = {}) {
 }
 
 afterEach(async () => {
+  vi.unstubAllGlobals();
   for (const dispose of resources.splice(0).reverse()) {
     await dispose();
   }
 });
 
 describe("ByteIntl Runtime model adapter", () => {
-  it("forces non-streaming requests and injects the AK only at the upstream boundary", async () => {
+  it("preserves streaming requests and injects the AK only at the upstream boundary", async () => {
     let observed = null;
     const fetchImpl = vi.fn(async (url, init) => {
       observed = {
@@ -111,14 +116,14 @@ describe("ByteIntl Runtime model adapter", () => {
     expect(observed.init.headers["x-tt-logid"]).toMatch(/^[a-f0-9]{32}$/);
     expect(observed.payload).toMatchObject({
       model: "gpt-6-astra",
-      stream: false,
+      stream: true,
       max_tokens: 500,
       messages: [{
         role: "user",
         content: [{ type: "text", text: "What is 1+1?" }]
       }]
     });
-    expect(observed.payload).not.toHaveProperty("stream_options");
+    expect(observed.payload.stream_options).toEqual({ include_usage: true });
   });
 
   it("preserves tool messages and configured max tokens", () => {
@@ -132,13 +137,227 @@ describe("ByteIntl Runtime model adapter", () => {
     }, normalizeByteIntlAdapterConfig(config()));
 
     expect(payload).toMatchObject({
-      stream: false,
+      stream: true,
       max_tokens: 128,
       messages: [
         { role: "assistant", content: null, tool_calls: [{ id: "call-1" }] },
         { role: "tool", tool_call_id: "call-1", content: "result" }
       ]
     });
+  });
+
+  it("removes usage stream options for Gemini and explicit non-streaming requests", () => {
+    const input = { stream: true, stream_options: { include_usage: true },
+      messages: [{ role: "user", content: "hello" }] };
+    expect(buildByteIntlRequestPayload(input, config({ model: "gemini-3.1-flash-lite" })))
+      .toMatchObject({ stream: true });
+    expect(buildByteIntlRequestPayload(input, config({ model: "gemini-3.1-flash-lite" })))
+      .not.toHaveProperty("stream_options");
+    expect(buildByteIntlRequestPayload({ ...input, stream: false }, config()))
+      .toMatchObject({ stream: false });
+    expect(buildByteIntlRequestPayload({ ...input, stream: false }, config()))
+      .not.toHaveProperty("stream_options");
+  });
+
+  it("batches actual upstream chunks before completion and cancels a blocked upstream reader", async () => {
+    let cancelled = false;
+    const frames = Array.from({ length: 100 }, (_, i) =>
+      `data: {"choices":[{"delta":{"content":"${i}你好"}}]}\n\n`);
+    const body = new ReadableStream({
+      start(controller) { for (const frame of frames) controller.enqueue(Buffer.from(frame)); },
+      cancel() { cancelled = true; }
+    });
+    const controller = new AbortController();
+    const iterator = batchByteIntlStream(body, controller.signal)[Symbol.asyncIterator]();
+    const first = await iterator.next();
+    expect(first.done).toBe(false);
+    expect(first.value.toString("utf8")).toBe(frames.join(""));
+    controller.abort();
+    await expect(iterator.next()).rejects.toThrow();
+    expect(cancelled).toBe(true);
+  });
+
+  it("forwards split UTF-8 SSE before upstream completion and redacts a credential split across chunks", async () => {
+    let release, upstreamClosed = false;
+    const gate = new Promise(resolve => { release = resolve; });
+    const initial = Buffer.from('data: {"choices":[{"delta":{"content":"你好🙂"}}]}\n\n');
+    const offset = initial.indexOf(Buffer.from("你")) + 1;
+    const fetchImpl = vi.fn(async () => new globalThis.Response(new ReadableStream({
+      async start(controller) {
+        controller.enqueue(initial.subarray(0, offset));
+        controller.enqueue(initial.subarray(offset));
+        controller.enqueue(Buffer.from('data: {"choices":[{"delta":{"content":"private-'));
+        await gate;
+        controller.enqueue(Buffer.from('ak"}}]}\n\ndata: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n'));
+        upstreamClosed = true; controller.close();
+      }
+    }), { status: 200, headers: { "content-type": "text/event-stream" } }));
+    const { url } = await startAdapter({ fetchImpl });
+    const response = await fetch(`${url}/v1/chat/completions`, {
+      method: "POST", headers: { authorization: "Bearer private-ak", "content-type": "application/json" },
+      body: JSON.stringify({ stream: true, messages: [{ role: "user", content: "hello" }] })
+    });
+    expect(response.headers.get("content-type")).toContain("text/event-stream");
+    expect(response.headers.get("content-length")).toBeNull();
+    const reader = response.body.getReader(), decoder = new TextDecoder();
+    let text = "";
+    try {
+      while (!text.includes("\n\n")) {
+        const chunk = await reader.read();
+        expect(chunk.done).toBe(false);
+        text += decoder.decode(chunk.value, { stream: true });
+      }
+      expect(text).toContain("你好🙂");
+      expect(upstreamClosed).toBe(false);
+    } finally { release(); }
+    while (true) {
+      const chunk = await reader.read();
+      if (chunk.done) break;
+      text += decoder.decode(chunk.value, { stream: true });
+    }
+    text += decoder.decode();
+    expect(text).toContain("[REDACTED]");
+    expect(text).not.toContain("private-ak");
+    expect(text).toContain("[DONE]");
+  });
+
+  it("aborts the upstream stream when the downstream reader cancels", async () => {
+    let aborted;
+    const disconnected = new Promise(resolve => { aborted = resolve; });
+    const fetchImpl = vi.fn(async (_url, init) => new globalThis.Response(new ReadableStream({
+      start(controller) {
+        controller.enqueue(Buffer.from('data: {"choices":[{"delta":{"content":"waiting"}}]}\n\n'));
+        init.signal.addEventListener("abort", () => {
+          aborted(); controller.error(new Error("upstream cancelled"));
+        }, { once: true });
+      }
+    }), { status: 200, headers: { "content-type": "text/event-stream" } }));
+    const { url } = await startAdapter({ fetchImpl });
+    const response = await fetch(`${url}/v1/chat/completions`, {
+      method: "POST", headers: { authorization: "Bearer private-ak", "content-type": "application/json" },
+      body: JSON.stringify({ stream: true, messages: [{ role: "user", content: "hello" }] })
+    });
+    const reader = response.body.getReader();
+    await reader.read(); await reader.cancel();
+    await disconnected;
+    expect(fetchImpl.mock.calls[0][1].signal.aborted).toBe(true);
+  });
+
+  it("adapts Gemini union tool types without losing tools, constraints or literal values", () => {
+    const literal = { type: ["literal", "values"] };
+    const input = {
+      messages: [{ role: "user", content: "hello" }],
+      tools: [{
+        type: "function",
+        function: {
+          name: "modelsManage",
+          description: "Manage models",
+          parameters: {
+            type: "object",
+            required: ["action"],
+            properties: {
+              action: { type: "string", enum: ["list", "configure"] },
+              data: {
+                type: ["object", "string"],
+                description: "Configuration object or serialized JSON",
+                default: literal,
+                examples: [literal],
+                properties: { value: { type: ["number", "string"], minimum: 0 } }
+              },
+              batch: { type: "array", items: { type: ["object", "string"] } }
+            }
+          }
+        }
+      }, { type: "function", function: { name: "other", parameters: { type: "object" } } }]
+    };
+    const before = structuredClone(input);
+    const payload = buildByteIntlRequestPayload(input, config({ model: "gemini-3.1-flash-lite" }));
+    expect(payload.tools.map(tool => tool.function.name)).toEqual(["modelsManage", "other"]);
+    expect(payload.tools[0].function.parameters).toMatchObject({
+      required: ["action"],
+      properties: {
+        action: { type: "string", enum: ["list", "configure"] },
+        data: {
+          description: "Configuration object or serialized JSON",
+          default: literal,
+          examples: [literal],
+          anyOf: [{ type: "object" }, { type: "string" }],
+          properties: { value: { minimum: 0, anyOf: [{ type: "number" }, { type: "string" }] } }
+        },
+        batch: { items: { anyOf: [{ type: "object" }, { type: "string" }] } }
+      }
+    });
+    expect(payload.tools[0].function.parameters.properties.data).not.toHaveProperty("type");
+    expect(input).toEqual(before);
+    expect(buildByteIntlRequestPayload(input, config()).tools).toEqual(before.tools);
+  });
+
+  it("preserves an existing anyOf when adapting a Gemini type union", () => {
+    const payload = buildByteIntlRequestPayload({
+      messages: [{ role: "user", content: "hello" }],
+      tools: [{ type: "function", function: {
+        name: "union",
+        parameters: {
+          type: ["object", "string"],
+          anyOf: [{ type: "object", required: ["id"] }, { type: "string", minLength: 1 }]
+        }
+      } }]
+    }, config({ model: "gemini-3.1-flash-lite" }));
+    expect(payload.tools[0].function.parameters).toEqual({
+      anyOf: ["object", "string"].map(type => ({
+        type,
+        anyOf: [{ type: "object", required: ["id"] }, { type: "string", minLength: 1 }]
+      }))
+    });
+  });
+
+  it("provides default account assistant instructions while preserving custom system prompts", async () => {
+    let provider;
+    const fetchImpl = vi.fn(async () => new globalThis.Response("{}", { status: 200 }));
+    vi.stubGlobal("fetch", fetchImpl);
+    const registration = activateAccountModel({
+      credentials: {
+        endpoint: "https://aidp.byteintl.net/api/modelhub/online/v2/crawl",
+        env: { BYTEINTL_AK: "test-only-ak" }
+      },
+      models: { registerProvider(value) { provider = value; return { dispose() {} }; } }
+    });
+    resources.push(() => registration.dispose());
+    const ctx = { abortSignal: new AbortController().signal };
+    await provider.request({
+      model: "gemini-3.1-flash-lite",
+      messages: [
+        { role: "user", content: "<available_skills>reference only</available_skills>" },
+        { role: "user", content: "hello" }
+      ]
+    }, ctx);
+    const firstPayload = JSON.parse(fetchImpl.mock.calls[0][1].body);
+    expect(firstPayload.messages[0]).toMatchObject({ role: "system" });
+    expect(firstPayload.messages[0].content[0].text).toContain("For a greeting, greet the user without using tools.");
+    expect(firstPayload.messages.at(-1).content).toEqual([{ type: "text", text: "hello" }]);
+    await provider.request({
+      model: "gemini-3.1-flash-lite",
+      messages: [{ role: "system", content: "Custom instructions" }, { role: "user", content: "hello" }]
+    }, ctx);
+    const secondPayload = JSON.parse(fetchImpl.mock.calls[1][1].body);
+    expect(secondPayload.messages).toHaveLength(2);
+    expect(secondPayload.messages[0].content).toEqual([{ type: "text", text: "Custom instructions" }]);
+    await provider.request({
+      model: "gpt-5.6-sol",
+      stream: true, stream_options: { include_usage: true },
+      messages: [{ role: "user", content: "hello" }],
+      tools: [{ type: "function", function: {
+        name: "modelsManage",
+        parameters: { type: "object", properties: { data: { type: ["object", "string"] } } }
+      } }]
+    }, ctx);
+    const gptPayload = JSON.parse(fetchImpl.mock.calls[2][1].body);
+    expect(provider.models.every(model => model.supportsStreaming === true)).toBe(true);
+    expect(gptPayload.model).toBe("gpt-5.6-sol");
+    expect(gptPayload.stream).toBe(true);
+    expect(gptPayload.stream_options).toEqual({ include_usage: true });
+    expect(fetchImpl.mock.calls[2][1].headers.accept).toBe("text/event-stream");
+    expect(gptPayload.tools[0].function.parameters.properties.data.type).toEqual(["object", "string"]);
   });
 
   it("serves a complete turn to the existing OpenAI-compatible Engine", async () => {

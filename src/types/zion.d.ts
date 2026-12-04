@@ -251,7 +251,7 @@ declare global {
         list(): any[];
         get(id: string): any | undefined;
         getStats(): any;
-        getPluginOrigin(plugin: any): "builtin" | "dev" | "external";
+        getPluginOrigin(plugin: any): "builtin" | "dev" | "external" | "account";
         installFromInfo(plugin: any, options?: { enabled?: boolean }): Promise<any>;
         hotReloadFromInfo(plugin: any, options?: { enabled?: boolean; skipNotification?: boolean }): Promise<any>;
         enable(id: string): Promise<void>;
@@ -266,10 +266,14 @@ declare global {
       pluginInstaller?: {
         setBaseUrl(url: string): void;
         installFromFile(file: File): Promise<any>;
-        installFromService(pluginId: string): Promise<any>;
         installFromDevBase(baseUrl: string, devId: string, options?: { sourceDir?: string }): Promise<any>;
-        searchPlugins(query: string, limit?: number): Promise<any>;
-        listPlugins(limit?: number, offset?: number): Promise<any>;
+      };
+      pluginCatalog?: {
+        list(query?: string): Promise<any>;
+        install(id: string): Promise<any>;
+        importFile(file: File): Promise<any>;
+        setEnabled(id: string, enabled: boolean): Promise<void>;
+        uninstall(id: string): Promise<void>;
       };
         styles: {
         register(id: string, css: string): Disposable;
@@ -471,6 +475,7 @@ declare global {
         open(item: {
           id: string;
           ownerId?: string;
+          resourceKey?: string;
           title: string;
           path?: string;
           displayPath?: string;
@@ -478,8 +483,14 @@ declare global {
           language?: string;
             file?: { kind?: "loading" | "error" | "text" | "image" | "pdf" | "binary"; content?: string; blob?: Blob; message?: string; size?: number; truncated?: boolean; loadedBytes?: number; previewContent?: string; loadFullContent?: () => Promise<string> };
           editable?: boolean;
+          autoSave?: boolean;
+          dirty?: boolean;
+          status?: string;
+          onChange?: (content: string) => void;
           onSave?: (content: string) => void | Promise<void>;
-          actions?: Array<{ id: string; title: string; icon?: string; run: (item: any) => void | Promise<void> }>;
+          onBeforeClose?: () => boolean;
+          onClose?: () => void;
+          actions?: Array<{ id: string; title: string; icon?: string; primary?: boolean; disabled?: boolean; run: (item: any) => void | Promise<void> }>;
           render?: (
             container: HTMLElement,
             context: {

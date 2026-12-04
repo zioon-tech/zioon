@@ -1,4 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
+import { workbenchKVValuesEqual } from "./workbench-kv-equality.mjs";
 import { deriveSessionTitleFromContent, isPlaceholderSessionTitle } from "./session-title.mjs";
 import { mergeMigratedSessionTree, mergeSessionTree, sessionTreeChanges } from "./session-tree-merge.mjs";
 import { applySessionMetadataChanges, sessionMetadataChanges } from "../../../packages/runtime-client/src/session-metadata.mjs";
@@ -10,6 +12,7 @@ import {
 } from "./session-card-bodies.mjs";
 import { sessionCardDetails } from "./session-card-projection.mjs";
 import { hydratedSessionCard } from "../../../packages/runtime-client/src/session-card-bodies.mjs";
+import { runtimeAnnotationFields } from "../../../packages/runtime-client/src/session-annotations.mjs";
 import * as Y from "yjs";
 import {
   acquireCollaborationDocument, assertCollaborationUpdateIntegrated,
@@ -18,8 +21,9 @@ import {
   readCollaborationState
 } from "./collaboration-update-log.mjs";
 
-const MAX_SESSION_REVISIONS = 20;
+const MAX_SESSION_REVISIONS = 5;
 const MAX_SESSION_REVISION_BYTES = 8 * 1024 * 1024;
+const OPERATION_REPLY_RETENTION_MS = 24 * 60 * 60_000;
 const MAX_WORKBENCH_EVENTS = 50_000;
 const REVISION_SNAPSHOT_INTERVAL_MS = 5 * 60_000;
 const REVISION_SNAPSHOT_TEXT_DELTA_BYTES = 64 * 1024;
@@ -433,10 +437,12 @@ export class PostgresWorkbenchStateStore {
       [this.spaceId, sessionId]
     );
     const row = result.rows[0] || {};
-    const meta = await hydrateSessionCardMetadata(client, this.spaceId, sessionId, jsonValue(row.meta_json, {}),
-      { onlyExpanded: cardView === "render" });
+    const rawMeta = jsonValue(row.meta_json, {});
+    const meta = cardView === "references" ? rawMeta
+      : await hydrateSessionCardMetadata(client, this.spaceId, sessionId, rawMeta,
+        { onlyExpanded: cardView === "render" });
     let computedContentHash = row.content_hash;
-    if (!computedContentHash && (row.text != null || row.meta_json != null)) {
+    if (!computedContentHash && cardView !== "references" && (row.text != null || row.meta_json != null)) {
       const fullMeta = cardView === "render"
         ? await hydrateSessionCardMetadata(client, this.spaceId, sessionId, jsonValue(row.meta_json, {}))
         : meta;
@@ -459,6 +465,11 @@ export class PostgresWorkbenchStateStore {
   async projectRevisionMeta(meta, timestamp, client) {
     const projected = clone(await prepareSessionCardMetadata(
       client, this.spaceId, meta.id, meta, timestamp), {});
+    return this.projectRevisionAnnotations(projected, timestamp, client);
+  }
+
+  async projectRevisionAnnotations(meta, timestamp, client) {
+    const projected = clone(meta, {});
     if (!Object.prototype.hasOwnProperty.call(projected, "annotations")) {
       return projected;
     }
@@ -1028,16 +1039,18 @@ export class PostgresWorkbenchStateStore {
     const id = String(sessionId || "").trim();
     const result = await client.query(
       `WITH ranked AS (
-         SELECT session_id, revision,
+         SELECT r.session_id, r.revision,
            ROW_NUMBER() OVER (
-             PARTITION BY session_id ORDER BY revision DESC
+             PARTITION BY r.session_id ORDER BY r.revision DESC
            ) AS revision_rank,
-           SUM(octet_length(text) + pg_column_size(meta_json)) OVER (
-             PARTITION BY session_id ORDER BY revision DESC
+           SUM(octet_length(r.text) + pg_column_size(r.meta_json) + COALESCE(a.byte_size,0)) OVER (
+             PARTITION BY r.session_id ORDER BY r.revision DESC
              ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
            ) AS retained_bytes
-         FROM runtime_workbench_session_revisions
-         WHERE space_id = $1 AND ($2::text = '' OR session_id = $2)
+         FROM runtime_workbench_session_revisions r
+         LEFT JOIN runtime_workbench_revision_annotations a ON a.space_id=r.space_id
+           AND a.ref=r.meta_json->'${REVISION_ANNOTATIONS_KEY}'->>'ref'
+         WHERE r.space_id = $1 AND ($2::text = '' OR r.session_id = $2)
        ), stale AS (
          SELECT session_id, revision FROM ranked
          WHERE revision_rank > $3
@@ -1072,12 +1085,85 @@ export class PostgresWorkbenchStateStore {
     return Number(result.rowCount || 0);
   }
 
-  async runStorageMaintenanceBatch() {
-    return {
-      complete: true,
-      annotations: { complete: true, rewrittenRows: 0 },
-      revisions: { complete: true, deletedRows: 0 }
-    };
+  async runStorageMaintenanceBatch({ maxRows = 32 } = {}) {
+    const limit = Math.max(1, Math.min(32, Math.floor(Number(maxRows) || 32)));
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      await client.query("SET LOCAL lock_timeout='500ms'");
+      await client.query("SET LOCAL statement_timeout='2000ms'");
+      const gate = await client.query(
+        "SELECT pg_try_advisory_xact_lock(hashtextextended(current_schema(),73198429)) AS acquired");
+      if (!gate.rows[0]?.acquired) {
+        await client.query("COMMIT");
+        return { complete: false, busy: true };
+      }
+      // Visit inactive owners too. Share the foreground owner's state lock so
+      // annotation GC cannot race a new revision referencing an existing body.
+      const cursor = this.revisionMaintenanceCursor || ["", ""];
+      const selected = (await client.query(`SELECT space_id,session_id
+        FROM runtime_workbench_session_revisions WHERE (space_id,session_id)>($1,$2)
+        ORDER BY space_id,session_id LIMIT 1`, cursor)).rows[0];
+      let deletedRows = 0, rewrittenRows = 0, deletedAnnotations = 0;
+      let annotationMaintenanceOwner = this.annotationMaintenanceOwner || null;
+      let nextCursor = null;
+      if (selected) {
+        const owner = selected.space_id === this.spaceId ? this
+          : new PostgresWorkbenchStateStore(this.pool, { spaceId: selected.space_id, now: this.now });
+        const locked = await client.query(`SELECT space_id FROM runtime_workbench_state
+          WHERE space_id=$1 FOR UPDATE SKIP LOCKED`, [owner.spaceId]);
+        if (locked.rowCount) {
+          deletedRows += await owner.pruneSessionRevisions(selected.session_id, client);
+          const legacy = await client.query(`SELECT revision,meta_json FROM runtime_workbench_session_revisions
+            WHERE space_id=$1 AND session_id=$2 AND meta_json ? 'annotations'
+            ORDER BY revision DESC LIMIT $3`, [owner.spaceId, selected.session_id, limit]);
+          for (const row of legacy.rows) {
+            const before = jsonValue(row.meta_json, {});
+            const projected = await owner.projectRevisionAnnotations(before, this.now(), client);
+            // Preserve text, stored content hash and fully hydrated annotations.
+            if (!isDeepStrictEqual(await owner.hydrateRevisionMeta(before, client, selected.session_id),
+              await owner.hydrateRevisionMeta(projected, client, selected.session_id))) {
+              throw new Error("Revision annotation conversion changed content");
+            }
+            await client.query(`UPDATE runtime_workbench_session_revisions SET meta_json=$4::jsonb
+              WHERE space_id=$1 AND session_id=$2 AND revision=$3`,
+            [owner.spaceId, selected.session_id, row.revision, JSON.stringify(projected)]);
+            rewrittenRows++;
+          }
+          deletedRows += await owner.pruneSessionRevisions(selected.session_id, client);
+          // Deleted revision references are collected by the targeted pruning
+          // above. Scan older orphan bodies once per owner in this pass.
+          if (annotationMaintenanceOwner !== owner.spaceId) {
+            deletedAnnotations = await owner.pruneRevisionAnnotations(client);
+            annotationMaintenanceOwner = owner.spaceId;
+          }
+        }
+        nextCursor = [selected.space_id, selected.session_id];
+      } else {
+        annotationMaintenanceOwner = null;
+      }
+      const operations = await client.query(`WITH selected AS (
+        SELECT space_id,operation_id FROM runtime_workbench_operations
+        WHERE created_at<$1 AND (result_json ? 'tree' OR result_json ? 'index')
+        ORDER BY created_at LIMIT $2 FOR UPDATE SKIP LOCKED
+      ) UPDATE runtime_workbench_operations o
+        SET result_json=(o.result_json-'tree'-'index') || '{"catalogReplyExpired":true}'::jsonb
+        FROM selected s WHERE o.space_id=s.space_id AND o.operation_id=s.operation_id`,
+      [this.now() - OPERATION_REPLY_RETENTION_MS, limit]);
+      await client.query("COMMIT");
+      this.revisionMaintenanceCursor = nextCursor;
+      this.annotationMaintenanceOwner = annotationMaintenanceOwner;
+      const result = { complete: !selected && operations.rowCount < limit,
+        revisions: { deletedRows }, annotations: { rewrittenRows, deletedRows: deletedAnnotations },
+        operations: { rewrittenRows: operations.rowCount } };
+      this.maintenanceStats = { ...result, lastCompletedAt: this.now() };
+      return result;
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {
+      client.release();
+    }
   }
 
   async recordOperation(
@@ -1112,9 +1198,13 @@ export class PostgresWorkbenchStateStore {
        WHERE space_id = $1 AND operation_id = $2`,
       [this.spaceId, operationId]
     );
-    return result.rows[0]
-      ? { ...jsonValue(result.rows[0].result_json, {}), duplicate: true }
-      : null;
+    if (!result.rows[0]) return null;
+    const saved = jsonValue(result.rows[0].result_json, {});
+    if (!saved.catalogReplyExpired) return { ...saved, duplicate: true };
+    const { catalogReplyExpired: _expired, ...identity } = saved;
+    // The original mutation stays acknowledged. Return the current catalog for
+    // older clients that expect tree/index, without executing the operation again.
+    return { ...identity, ...await this.readTree(client), original_revision: saved.revision, duplicate: true };
   }
 
   sessionIndexEntry(sessionId, meta, text = "") {
@@ -1523,9 +1613,10 @@ export class PostgresWorkbenchStateStore {
       [this.spaceId, id]
     );
     const row = result.rows[0] || {};
-    if (row.meta_json != null) return {
-      id, meta: { ...await hydrateSessionCardMetadata(client, this.spaceId, id, jsonValue(row.meta_json, {}),
-        { onlyExpanded: options.cardView === "render" }), id },
+    if (row.meta_json != null || (options.cardView === "references" && row.revision != null && row.deleted_revision == null)) return {
+      id, meta: { ...(options.cardView === "references" ? jsonValue(row.meta_json, {})
+        : await hydrateSessionCardMetadata(client, this.spaceId, id, jsonValue(row.meta_json, {}),
+          { onlyExpanded: options.cardView === "render" })), id },
       session_revision: Number(row.revision || 0),
       updated_at: Number(row.updated_at || 0)
     };
@@ -1745,7 +1836,7 @@ export class PostgresWorkbenchStateStore {
         text: options.rawText === true ? current.text : normalizeConversationTextForDisplay(current.text),
         meta: { ...current.meta, id },
         session_revision: current.revision,
-        content_hash: current.contentHash || contentHash(current.text, current.meta),
+        content_hash: current.contentHash || (options.cardView === "references" ? null : contentHash(current.text, current.meta)),
         updated_at: current.updatedAt
       };
     }
@@ -1763,7 +1854,45 @@ export class PostgresWorkbenchStateStore {
     } : null;
   }
 
-  async readSessionCardDetails(sessionId, requests, client = this.pool) {
+  /** Select complete card headers once; body references remain lazy. */
+  async readSessionCardSource(sessionId, client = this.pool, metadataRecord) {
+    if (client === this.pool) return this.consistentRead(tx => this.readSessionCardSource(sessionId, tx));
+    const id = normalizeId(sessionId);
+    let record = metadataRecord ?? await this.readSessionMetadataRecord(id, { cardView: "references" }, client);
+    if (record?.deleted) return { id, record, cards: { tools: [], thinking: [] }, yCardIds: new Set() };
+    const state = await this.readCollaborationDocument(id, client);
+    if (!record && !state) return null;
+    record ??= { id, meta: { id }, session_revision: 0 };
+    const projected = new Map(), document = new Y.Doc();
+    try {
+      if (state?.state) Y.applyUpdate(document, state.state);
+      for (const [key, card] of document.getMap("cards")) projected.set(key, card);
+    } finally { document.destroy(); }
+    const claimedIds = new Set(projected.keys()), yCardIds = new Set();
+    for (const card of projected.values()) if (typeof card?.id === "string") claimedIds.add(card.id);
+    const cards = { tools: [], thinking: [] };
+    const preferences = {};
+    for (const kind of ["tools", "thinking"]) {
+      const annotations = Array.isArray(record.meta?.annotations?.[kind]) ? record.meta.annotations[kind] : [];
+      preferences[kind] = new Map(annotations.filter(card => typeof card?.id === "string").map(card => [card.id, card]));
+      for (const card of preferences[kind].values()) {
+        const actualKind = card.kind === "tool" ? "tools" : card.kind === "thinking" ? "thinking" : kind;
+        if (!claimedIds.has(card.id) && actualKind === kind) cards[kind].push(card);
+      }
+    }
+    for (const [key, card] of projected) {
+      const kind = card?.kind === "tool" ? "tools" : card?.kind === "thinking" ? "thinking" : null;
+      // Invalid projected identities must not fall back to an older metadata card.
+      if (!kind || typeof card.id !== "string" || !card.id || key !== card.id) continue;
+      const local = Object.fromEntries(Object.entries(preferences[kind].get(card.id) || {})
+        .filter(([field]) => !runtimeAnnotationFields.has(field)));
+      cards[kind].push({ ...card, ...local });
+      yCardIds.add(card.id);
+    }
+    return { id, record, cards, yCardIds };
+  }
+
+  async readSessionCardDetails(sessionId, requests, client = this.pool, source = null) {
     if (client === this.pool) return this.consistentRead(tx => this.readSessionCardDetails(sessionId, requests, tx));
     const id = normalizeId(sessionId);
     if (!Array.isArray(requests) || !requests.length || requests.length > 100
@@ -1772,29 +1901,14 @@ export class PostgresWorkbenchStateStore {
         || (r.storage != null && r.storage !== "body"))) {
       throw Object.assign(new Error("Invalid card detail request"), { statusCode: 400 });
     }
-    const current = await client.query(
-      `SELECT m.meta_json,h.revision FROM runtime_workbench_metadata m
-       LEFT JOIN runtime_workbench_session_heads h ON h.space_id=m.space_id AND h.id=m.id
-       WHERE m.space_id=$1 AND m.id=$2`, [this.spaceId, id]);
-    if (!current.rowCount) return null;
-    const meta = jsonValue(current.rows[0].meta_json, {});
-    const yCards = new Map();
-    if (requests.some(request => request.storage === "body")) {
-      const state = await this.readCollaborationDocument(id, client);
-      const document = new Y.Doc();
-      try {
-        if (state?.state) Y.applyUpdate(document, state.state);
-        for (const [key, card] of document.getMap("cards")) yCards.set(key, card);
-      } finally { document.destroy(); }
-    }
+    source ??= await this.readSessionCardSource(id, client);
+    if (!source || source.record?.deleted) return null;
+    if (source.id !== id) throw Object.assign(new Error("Invalid card source"), { statusCode: 400 });
     const details = [];
     for (const request of requests) {
-      const projected = yCards.get(request.id);
-      const metadataCard = meta.annotations?.[request.kind]?.find(item => item.id === request.id);
-      const card = request.storage === "body" ? projected || metadataCard : metadataCard;
-      const actualKind = card?.kind === "tool" ? "tools" : card?.kind === "thinking" ? "thinking" : request.kind;
+      const card = source.cards[request.kind]?.find(item => item.id === request.id);
       if (request.storage === "body") {
-        if (actualKind !== request.kind || !card?.bodyRef || card.bodyRef !== request.ref) throw Object.assign(
+        if (!card?.bodyRef || card.bodyRef !== request.ref) throw Object.assign(
           new Error("卡片内容已变化，请重新打开会话后重试。"), { statusCode: 409, code: "CARD_DETAIL_CHANGED" });
         details.push({ ...request, body: await readSessionCardBody(client, this.spaceId, id, request.kind, card) });
       } else {
@@ -1803,14 +1917,15 @@ export class PostgresWorkbenchStateStore {
           const body = await readSessionCardBody(client, this.spaceId, id, request.kind, card);
           // Legacy transport hashes were computed from JSONB metadata values.
           // Reproduce that field order after the canonical immutable body read.
-          transportCard = (await client.query("SELECT $1::jsonb AS card",
-            [JSON.stringify(hydratedSessionCard(card, body))])).rows[0].card;
+          transportCard = hydratedSessionCard(card, body);
+          if (!source.yCardIds.has(card.id)) transportCard = (await client.query("SELECT $1::jsonb AS card",
+            [JSON.stringify(transportCard)])).rows[0].card;
         }
         details.push(...sessionCardDetails({ id, meta: { annotations: { [request.kind]: transportCard ? [transportCard] : [] } } },
           [request]).details);
       }
     }
-    return { session_revision: Number(current.rows[0].revision || 0), details };
+    return { session_revision: Number(source.record.session_revision || 0), details };
   }
 
   async updateSession(sessionId, input = {}, transactionOptions) {
@@ -2226,6 +2341,33 @@ export class PostgresWorkbenchStateStore {
     }));
   }
 
+  // OAuth refresh rotation must serialize on the private connection key,
+  // without holding the whole Space lock during a network exchange.
+  async withKVLock(key, operation) {
+    const client = await this.pool.connect();
+    const lockKey = `${this.spaceId}:private-kv:${normalizeId(key, "key")}`;
+    try {
+      await client.query("SELECT pg_advisory_lock(hashtextextended($1, 0))", [lockKey]);
+      return await operation({
+        readKV: (stateKey) => this.readKV(stateKey, client),
+        writeKV: async (stateKey, value) => {
+          const afterCommit = [];
+          try {
+            await client.query("BEGIN");
+            const result = await this.transaction((tx, published) =>
+              this.writeKVInTransaction(stateKey, value, {}, tx, published), { client, afterCommit });
+            await client.query("COMMIT");
+            for (const publish of afterCommit) publish();
+            return result;
+          } catch (error) { await client.query("ROLLBACK"); throw error; }
+        }
+      });
+    } finally {
+      try { await client.query("SELECT pg_advisory_unlock(hashtextextended($1, 0))", [lockKey]); }
+      finally { client.release(); }
+    }
+  }
+
   async writeKVInTransaction(key, value, {
     sourceClientId = "", expectedValue
   }, client, published) {
@@ -2233,14 +2375,14 @@ export class PostgresWorkbenchStateStore {
     const timestamp = this.now();
     const existing = await this.readKV(normalized, client);
     if (expectedValue !== undefined
-      && JSON.stringify(existing?.value ?? null) !== JSON.stringify(expectedValue)) {
+      && !isDeepStrictEqual(existing?.value ?? null, clone(expectedValue))) {
       throw Object.assign(new Error("State changed; read its current revision before updating"), {
         statusCode: 409, code: "revision_conflict"
       });
     }
     if (
       existing
-      && JSON.stringify(existing.value) === JSON.stringify(value)
+      && workbenchKVValuesEqual(normalized, existing.value, clone(value))
     ) {
       return {
         ok: true,

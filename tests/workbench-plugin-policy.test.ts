@@ -34,6 +34,15 @@ function plugin(
 }
 
 describe("Runtime-hosted Workbench plugin policy", () => {
+  it("accepts only the matching development build on the authorized host", () => {
+    const info = {...plugin("dev.file-preview","dev"),sourceNodeId:"managed:account"};
+    const path = `/v1/workbench-state/plugin-development/dev.file-preview/builds/${"a".repeat(64)}`;
+    const allowed = (path:string) => runtimeHostedPluginActivationAllowed({...info,path});
+    expect(allowed(path)).toBe(true);
+    expect(allowed(path.replace("dev.file-preview","another"))).toBe(false);
+    expect(allowed(path.slice(0,-1))).toBe(false);
+    expect(allowed("https://elsewhere.invalid"+path)).toBe(false);
+  });
   it("allows Runtime-aware built-ins", () => {
     expect(runtimeHostedPluginActivationAllowed(
       plugin("dev.session-manager")
@@ -93,6 +102,10 @@ describe("Runtime-hosted Workbench plugin policy", () => {
     } as any;
 
     expect(runtimeHostedPluginActivationAllowed(zipPlugin)).toBe(true);
+    zipPlugin.origin = "account";
+    expect(runtimeHostedPluginActivationAllowed(zipPlugin)).toBe(true);
+    zipPlugin.scriptContents = {};
+    expect(runtimeHostedPluginActivationAllowed(zipPlugin)).toBe(false);
   });
 
   it("allows the externalized Identity package from the same-origin Device service", () => {

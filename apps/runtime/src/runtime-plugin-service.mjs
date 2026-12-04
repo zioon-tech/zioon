@@ -103,6 +103,13 @@ function createPluginStateNamespace({
         persistentState.set(key, clone(value));
         return clone(value);
       },
+      ...(stateStore.withKVLock ? {
+        withLock: (stateKey, operation) => stateStore.withKVLock(
+          pluginStateKey(pluginId, namespace, stateKey), (lockedStore) => operation(
+            createPluginStateNamespace({ pluginId, namespace, memory, stateStore: lockedStore, persistentState, trackWrite })
+          )
+        )
+      } : {}),
       delete: (stateKey) => {
         const key = pluginStateKey(pluginId, namespace, stateKey);
         persistentState.set(key, null);
@@ -427,6 +434,7 @@ export class RuntimePluginService {
     configByPluginId = {},
     dataLocations = null,
     stateStore = null,
+    accountPlugins = null,
     importModule = importRuntimeModule,
     logger = () => {}
   } = {}) {
@@ -440,6 +448,7 @@ export class RuntimePluginService {
     this.configByPluginId = { ...configByPluginId };
     this.dataLocations = dataLocations;
     this.stateStore = stateStore;
+    this.accountPlugins = accountPlugins;
     this.importModule = importModule;
     this.logger = logger;
     this.state = "idle";
@@ -860,7 +869,13 @@ export class RuntimePluginService {
         }
         for (const toolName of toolNames) toolOwners.set(toolName, plugin.id);
 
-        this.providers.push(...contextProviders);
+        this.providers.push(...contextProviders.map(provider => ({
+          ...provider,
+          pluginId: plugin.id,
+          ...Object.fromEntries(["prepare", "contribute"]
+            .filter(key => typeof provider[key] === "function")
+            .map(key => [key, provider[key].bind(provider)]))
+        })));
         this.controllers.push(...registeredControllers.map((controller) => ({
           ...controller, pluginId: plugin.id
         })));
@@ -939,26 +954,48 @@ export class RuntimePluginService {
     if (this.state !== "started") {
       throw new Error("Runtime Plugin Service is not started");
     }
-    return [...this.providers];
+    return this.providers.map(provider => ({
+      ...provider,
+      ...(provider.prepare ? { prepare: async context => await this.accountPluginEnabled(provider.pluginId, context?.request || context)
+        ? provider.prepare(context) : null } : {}),
+      ...(provider.contribute ? { contribute: async (messages, context) => await this.accountPluginEnabled(provider.pluginId, context?.request)
+        ? provider.contribute(messages, context) : messages } : {})
+    }));
   }
 
   getRunPostProcessors() {
     if (this.state !== "started") {
       throw new Error("Runtime Plugin Service is not started");
     }
-    return [...this.postProcessors].sort((left, right) =>
+    return this.postProcessors.map(processor => ({ ...processor,
+      process: async (context, ...args) => await this.accountPluginEnabled(processor.pluginId, context)
+        ? processor.process(context, ...args) : undefined
+    })).sort((left, right) =>
       left.order - right.order || String(left.id).localeCompare(String(right.id))
     );
   }
 
   getRunControllers() {
     if (this.state !== "started") throw new Error("Runtime Plugin Service is not started");
-    return [...this.controllers];
+    return this.controllers.map(controller => ({ ...controller,
+      ...Object.fromEntries(["handle", "beforeStart", "beforeTurn", "beforeModel", "beforeStop",
+        "beforeTool", "afterTool", "afterRun"].filter(key => typeof controller[key] === "function")
+        .map(key => [key, async (...args) => {
+          const context = key === "beforeTool" ? args[1] : key === "afterTool" ? args[2] : args[0];
+          return await this.accountPluginEnabled(controller.pluginId, context?.request)
+            ? controller[key](...args) : undefined;
+        }]))
+    }));
+  }
+
+  async accountPluginEnabled(pluginId, context) {
+    return !this.accountPlugins || await this.accountPlugins.runtimePluginEnabled(pluginId, context);
   }
 
   async invokeCommand(pluginId, args, context) {
     const handler = this.commandHandlers.get(pluginId);
     if (!handler) throw Object.assign(new Error("Plugin commands unavailable"), { statusCode: 404 });
+    await this.accountPlugins?.assertRuntimePlugin(pluginId, context);
     return await handler(args, Object.freeze(context));
   }
 
@@ -1003,14 +1040,20 @@ export class RuntimePluginService {
     return this.toolByName.has(String(name || ""));
   }
 
+  getService(pluginId, name) {
+    return this.activePlugins.find(({ plugin }) => plugin.id === pluginId)?.contribution?.services?.[name];
+  }
+
   async listTools(request = {}) {
     if (this.state !== "started") {
       throw new Error("Runtime Plugin Service is not started");
     }
     const allowed = new Set(request.policy?.allowedTools || []);
+    const disabled = new Set(await this.accountPlugins?.disabledRuntimePluginIds(request) || []);
     return this.tools
       .filter((tool) =>
         allowed.has(tool.name)
+        && !disabled.has(tool.pluginId)
         && presetAllows(request.policy?.preset, tool.minimumPreset)
       )
       .map((tool) => toolDefinitionForPolicy(tool, request.policy));
@@ -1024,6 +1067,7 @@ export class RuntimePluginService {
     if (!tool) {
       throw new Error(`Runtime plugin tool not found: ${invocation?.toolCall?.name}`);
     }
+    await this.authorizeInvocation(invocation);
     if (!presetAllows(invocation.policy?.preset, tool.minimumPreset)) {
       throw new Error(`${tool.name} requires ${tool.minimumPreset} capability`);
     }
@@ -1046,11 +1090,17 @@ export class RuntimePluginService {
         sessionId: invocation.sessionId,
         projectId: invocation.projectId,
         principal: invocation.principal,
+        target: invocation.target,
         policy: invocation.policy,
         toolCall: invocation.toolCall,
         signal
       })
     ));
+  }
+
+  async authorizeInvocation(invocation) {
+    const tool = this.toolByName.get(String(invocation?.toolCall?.name || ""));
+    if (tool) await this.accountPlugins?.assertRuntimePlugin(tool.pluginId, invocation);
   }
 
   snapshot() {

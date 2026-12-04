@@ -560,7 +560,7 @@ body {
 
 ## 附录 B：完整示例项目
 
-参见 `extensions/dev.theme-demo/`，这是一个可直接运行的 Neon Glow 霓虹主题插件，演示了：
+内置主题演示插件已移除。创建自定义主题时，按本文示例实现：
 
 - `manifest.json` 声明
 - `registerVariant()` API 调用

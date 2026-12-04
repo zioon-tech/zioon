@@ -46,7 +46,7 @@ afterEach(() => {
 });
 
 describe("conversation viewport follow coordinator", () => {
-  it("reveals a completed input once while keeping streaming follow paused", () => {
+  it("keeps a completed input reveal paused after the user detaches", () => {
     const frames = createFrameHarness();
     const options = { sessionId: "session-1", state: createStateStore(), cycleId: "run-1" };
     const view = {};
@@ -55,9 +55,35 @@ describe("conversation viewport follow coordinator", () => {
     const reveal = vi.fn(() => true);
     scheduleConversationViewportFollow(view, { ...options, once: true, reveal });
     frames.flush();
-    expect(reveal).toHaveBeenCalledTimes(1);
+    expect(reveal).not.toHaveBeenCalled();
     expect(isConversationViewportFollowing(view, options)).toBe(false);
     expect(scheduleConversationViewportFollow(view, { ...options, reveal })).toBe(false);
+    frames.flush();
+    expect(reveal).not.toHaveBeenCalled();
+  });
+
+  it("cancels a queued completion reveal when the user scrolls before the frame", () => {
+    const frames = createFrameHarness();
+    const options = { sessionId: "session-1", state: createStateStore(), cycleId: "run-1" };
+    const view = {};
+    beginConversationViewportFollow(view, options);
+    const reveal = vi.fn(() => true);
+    expect(scheduleConversationViewportFollow(view, { ...options, once: true, reveal })).toBe(true);
+    setConversationViewportFollowing(view, false, options);
+    frames.flush();
+    expect(reveal).not.toHaveBeenCalled();
+  });
+
+  it("reveals the completed input after the user explicitly resumes following", () => {
+    const frames = createFrameHarness();
+    const options = { sessionId: "session-1", state: createStateStore(), cycleId: "run-1" };
+    const view = {};
+    beginConversationViewportFollow(view, options);
+    setConversationViewportFollowing(view, false, options);
+    const reveal = vi.fn(() => true);
+    expect(scheduleConversationViewportFollow(view, { ...options, once: true, reveal })).toBe(false);
+    setConversationViewportFollowing(view, true, options);
+    expect(scheduleConversationViewportFollow(view, { ...options, once: true, reveal })).toBe(true);
     frames.flush();
     expect(reveal).toHaveBeenCalledTimes(1);
   });

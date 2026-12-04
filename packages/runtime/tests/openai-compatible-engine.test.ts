@@ -85,6 +85,34 @@ function modelRequestEvent() {
 }
 
 describe("OpenAICompatibleEngine", () => {
+  it.each([true, false])("preserves compatibility-provider thoughts separately from answers (stream=%s)", async (stream) => {
+    const deltas = [
+      { reasoning: { content: "先检查约束。" } },
+      { reasoning: {}, thinking: "再核对结果。" },
+      { reasoning_content: [{ type: "thinking", thinking: "确认边界。" }] },
+      { content: "答案为 42。", signature: "opaque-state" }
+    ];
+    const engine = new OpenAICompatibleEngine({
+      endpoint: "https://model.example/v1/chat/completions", model: "test-model",
+      transport: async () => stream ? response({
+        headers: { "content-type": "text/event-stream" },
+        chunks: deltas.map(delta => `data: ${JSON.stringify({ choices: [{ delta }] })}\n\n`)
+          .concat("data: [DONE]\n\n")
+      }) : response({ payload: { choices: [{ message: {
+        reasoning: { content: "先检查约束。" }, content: "答案为 42。", signature: "opaque-state"
+      }, finish_reason: "stop" }] } })
+    });
+    const events = await collect(engine.streamTurn(turnRequest()));
+    expect(events.filter(e => e.type === "reasoning.delta").map(e => e.delta).join(""))
+      .toBe(stream ? "先检查约束。再核对结果。确认边界。" : "先检查约束。");
+    expect(events.filter(e => e.type === "message.delta")).toEqual([
+      { type: "message.delta", delta: "答案为 42。" }
+    ]);
+    expect(events.filter(e => e.type === "message.metadata")).toEqual([
+      { type: "message.metadata", metadata: { signature: "opaque-state" } }
+    ]);
+  });
+
   it.each([false, true])("replays signed tool responses unchanged (stream=%s)", async (stream) => {
     const argumentsText = '{ "query": "runtime" }';
     const assistant = {

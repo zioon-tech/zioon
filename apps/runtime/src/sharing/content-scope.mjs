@@ -26,6 +26,7 @@ export function contentRequestAction(request, scope) {
     const suffix = session[2];
     if (read && ["", "/metadata", "/messages", "/transcript", "/events", "/events/stream", "/revisions", "/active-run"].includes(suffix)) return "view";
     if (read && /^\/inputs\/[^/]+$/.test(suffix)) return "view";
+    if (method === "POST" && suffix === "/card-details" && path.startsWith("/v1/workbench-state/")) return "view";
     if (method === "PUT" && !suffix && path.startsWith("/v1/workbench-state/")) return "edit";
     if (method === "POST" && suffix === "/messages") return "edit";
     if (method === "POST" && suffix === "/restore" && path.startsWith("/v1/workbench-state/")) return "edit";
@@ -34,6 +35,8 @@ export function contentRequestAction(request, scope) {
     && url.searchParams.get("session_id") === scope.documentId) return "view";
   if (read && path === "/v1/collaboration") return "view";
   if (method === "POST" && ["/v1/runs", "/v1/runs/preview", "/v1/plugins/dev.langchain-chat/commands"].includes(path)) return "edit";
+  // The body validator permits status reads and reauthorizes compact as an edit.
+  if (method === "POST" && /^\/v1\/plugins\/(?:dev\.goal|dev\.context-compression)\/commands$/.test(path)) return "view";
   if (/^\/v1\/runs\/[^/]+(?:\/events(?:\/(?:stream|\d+))?|\/projection(?:\/stream)?|\/(?:transcript|model-requests)(?:\/[^/]+)?)?$/.test(path) && read) return "view";
   if (/^\/v1\/runs\/[^/]+\/(?:abort|resume)$/.test(path) && method === "POST") return "edit";
   if (/^\/v1\/assets\/[^/]+(?:\/content)?$/.test(path) && read) return "view";

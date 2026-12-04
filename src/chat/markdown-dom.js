@@ -1,11 +1,7 @@
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { gfmFromMarkdown } from "mdast-util-gfm";
 import { gfm } from "micromark-extension-gfm";
-
-function safeHref(value) {
-  const href = String(value || "").trim();
-  return /^(https?:|mailto:|#|\/|\.\/|\.\.\/)/i.test(href) ? href : "#";
-}
+import { configureEditorLink } from "../editor/link-navigation";
 
 function safeImageSrc(value) {
   const src = String(value || "").trim();
@@ -112,9 +108,7 @@ function renderMarkdownNode(node) {
     case "link": {
       const anchor = element("a", node.children);
       anchor.className = "cm-md-link";
-      anchor.href = safeHref(node.url);
-      anchor.target = "_blank";
-      anchor.rel = "noreferrer";
+      configureEditorLink(anchor, node.url);
       return anchor;
     }
     case "image": {

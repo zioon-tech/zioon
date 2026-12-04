@@ -121,7 +121,7 @@ export async function loadProjectAutomationFromRuntime({
   const config = runtimeConfigForIdentity(state, storage);
   if (!config) return null;
   const response = await fetchImpl(
-    `${config.baseUrl}/v1/workbench-state/kv/${encodeURIComponent(PROJECT_AUTOMATION_RUNTIME_KV_KEY)}`,
+    `${config.baseUrl}/v1/workbench-state/kv/${encodeURIComponent(PROJECT_AUTOMATION_RUNTIME_KV_KEY)}?optional=1`,
     { headers: { accept: "application/json" } }
   );
   if (response.status === 404) return null;
@@ -129,7 +129,7 @@ export async function loadProjectAutomationFromRuntime({
   if (!response.ok) {
     throw new Error(body?.error || `Runtime project automation load failed: ${response.status}`);
   }
-  return normalizeAutomationDocument(body?.value);
+  return body?.value == null ? null : normalizeAutomationDocument(body.value);
 }
 
 export async function syncProjectAutomationToRuntime({

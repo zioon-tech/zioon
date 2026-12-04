@@ -82,6 +82,29 @@ async function finish(handle) {
 }
 
 describe("persisted account authority across execution services", () => {
+  it("persists a frozen ADC project target with its policy and refuses changed targets after restart", async () => {
+    const h = await setup();
+    const target = { provider: "adc", resourceBindingId: `erb_${"a".repeat(32)}`, revision: 1,
+      providerNodeId: "node_example", rootId: "root_workspace", connectionGeneration: 1,
+      serviceDelegationId: `adg_${"b".repeat(32)}` };
+    let active = true;
+    const resolveTarget = async call => {
+      if (!active) throw new Error("adc_service_delegation_unavailable");
+      expect(call.target).toEqual(target);
+      return structuredClone(target);
+    };
+    const authority = createAccountExecutionAuthority({ accessControl: h.access, profiles: h.profiles, resolveTarget });
+    await authority.authorizeDelegation({ projectKey: "adc-project", actor: h.actor, policy,
+      interactionProfileId: "interactive.default", target });
+    const reopened = createAccountExecutionAuthority({ accessControl: h.access, profiles: h.profiles, resolveTarget });
+    expect(await reopened.authorizeProject({ projectKey: "adc-project", spaceId: "space-a", policy, target }))
+      .toMatchObject({ target, principal: { kind: "service" } });
+    await expect(reopened.authorizeProject({ projectKey: "adc-project", policy,
+      target: { ...target, providerNodeId: "node_other" } })).rejects.toThrow("Project policy requires");
+    active = false;
+    await expect(reopened.authorizeProject({ projectKey: "adc-project", policy, target }))
+      .rejects.toThrow("delegation_unavailable");
+  });
   it("rechecks the issuing profile after a model turn and refuses its newly removed tool", async () => {
     const h = await setup();
     const runs = new PostgresRunStore(h.database.pool, { spaceId: "space-a" });

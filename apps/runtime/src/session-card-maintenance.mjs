@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import * as Y from "yjs";
 import {
-  prepareSessionCardBody, prepareSessionCardMetadata, hydrateSessionCardMetadata,
+  prepareSessionCardBodies, prepareSessionCardMetadata, hydrateSessionCardMetadata,
   sessionCardStorageMode
 } from "./session-card-bodies.mjs";
 import {
@@ -93,6 +93,7 @@ export async function convertSessionCardStorage(pool, {
         document = new Y.Doc();
         Y.applyUpdate(document, readCollaborationState(row));
         const cards = document.getMap("cards");
+        const entries = [];
         for (const [key, card] of [...cards]) {
           if (card?.bodyRef != null && key !== card.id) throw invalid("Card identity does not match its Y key");
           const kind = card?.kind === "tool" ? "tools" : card?.kind === "thinking" ? "thinking" : null;
@@ -101,7 +102,11 @@ export async function convertSessionCardStorage(pool, {
             continue;
           }
           if (key !== card.id) continue;
-          const prepared = await prepareSessionCardBody(client, spaceId, sessionId, kind, card, now, mode);
+          entries.push({ key, kind, card });
+        }
+        const preparedCards = await prepareSessionCardBodies(client, spaceId, sessionId, entries, now, mode);
+        for (const [index, prepared] of preparedCards.entries()) {
+          const { key, card } = entries[index];
           writtenBytes += prepared.writtenBytes;
           if (!equivalent(prepared.card, card)) { cards.set(key, prepared.card); changedCards++; }
         }

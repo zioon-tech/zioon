@@ -1,13 +1,13 @@
 {
   "name": "dev.terminal-manager",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "Manage local and SSH terminal sessions, reconnection, and working directories.",
   "author": "Zion Developer",
   "license": "MIT",
   "zion": {
     "id": "dev.terminal-manager",
     "name": "Terminal Manager",
-    "version": "0.1.4",
+    "version": "0.1.5",
     "main": "./main.js",
     "entries": {
       "ui": "./main.js",
@@ -40,13 +40,13 @@
       "commands": [
         {
           "id": "terminal.openManager",
-          "title": "Open Terminal Manager",
+          "title": "Open Devices",
           "titleKey": "dev.terminal-manager.cmd.openManager",
           "categoryKey": "dev.terminal-manager.category.terminal"
         },
         {
           "id": "terminal.closeManager",
-          "title": "Close Terminal Manager",
+          "title": "Close Devices",
           "titleKey": "dev.terminal-manager.cmd.closeManager",
           "categoryKey": "dev.terminal-manager.category.terminal"
         },

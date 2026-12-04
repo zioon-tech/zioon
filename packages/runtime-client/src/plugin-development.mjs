@@ -50,10 +50,9 @@ export function developmentFileUrl(baseUrl, path, cacheToken = "") {
 
 export function createPluginDevelopmentClient(options = {}) {
   const transport = createExtensionsClient(options);
-  const device = (path, nodeId, input) => transport.request(
-    `device-services/plugin-service/plugins/dev/${path}${nodeId ? `?node_id=${encodeURIComponent(nodeId)}` : ""}`,
-    { runtime: true, ...(input ? { method: "POST", body: input } : {}) }
-  );
+  const migrationRequired = () => Object.assign(
+    new Error("Select an authorized ADC directory to register this source again. Existing builds remain available."),
+    { code: "development_migration_required", statusCode: 409 });
   const managedRead = async (directory, path) => {
     const loaded = await transport.request(`device-services/local-tools/files/read?path=${encodeURIComponent(`${directory}/${path}`)}`,
       { runtime: true });
@@ -83,7 +82,7 @@ export function createPluginDevelopmentClient(options = {}) {
     try { return await transport.request(DEVELOPMENT_PATH, { runtime: true }); }
     catch (error) {
       if (error.statusCode === 404) {
-        throw Object.assign(new Error("This Runtime needs the plugin development update; device-only development remains available."),
+        throw Object.assign(new Error("Update this Runtime to use account plugin development."),
           { code: "development_upgrade_required", statusCode: 426 });
       }
       throw error;
@@ -94,30 +93,16 @@ export function createPluginDevelopmentClient(options = {}) {
     const current = await snapshot();
     const record = current.entries.find((entry) => entry.pluginId === pluginId);
     if (!record) throw new Error("Register the development source before building");
+    if (record.nodeId !== "managed:account" && !record.nodeId.startsWith("adc:")) throw migrationRequired();
+    if (record.nodeId.startsWith("adc:") && !build) {
+      const result = await transport.request(`${DEVELOPMENT_PATH}/${encodeURIComponent(pluginId)}/source/build`, {
+        runtime: true, method: "POST", body: { expectedRevision: current.revision, requestId: String(Date.now()) }
+      });
+      return { ...result, baseUrl: developmentBuildBaseUrl(options.baseUrl, pluginId, result.build.digest) };
+    }
     if (record.nodeId === "managed:account") {
       if (!build) build = await collectDevelopmentBuild((path) => managedRead(record.directory, path));
       else await stageManagedSource(record, build);
-    }
-    if (!build) {
-      const baseUrl = developmentBaseUrl(options.baseUrl, record.devId, record.nodeId);
-      build = await collectDevelopmentBuild(async (path) => {
-        const response = await (options.fetchImpl || globalThis.fetch)(developmentFileUrl(baseUrl, path), {
-          headers: options.headers, credentials: options.credentials || "same-origin", redirect: "error", cache: "no-store",
-          signal: developmentRequestSignal(options.signal, 15000)
-        });
-        if (!response.ok) throw Object.assign(new Error(`Development build file HTTP ${response.status}: ${path}`), { statusCode: response.status });
-        const chunks = [];
-        let bytes = 0;
-        for await (const chunk of response.body) {
-          bytes += chunk.length;
-          if (bytes > 250000) throw new Error("Development source file exceeds build size limit");
-          chunks.push(chunk);
-        }
-        const buffer = new Uint8Array(bytes);
-        let offset = 0;
-        for (const chunk of chunks) { buffer.set(chunk, offset); offset += chunk.length; }
-        return new TextDecoder("utf-8", { fatal: true }).decode(buffer);
-      });
     }
     const result = await transport.request(`${DEVELOPMENT_PATH}/${encodeURIComponent(pluginId)}/builds`, {
       runtime: true, method: "PUT", body: { expectedRevision: current.revision,
@@ -128,27 +113,37 @@ export function createPluginDevelopmentClient(options = {}) {
   return Object.freeze({
     snapshot,
     publish,
-    listSources: (nodeId) => device("list", nodeId),
+    async listSources(nodeId) {
+      const current = await snapshot();
+      return { success: true, data: { sessions: current.entries.filter(entry => entry.nodeId === nodeId)
+        .map(entry => ({ ...entry, dir: entry.directory, active: false,
+          migrationRequired: !nodeId.startsWith("adc:") && nodeId !== "managed:account" })) } };
+    },
     async list() {
       const current = await snapshot();
-      const nodes = new Map();
-      for (const nodeId of new Set(current.entries.map((entry) => entry.nodeId).filter((id) => id !== "managed:account"))) {
-        try { nodes.set(nodeId, await device("list", nodeId)); }
-        catch (error) { nodes.set(nodeId, { error }); }
-      }
       return { ...current, entries: current.entries.map((entry) => {
-        const result = nodes.get(entry.nodeId);
-        const source = result?.data?.sessions?.find((item) => item.devId === entry.devId);
-        const status = entry.nodeId === "managed:account" ? "account-workspace" : result?.error
-          ? ([401, 403].includes(result.error.statusCode) ? "access-denied" : "offline")
-          : !source || source.dirExists === false ? "source-missing"
-            : source.active ? "online" : "stopped";
+        const status = entry.nodeId.startsWith("adc:") ? "adc-workspace"
+          : entry.nodeId === "managed:account" ? "account-workspace" : "migration-required";
         return { ...entry, status, uiHost: "workbench", buildStatus: entry.build ? "available" : "build-required" };
       }) };
     },
     async start(directory, nodeId, { deviceOnly = false, build } = {}) {
+      if (deviceOnly || (nodeId && !nodeId.startsWith("adc:"))) throw migrationRequired();
       if (build) build = normalizeDevelopmentBuild(build);
       const current = deviceOnly ? null : await snapshot();
+      if (nodeId?.startsWith("adc:")) {
+        if (deviceOnly) throw new Error("ADC development requires account registration");
+        const source = await transport.request(`${DEVELOPMENT_PATH}/source`, {
+          runtime: true, method: "POST", body: { nodeId, directory }
+        });
+        const plugin = source.build.manifest.zion || source.build.manifest;
+        const record = { pluginId: plugin.id, name: plugin.name || plugin.id, version: plugin.version,
+          nodeId, devId: "dev-adc", directory };
+        await transport.request(DEVELOPMENT_PATH, { runtime: true, method: "PUT",
+          body: { record, expectedRevision: current.revision } });
+        const published = await publish(record.pluginId);
+        return { ...published, source: record, registration: "account", buildStatus: "available" };
+      }
       if (!nodeId) {
         if (deviceOnly || !build) throw new Error("Managed development requires a local build; use the CLI or select a source Node");
         const plugin = build.manifest.zion || build.manifest;
@@ -162,52 +157,21 @@ export function createPluginDevelopmentClient(options = {}) {
         const published = await publish(pluginId, build);
         return { ...published, source: record, registration: "account", buildStatus: "available" };
       }
-      const started = await device("start", nodeId, { path: directory });
-      const source = started.data;
-      if (!started.success || !source?.devId || !source?.dir) throw new Error("Invalid development start response");
-      const baseUrl = developmentBaseUrl(options.baseUrl, source.devId, nodeId);
-      if (deviceOnly) return { ...source, nodeId, baseUrl, registration: "device-only" };
-      try {
-        const response = await (options.fetchImpl || globalThis.fetch)(developmentFileUrl(baseUrl, "manifest.json"), {
-          headers: options.headers, credentials: options.credentials || "same-origin",
-          signal: options.signal || AbortSignal.timeout(15000), redirect: "error", cache: "no-store"
-        });
-        if (!response.ok) throw new Error(`Development manifest HTTP ${response.status}`);
-        const manifest = await response.json();
-        const plugin = manifest.zion || manifest;
-        const record = {
-          pluginId: plugin.id || manifest.id || manifest.name,
-          name: plugin.name || manifest.name, version: plugin.version || manifest.version,
-          nodeId, devId: source.devId, directory: source.dir
-        };
-        const result = await transport.request(DEVELOPMENT_PATH, {
-          runtime: true, method: "PUT", body: { record, expectedRevision: current.revision }
-        });
-        try {
-          const published = await publish(record.pluginId);
-          return { ...published, source: { ...record, baseUrl }, registration: "account", buildStatus: "available" };
-        } catch (error) {
-          return { ...result, source: { ...record, baseUrl }, registration: "account",
-            buildStatus: "build-failed", buildError: error.message };
-        }
-      } catch (error) {
-        // The source watcher may already exist. Do not stop it or retry a
-        // control-plane mutation whose outcome is not known.
-        error.source = { devId: source.devId, nodeId, directory: source.dir };
-        error.message += ` (source session ${source.devId} exists on ${nodeId}; inspect before retrying)`;
-        throw error;
-      }
     },
     async stop(pluginId, { stopSource = false } = {}) {
       const current = await snapshot();
       const record = current.entries.find((entry) => entry.pluginId === pluginId);
       if (!record) throw new Error(`Development plugin not found: ${pluginId}`);
+      if (stopSource && record.nodeId.startsWith("adc:")) {
+        await transport.request(`${DEVELOPMENT_PATH}/${encodeURIComponent(pluginId)}/source/watch-stop`,
+          { runtime: true, method: "POST", body: {} });
+      }
       const result = await transport.request(`${DEVELOPMENT_PATH}/${encodeURIComponent(pluginId)}`, {
         runtime: true, method: "DELETE", body: { expectedRevision: current.revision }
       });
-      if (stopSource && record.nodeId !== "managed:account") {
-        try { await device("stop", record.nodeId, { devId: record.devId }); }
-        catch (error) { return { ...result, sourceStopped: false, sourceError: error.message }; }
+      if (stopSource && record.nodeId !== "managed:account" && !record.nodeId.startsWith("adc:")) {
+        return { ...result, sourceStopped: false,
+          sourceError: "Registration removed. The legacy source process was not contacted; close it on its original device." };
       }
       return { ...result, sourceStopped: stopSource && record.nodeId !== "managed:account" };
     }

@@ -1,6 +1,7 @@
 import {
   registerLlmRequestPayload
 } from "../../src/runtime/llm-request-observability.ts";
+import { snapshotContextExecutionContext } from "../dev.tools/context-file-resources.js";
 
 const projectionStateByZion = new WeakMap();
 const REASONING_BATCH_CHARS = 256;
@@ -149,6 +150,7 @@ export async function projectRunEventToSession(
     panelId,
     requestSource,
     documentWriter,
+    ...(options.cardsProjected ? { cardsProjected: true } : {}),
     ...(options.documentProjectionMode ? { documentProjectionMode: options.documentProjectionMode } : {}),
     projectionSequence: Number(
       event.data?.projection?.sourceSequenceEnd
@@ -361,15 +363,28 @@ export async function projectRunEventToSession(
     return;
   }
   if (event.type === "tool.requested") {
+    const rawContext = event.data?.executionContext || null;
+    const previousContext = options.replay
+      ? zion.state?.get?.(`sessions.annotations.${sessionId}`)?.tools?.find(tool =>
+        (tool.toolCallId || tool.id) === event.data?.callId)?.executionContext : null;
+    const executionContext = options.replay
+      ? previousContext?.provider === "sandbox" && !rawContext ? previousContext
+        : previousContext?.sourceId === rawContext?.sourceId ? previousContext : rawContext
+      : snapshotContextExecutionContext(rawContext, {
+      adcWorkspaces: zion.state?.get?.("adc.workspaces") || [],
+      adcDirectories: zion.state?.get?.("adc.directories") || []
+    });
     emit("chat/toolCall", {
       ...payload,
       toolCall: {
         id: event.data?.callId,
         name: event.data?.name,
         args: event.data?.args ?? event.data?.arguments ?? {},
+        executionContext,
         presentation: event.data?.presentation || null
       },
-      presentation: event.data?.presentation || null
+      presentation: event.data?.presentation || null,
+      executionContext
     });
     return;
   }
@@ -379,6 +394,10 @@ export async function projectRunEventToSession(
       toolCallId: event.data?.callId,
       result: event.data?.result ?? event.data?.error ?? event.data?.reason ?? "",
       ok: event.type === "tool.completed" && event.data?.ok !== false && !event.data?.error,
+      ...(event.data?.executionContext ? { executionContext: event.data.executionContext } : {}),
+      ...(event.data?.artifacts ? { artifacts: event.data.artifacts } : {}),
+      ...(event.type === "tool.completed" && event.data?.ok === true && event.data?.fileReference
+        ? { fileReference: event.data.fileReference } : {}),
       presentation: event.data?.presentation || null,
       artifactIds: Array.isArray(event.data?.artifactIds)
         ? event.data.artifactIds

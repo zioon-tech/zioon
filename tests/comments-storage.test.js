@@ -427,6 +427,23 @@ describe("comments storage", () => {
     activated?.dispose?.();
   });
 
+  it("stores rendered quotes separately from source anchors for later relocation", async () => {
+    createFailingIndexedDB();
+    const { selectionItems, commands } = setupZionHarness();
+    const { view, from, to } = createEditor("before **DramaAD** after", "**DramaAD**");
+    const { activated } = await loadCommentsPlugin();
+    const created = selectionItems.get("comments.create").run({
+      view, from, to, selectionText: "DramaAD"
+    });
+    expect(created.quote).toBe("DramaAD");
+    expect(created.anchorText).toBe("**DramaAD**");
+    const prefix = "new introduction\n";
+    expect(commands.get("comments.getSourceAnchors")({
+      sessionId: "session-main", sourceText: prefix + view.state.doc.toString()
+    })).toEqual([expect.objectContaining({ from: from + prefix.length, to: to + prefix.length })]);
+    activated?.dispose?.();
+  });
+
   it("fails creation only when both IndexedDB and the local index are unavailable", async () => {
     createFailingIndexedDB();
     const originalSetItem = Storage.prototype.setItem;

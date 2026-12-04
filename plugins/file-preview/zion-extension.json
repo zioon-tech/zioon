@@ -1,0 +1,9 @@
+{
+  "kind": "plugin",
+  "slug": "file-preview",
+  "name": "文件预览",
+  "version": "0.1.0",
+  "category": "文档",
+  "license": "MIT",
+  "summary": "在现有文件面板预览媒体、表格、Office 文档和压缩包目录。"
+}

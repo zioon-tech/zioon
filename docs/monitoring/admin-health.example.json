@@ -1,0 +1,10 @@
+{
+  "failureThreshold": 3,
+  "recoveryThreshold": 2,
+  "targets": [
+    { "id": "runtime", "url": "https://runtime.zioon.tech/health", "kind": "liveness" },
+    { "id": "auth", "url": "https://auth.zioon.tech/.well-known/openid-configuration", "kind": "discovery" },
+    { "id": "adc", "url": "https://adc.zioon.tech/health", "kind": "liveness" },
+    { "id": "memory", "url": "https://memory.zioon.tech/health", "kind": "liveness" }
+  ]
+}

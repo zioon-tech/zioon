@@ -64,6 +64,7 @@ import {
   listCapabilityTools,
   listInteractionProfiles,
   listModels,
+  listExecutionResources,
   listSessionSummaries,
   RuntimeApiError,
   sendSessionMessage,
@@ -1066,9 +1067,12 @@ export function ConversationScreen() {
   const draftKey = `zion.mobile.draft.${decodedSessionId}`;
   const [draft, setDraft] = useStoredDraft(draftKey);
   const [pendingUser, setPendingUser] = useState("");
+  const [resourceBindingId, setResourceBindingId] = useState("");
+  const resources = useQuery({ queryKey: ["execution-resources"], queryFn: listExecutionResources, retry: false });
   const [retryCommand, setRetryCommand] = useState<{
     content: string;
     clientRequestId: string;
+    target?: { resourceBindingId: string };
   } | null>(null);
   const [runId, setRunId] = useState("");
   const [observationKey, setObservationKey] = useState(0);
@@ -1199,10 +1203,12 @@ export function ConversationScreen() {
     mutationFn: async (command: {
       content: string;
       clientRequestId: string;
+      target?: { resourceBindingId: string };
     }) => {
       return await sendSessionMessage(decodedSessionId, {
         content: command.content,
         clientRequestId: command.clientRequestId,
+        ...(command.target ? { target: command.target } : {}),
       });
     },
     onMutate(command) {
@@ -1303,6 +1309,7 @@ export function ConversationScreen() {
       : {
           content: value,
           clientRequestId: crypto.randomUUID(),
+          ...(resourceBindingId ? { target: { resourceBindingId } } : {}),
         };
     send.mutate(command);
   };
@@ -1498,6 +1505,7 @@ export function ConversationScreen() {
     send.mutate({
       content,
       clientRequestId: crypto.randomUUID(),
+      ...(resourceBindingId ? { target: { resourceBindingId } } : {}),
     });
   };
   const openArtifacts = () => {
@@ -1591,6 +1599,12 @@ export function ConversationScreen() {
       hideNav
       action={
         <div className="header-action-group">
+          {resources.data?.length ? <select aria-label="执行环境" value={resourceBindingId}
+            disabled={running || send.isPending}
+            onChange={event => setResourceBindingId(event.target.value)}>
+            <option value="">默认环境</option>
+            {resources.data.map(resource => <option key={resource.id} value={resource.id}>{resource.label}</option>)}
+          </select> : null}
           <IconButton
             icon={Search}
             label="搜索会话内容"

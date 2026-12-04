@@ -1,4 +1,5 @@
 import { Buffer } from "node:buffer";
+import { restoreRunFileReferences } from "./sandbox/restore-file-references.mjs";
 import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import { setTimeout as delay } from "node:timers/promises";
@@ -8,6 +9,7 @@ import { CancellationController, normalizeModelProviderMetadata, dispatchRunHook
 import { parseByteSize, requestBodyLimitError } from "../../../packages/node-protocol/src/index.mjs";
 import { DEFAULT_INTERACTION_PROFILE_ID, resolveInteractionRequest } from "./interaction-profile-store.mjs";
 import { contentSpaceId, assertContentRun } from "./sharing/content-scope.mjs";
+import { normalizeExecutionTarget } from "../../../packages/runtime-client/src/execution-resources.mjs";
 import {
   createRunEventProjector,
   projectRunEvents
@@ -176,16 +178,6 @@ function normalizePolicy(policy) {
   };
 }
 
-function normalizeExecutionTarget(value) {
-  if (value == null) return undefined;
-  const nodeId = String(value?.nodeId || "").trim();
-  if (!NODE_ID_PATTERN.test(nodeId)) {
-    const error = new Error("target.nodeId is invalid");
-    error.statusCode = 422;
-    throw error;
-  }
-  return { nodeId };
-}
 
 function normalizeModelOptions(value) {
   const source = value && typeof value === "object" && !Array.isArray(value)
@@ -556,6 +548,7 @@ export function createRuntimeServer({
   pluginCommandRequiresSession = () => true,
   onPostProcessorError = () => {},
   validateRunRequest = null,
+  resolveExecutionResource = null,
   maxRequestBytes = DEFAULT_MAX_REQUEST_BYTES
 }) {
   if (!executor?.execute) throw new Error("Runtime executor is required");
@@ -628,6 +621,7 @@ export function createRuntimeServer({
         metadata: { ...runRequest.metadata, interactionProfileId: profile.id }
       }, profile.policy);
     }
+    if (resolveExecutionResource) admitted = await resolveExecutionResource(admitted);
     await validateRunRequest?.(admitted);
     return admitted;
   };
@@ -654,9 +648,9 @@ export function createRuntimeServer({
     }
     return { messages: visible, inputSnapshotId };
   };
-  const listCapabilityTools = () => {
+  const listCapabilityTools = async principal => {
     const source = typeof capabilityTools === "function"
-      ? capabilityTools()
+      ? await capabilityTools(principal)
       : capabilityTools;
     return Array.isArray(source)
       ? source.map(normalizeCapabilityTool)
@@ -1505,7 +1499,10 @@ export function createRuntimeServer({
         }
         if (requiresSession && !sessionId) throw Object.assign(new Error("sessionId is required"), { statusCode: 400 });
         const session = sessionId ? await sessions.getSession(sessionId) : null;
-        if (requiresSession && !session) throw Object.assign(new Error("Session not found"), { statusCode: 404 });
+        // An imported or newly saved document can exist before its first Run.
+        // requireDocument above remains authoritative for this status read.
+        const documentStatus = pluginId === "dev.goal" && body.action === "status" && accessControl?.sharedSpaces;
+        if (requiresSession && !session && !documentStatus) throw Object.assign(new Error("Session not found"), { statusCode: 404 });
         const readOnly = body.action === "status";
         if (!readOnly) await accessControl?.requireScope?.(request.zionPrincipal, "run.execute");
         let executionRequest = null;
@@ -1529,7 +1526,7 @@ export function createRuntimeServer({
             origin: request.headers.origin,
             request: executionRequest,
             signal: commandCancellation.signal,
-            tools: executionRequest ? listCapabilityTools().filter((tool) => executionRequest.policy.allowedTools.includes(tool.name)) : [],
+            tools: executionRequest ? (await listCapabilityTools(principal)).filter((tool) => executionRequest.policy.allowedTools.includes(tool.name)) : [],
             messages: body.action === "compact" ? await sessions.getSessionTranscript(sessionId) : undefined,
             abort: async (reason) => sessionHandles.get(sessionId)?.abort(reason),
             activeRunId: sessionHandles.get(sessionId)?.runId || null,
@@ -1667,7 +1664,7 @@ export function createRuntimeServer({
       }
 
       if (request.method === "GET" && url.pathname === "/v1/capabilities/tools") {
-        json(response, 200, { tools: listCapabilityTools() });
+        json(response, 200, { tools: await listCapabilityTools(request.zionPrincipal) });
         return;
       }
 
@@ -1775,7 +1772,8 @@ export function createRuntimeServer({
               : {}),
             id: modelProfileId
           },
-          credential: body.credential
+          credential: body.credential,
+          principal: request.zionPrincipal
         });
         json(response, 200, result);
         return;
@@ -2193,6 +2191,7 @@ export function createRuntimeServer({
           title: session.title,
           sessionId: session.id,
           projectId: session.projectId,
+          target: normalizeExecutionTarget(body.target),
           model: await resolveSessionModel(session, request.zionPrincipal, body.model),
           modelOptions: normalizeModelOptions(body.modelOptions),
           policy: session.policy,
@@ -2773,11 +2772,14 @@ export function createRuntimeServer({
           return;
         }
         const live = liveRuns.get(eventsRunId);
+        await authorizeExistingRun(request.zionPrincipal, run, { allowRevoked: true });
+        const events = live ? live.eventsAfter(after) : await runs.getEvents(eventsRunId, after);
+        const recovered = url.searchParams.get("restore_file_sources") === "1"
+          ? await restoreRunFileReferences(run, after ? await runs.getEvents(eventsRunId, 0) : events, runs)
+          : events;
         json(response, 200, {
           runId: eventsRunId,
-          events: live
-            ? live.eventsAfter(after)
-            : await runs.getEvents(eventsRunId, after)
+          events: after ? recovered.filter(event => event.seq > after) : recovered
         });
         return;
       }

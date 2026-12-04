@@ -94,7 +94,8 @@ pattern=r'(--runtime-plugins[ \t]+)([a-zA-Z0-9.,_-]+)'
 matches=list(re.finditer(pattern,text))
 if len(matches)!=1: raise SystemExit('Expected one explicit Runtime plugin list')
 plugins=matches[0][2].split(',')
-if 'dev.agent-device-cloud' not in plugins: plugins.append('dev.agent-device-cloud')
+retired={'dev.memory','dev.agent-device-cloud','dev.adc-studio','dev.theme-demo'}
+plugins=[plugin for plugin in plugins if plugin not in retired]
 target.write_text(re.sub(pattern,lambda match:match[1]+','.join(plugins),text))
 PY
 

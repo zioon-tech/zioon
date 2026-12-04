@@ -219,7 +219,9 @@ describe("shared editor surface through real DOM interactions", () => {
       const cursor = original.getCursor(EditorState.create({ doc: text })), expected = [];
       for (let result = cursor.next(); !result.done; result = cursor.next()) if (result.value.to > result.value.from) expected.push(result.value);
       const actual = computeConversationSearchMatches(text, query, options);
-      expect(actual.ranges.map(({ from, to }) => ({ from, to }))).toEqual(expected);
+      expect(actual.ranges.map(({ from, to }) => ({ from, to }))).toEqual(
+        expected.map(({ from, to }) => ({ from, to }))
+      );
       expect(actual.invalid).toBe(!original.valid);
     }
   });

@@ -1,195 +1,74 @@
 import { workbenchStorage as localStorage } from "../../src/runtime/workbench-space.ts";
-const LEGACY_KEY = "zion.mail.config";
+import { currentAccountSession } from "../../packages/account-ui/src/client";
+import { readWorkbenchRuntimeConfig } from "../../src/runtime/workbench-runtime-config.ts";
 
-export const MAIL_SETTINGS_DEFAULTS = {
-  smtpHost: "",
-  smtpPort: "587",
-  smtpUsername: "",
-  smtpPassword: "",
-  smtpUseTls: true,
-  fromEmail: "zion@zion.ai",
-  fromName: "Zion AI",
-  recipients: [],
-  defaultRecipient: "",
-  notifyAlways: true,
-  debug: false
-};
-
-function readLegacyConfig() {
-  try {
-    const raw = localStorage.getItem(LEGACY_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === "object" ? parsed : null;
-  } catch {
-    return null;
-  }
+export const MAIL_SETTINGS_DEFAULTS = Object.freeze({
+  revision: 0, smtpHost: "", smtpPort: 587, smtpUsername: "", smtpUseTls: true,
+  fromEmail: "", fromName: "Zioon", recipients: [], defaultRecipient: "", notifyAlways: false,
+  configured: false, passwordConfigured: false
+});
+const legacyKeys = ["zion.mail.config", "zion.mail.smtp.host", "zion.mail.smtp.port",
+  "zion.mail.smtp.username", "zion.mail.smtp.password", "zion.mail.smtp.useTls",
+  "zion.mail.fromEmail", "zion.mail.fromName", "zion.mail.recipients",
+  "zion.mail.defaultRecipient", "zion.mail.notifyAlways", "zion.mail.debug", "zion.mail.baseUrl"];
+let cache = null;
+function scope() {
+  const account = currentAccountSession();
+  if (!account?.user?.id || account.space?.kind === "team") throw new Error("请在个人账户中打开邮件设置。");
+  const { baseUrl } = readWorkbenchRuntimeConfig({ storage: localStorage });
+  if (new URL(baseUrl, location.href).origin !== location.origin) throw new Error("请从已登录的 Workbench 打开邮件设置。");
+  return { baseUrl, key: `${baseUrl}:${account.user.id}:${account.space.id}:${account.sessionId}` };
 }
-
-function readString(key, fallback = "") {
-  try {
-    const value = localStorage.getItem(key);
-    return value == null ? fallback : String(value);
-  } catch {
-    return fallback;
-  }
+async function request(pinned, method = "GET", body) {
+  const response = await fetch(`${pinned.baseUrl}/v1/mail/config`, {
+    method, credentials: "include", headers: { "content-type": "application/json" },
+    ...(body ? { body: JSON.stringify(body) } : {}), signal: AbortSignal.timeout(15000)
+  });
+  const value = await response.json();
+  if (scope().key !== pinned.key) throw new Error("账号已变化，请重新打开邮件设置。");
+  if (!response.ok) throw new Error(value.error || `HTTP ${response.status}`);
+  cache = { key: pinned.key, value };
+  return value;
 }
-
-function readBool(key, fallback = false) {
-  try {
-    const raw = String(localStorage.getItem(key) || "").toLowerCase();
-    if (!raw) return fallback;
-    return raw === "1" || raw === "true" || raw === "yes";
-  } catch {
-    return fallback;
-  }
-}
-
-function writeBool(key, value) {
-  try {
-    localStorage.setItem(key, value ? "1" : "0");
-  } catch {}
-}
-
-function normalizeRecipients(input) {
-  const arr = Array.isArray(input)
-    ? input
-    : String(input || "")
-        .split(/[\n,;]/)
-        .map((item) => item.trim())
-        .filter(Boolean);
-  return Array.from(new Set(arr.map((item) => String(item).trim()).filter(Boolean)));
-}
-
-export function isValidEmail(value) {
-  return /^\S+@\S+\.[^\s@]+$/.test(String(value || "").trim());
-}
-
+export async function loadMailSettings() { return request(scope()); }
 export function getMailSettings() {
-  const legacy = readLegacyConfig();
-  const legacyRecipients = Array.isArray(legacy?.to) ? legacy.to : [];
-  const recipients = (() => {
-    try {
-      const raw = localStorage.getItem("zion.mail.recipients");
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed)) {
-          return normalizeRecipients(parsed);
-        }
-      }
-    } catch {}
-    return normalizeRecipients(legacyRecipients);
-  })();
-
-  const defaultRecipient = (() => {
-    const explicit = readString("zion.mail.defaultRecipient", "").trim();
-    if (explicit) return explicit;
-    return recipients[0] || "";
-  })();
-
+  const pinned = scope();
+  return cache?.key === pinned.key ? { ...cache.value } : { ...MAIL_SETTINGS_DEFAULTS };
+}
+export function legacyMailSnapshot() {
+  return Object.fromEntries(legacyKeys.map(key => [key, localStorage.getItem(key)]));
+}
+export function hasLegacyMailSettings() {
+  const snapshot = legacyMailSnapshot();
+  return !!(snapshot["zion.mail.smtp.host"] || snapshot["zion.mail.config"]);
+}
+export function readLegacyMailSettings(snapshot = legacyMailSnapshot()) {
+  let legacy = {};
+  try { legacy = JSON.parse(snapshot["zion.mail.config"] || "{}"); } catch {}
+  let recipients = legacy.to || [];
+  try { recipients = JSON.parse(snapshot["zion.mail.recipients"] || JSON.stringify(recipients)); } catch {}
+  const str = (key, fallback = "") => snapshot[key] ?? fallback;
   return {
-    smtpHost: readString("zion.mail.smtp.host", legacy?.host || MAIL_SETTINGS_DEFAULTS.smtpHost).trim(),
-    smtpPort: readString("zion.mail.smtp.port", String(legacy?.port || MAIL_SETTINGS_DEFAULTS.smtpPort)).trim() || MAIL_SETTINGS_DEFAULTS.smtpPort,
-    smtpUsername: readString("zion.mail.smtp.username", legacy?.user || MAIL_SETTINGS_DEFAULTS.smtpUsername).trim(),
-    smtpPassword: readString("zion.mail.smtp.password", legacy?.pass || MAIL_SETTINGS_DEFAULTS.smtpPassword),
-    smtpUseTls: readBool("zion.mail.smtp.useTls", legacy?.secure !== false),
-    fromEmail: readString("zion.mail.fromEmail", legacy?.from || MAIL_SETTINGS_DEFAULTS.fromEmail).trim() || MAIL_SETTINGS_DEFAULTS.fromEmail,
-    fromName: readString("zion.mail.fromName", MAIL_SETTINGS_DEFAULTS.fromName).trim() || MAIL_SETTINGS_DEFAULTS.fromName,
-    recipients,
-    defaultRecipient,
-    notifyAlways: readBool("zion.mail.notifyAlways", legacy?.notify !== false),
-    debug: readBool("zion.mail.debug", legacy?.debug === true)
+    smtpHost: str("zion.mail.smtp.host", legacy.host || ""),
+    smtpPort: str("zion.mail.smtp.port", legacy.port || 587),
+    smtpUsername: str("zion.mail.smtp.username", legacy.user || ""),
+    smtpPassword: str("zion.mail.smtp.password", legacy.pass || ""),
+    smtpUseTls: true,
+    fromEmail: str("zion.mail.fromEmail", legacy.from || ""),
+    fromName: str("zion.mail.fromName", "Zioon"),
+    recipients: Array.isArray(recipients) ? recipients : [],
+    defaultRecipient: str("zion.mail.defaultRecipient", ""),
+    // Migration never silently enables external notifications.
+    notifyAlways: false
   };
 }
-
-export function validateMailSettings(draft) {
-  const errors = {};
-  if (!String(draft.smtpPort || "").trim()) {
-    errors.smtpPort = "请输入 SMTP 端口";
-  } else if (!/^\d+$/.test(String(draft.smtpPort).trim())) {
-    errors.smtpPort = "SMTP 端口需要是数字";
-  }
-
-  if (draft.fromEmail && !isValidEmail(draft.fromEmail)) {
-    errors.fromEmail = "发件人邮箱格式不正确";
-  }
-
-  const recipients = normalizeRecipients(draft.recipients);
-  if (recipients.some((item) => !isValidEmail(item))) {
-    errors.recipients = "收件人列表里存在格式不正确的邮箱";
-  }
-
-  if (draft.defaultRecipient && !isValidEmail(draft.defaultRecipient)) {
-    errors.defaultRecipient = "默认收件人格式不正确";
-  } else if (draft.defaultRecipient && recipients.length && !recipients.includes(draft.defaultRecipient.trim())) {
-    errors.defaultRecipient = "默认收件人需要包含在收件人列表中";
-  }
-
-  return errors;
-}
-
-export function saveMailSettings(draft) {
-  const next = {
-    smtpHost: String(draft.smtpHost || "").trim(),
-    smtpPort: String(draft.smtpPort || "").trim() || MAIL_SETTINGS_DEFAULTS.smtpPort,
-    smtpUsername: String(draft.smtpUsername || "").trim(),
-    smtpPassword: String(draft.smtpPassword || ""),
-    smtpUseTls: !!draft.smtpUseTls,
-    fromEmail: String(draft.fromEmail || "").trim() || MAIL_SETTINGS_DEFAULTS.fromEmail,
-    fromName: String(draft.fromName || "").trim() || MAIL_SETTINGS_DEFAULTS.fromName,
-    recipients: normalizeRecipients(draft.recipients),
-    defaultRecipient: String(draft.defaultRecipient || "").trim(),
-    notifyAlways: !!draft.notifyAlways,
-    debug: !!draft.debug
-  };
-
-  const errors = validateMailSettings(next);
-  if (Object.keys(errors).length) {
-    return { ok: false, errors };
-  }
-
-  try {
-    localStorage.setItem("zion.mail.smtp.host", next.smtpHost);
-    localStorage.setItem("zion.mail.smtp.port", next.smtpPort);
-    localStorage.setItem("zion.mail.smtp.username", next.smtpUsername);
-    localStorage.setItem("zion.mail.smtp.password", next.smtpPassword);
-    writeBool("zion.mail.smtp.useTls", next.smtpUseTls);
-    localStorage.setItem("zion.mail.fromEmail", next.fromEmail);
-    localStorage.setItem("zion.mail.fromName", next.fromName);
-    localStorage.setItem("zion.mail.recipients", JSON.stringify(next.recipients));
-    localStorage.setItem("zion.mail.defaultRecipient", next.defaultRecipient || next.recipients[0] || "");
-    writeBool("zion.mail.notifyAlways", next.notifyAlways);
-    writeBool("zion.mail.debug", next.debug);
-    localStorage.setItem(
-      LEGACY_KEY,
-      JSON.stringify({
-        host: next.smtpHost,
-        port: next.smtpPort,
-        secure: next.smtpUseTls,
-        user: next.smtpUsername,
-        pass: next.smtpPassword,
-        from: next.fromEmail,
-        to: next.recipients,
-        notify: next.notifyAlways,
-        debug: next.debug
-      })
-    );
-  } catch (error) {
-    return { ok: false, errors: { _form: error instanceof Error ? error.message : String(error) } };
-  }
-
-  try { window.zion?.state?.set("mail.notifyAlways", next.notifyAlways); } catch {}
-  try { window.zion?.state?.set("mail.debug", next.debug); } catch {}
-
-  return {
-    ok: true,
-    value: {
-      ...next,
-      defaultRecipient: next.defaultRecipient || next.recipients[0] || ""
+export async function saveMailSettings(draft, { legacySnapshot = null } = {}) {
+  const pinned = scope();
+  const saved = await request(pinned, "PUT", draft);
+  if (legacySnapshot && saved.policyUpdated !== false) {
+    for (const key of legacyKeys) {
+      if (localStorage.getItem(key) === legacySnapshot[key]) localStorage.removeItem(key);
     }
-  };
-}
-
-export function updateMailSettings(patch) {
-  return saveMailSettings({ ...getMailSettings(), ...patch });
+  }
+  return saved;
 }

@@ -10,6 +10,17 @@ const TERMINAL_STATUS = {
   failed: "failed",
   aborted: "aborted"
 };
+const requestTimeout = task => Math.max(10, Number(task.timeoutSeconds) || 300) * 1000;
+function cancellableDelay(signal, ms) {
+  signal.throwIfCancelled();
+  return new Promise((resolve, reject) => {
+    let subscription;
+    const timer = setTimeout(() => { subscription?.dispose?.(); resolve(); }, ms);
+    subscription = signal.onCancel?.(() => {
+      clearTimeout(timer); subscription?.dispose?.(); reject(new Error("scheduler_cancelled"));
+    });
+  });
+}
 
 export class RuntimeSchedulerWorker {
   constructor({
@@ -17,7 +28,10 @@ export class RuntimeSchedulerWorker {
     scheduler,
     sessions = null,
     tools,
+    resources = null,
+    adcTools = null,
     resolveRequest = null,
+    canExecuteTask = null,
     workerId = `runtime:${hostname()}:${randomUUID()}`,
     availableTools = ["read", "glob", "grep", "tree"],
     leaseSeconds = 600,
@@ -33,9 +47,12 @@ export class RuntimeSchedulerWorker {
     this.scheduler = scheduler;
     this.sessions = sessions;
     this.tools = tools;
+    this.resources = resources;
+    this.adcTools = adcTools;
     this.resolveRequest = typeof resolveRequest === "function"
       ? resolveRequest
       : null;
+    this.canExecuteTask = canExecuteTask;
     this.workerId = String(workerId);
     this.availableToolsSource = availableTools;
     this.leaseSeconds = Math.max(30, Number(leaseSeconds) || 600);
@@ -90,10 +107,23 @@ export class RuntimeSchedulerWorker {
 
   async executeClaim(claimedRun) {
     const task = claimedRun?.task || {};
+    if (!await this.admitClaim(claimedRun)) return;
+    // Each scheduled occurrence is a new admission; a queued occurrence keeps
+    // its own original target once claimed. Resume/poll does not re-admit it.
+    if (task.target?.provider === "adc") {
+      if (!this.resources) throw new Error("adc_scheduler_provider_unavailable");
+      await this.resources.resolveTarget({ principal: task.executionPrincipal, target: task.target }, { admission: true });
+    }
+    await this.resources?.legacyDrain?.authorizeAdmission({ principal: task.executionPrincipal,
+      target: task.target || (task.nodeId ? { nodeId: task.nodeId } : undefined) });
+    if (!await this.admitClaim(claimedRun)) return;
     if ((task.taskType || "agent") === "command") {
       await this.executeCommandClaim(claimedRun);
       return;
     }
+    const cancellation = new CancellationController();
+    this.activeCommandCancellation = cancellation;
+    const deadline = Date.now() + requestTimeout(task);
 
     const interactionProfileId = task.interactionProfileId || "scheduled.default";
     const request = {
@@ -105,7 +135,8 @@ export class RuntimeSchedulerWorker {
         : {}),
       projectId: task.projectId || undefined,
       principal: task.executionPrincipal,
-      ...(task.nodeId ? { target: { nodeId: String(task.nodeId) } } : {}),
+      ...(task.target ? { target: structuredClone(task.target) }
+        : task.nodeId ? { target: { nodeId: String(task.nodeId) } } : {}),
       policy: task.capability || { preset: "read-only" },
       timeoutMs: Math.max(10, Number(task.timeoutSeconds) || 300) * 1000,
       metadata: {
@@ -119,6 +150,7 @@ export class RuntimeSchedulerWorker {
     const resolved = this.resolveRequest
       ? await this.resolveRequest(request)
       : null;
+    if (!await this.admitClaim(claimedRun)) return;
     const sessionId = this.sessions?.createSession
       ? `scheduler_session_${randomUUID().replaceAll("-", "")}`
       : null;
@@ -142,7 +174,7 @@ export class RuntimeSchedulerWorker {
       }, ...(task.executionPrincipal ? [{ principal: task.executionPrincipal }] : []));
       this.activeSessionId = sessionId;
     }
-    const handle = this.executor.execute({
+    let handle = this.executor.execute({
       ...request,
       ...(sessionId ? { sessionId } : {}),
       ...(resolved?.model ? { model: resolved.model } : {}),
@@ -175,7 +207,7 @@ export class RuntimeSchedulerWorker {
       failed: 0,
       lastError: ""
     };
-    const forwarding = (async () => {
+    const forward = async (handle) => {
       for await (const event of handle.events) {
         if (event.type === "message.delta" || event.type === "reasoning.delta") {
           continue;
@@ -204,9 +236,26 @@ export class RuntimeSchedulerWorker {
           this.logger("warn", `Failed to append Scheduler event: ${error.message}`);
         }
       }
-    })();
-    const result = await handle.completion;
-    await forwarding;
+    };
+    let result;
+    try {
+      while (true) {
+        const forwarding = forward(handle);
+        result = await handle.completion;
+        await forwarding;
+        if (result.status !== "waiting" || !task.target?.resourceBindingId) break;
+        cancellation.signal.throwIfCancelled();
+        if (Date.now() >= deadline) throw new Error("adc_scheduler_execution_timeout");
+        await cancellableDelay(cancellation.signal, 1000);
+        handle = await this.executor.resume(handle.runId, { waitId: result.waiting.id,
+          timeoutMs: Math.max(1000, deadline - Date.now()) });
+        this.activeHandle = handle;
+      }
+    } catch (error) {
+      await this.adcTools?.cancel({ principal: task.executionPrincipal, target: task.target, runId: handle.runId });
+      await handle.abort(error.message).catch(() => {});
+      throw error;
+    }
     const completedWithoutWorkingTools = (
       result.status === "completed"
       && toolOutcomes.requested > 0
@@ -234,6 +283,12 @@ export class RuntimeSchedulerWorker {
     }
   }
 
+  async admitClaim(claimedRun) {
+    if (!this.canExecuteTask || await this.canExecuteTask(claimedRun.task)) return true;
+    await this.scheduler.releaseClaim(claimedRun.id, this.workerId);
+    return false;
+  }
+
   async executeCommandClaim(claimedRun) {
     const task = claimedRun.task || {};
     const cancellation = new CancellationController();
@@ -244,13 +299,14 @@ export class RuntimeSchedulerWorker {
       timestamp: Date.now(),
       data: { command: task.command || "", cwd: task.cwd || "" }
     });
-    const result = await this.tools.invoke({
+    let invocation = {
       invocationId: `scheduler:${claimedRun.id}:command`,
       runId: claimedRun.id,
       attemptId: `scheduler:${claimedRun.id}`,
       projectId: task.projectId || undefined,
       principal: task.executionPrincipal,
-      ...(task.nodeId ? { target: { nodeId: String(task.nodeId) } } : {}),
+      ...(task.target ? { target: structuredClone(task.target) }
+        : task.nodeId ? { target: { nodeId: String(task.nodeId) } } : {}),
       policy: task.capability || { preset: "trusted-automation" },
       toolCall: {
         id: `scheduler:${claimedRun.id}:bash`,
@@ -259,10 +315,36 @@ export class RuntimeSchedulerWorker {
           command: task.command || "",
           cwd: task.cwd || "",
           timeout: Math.max(10, Number(task.timeoutSeconds) || 300) * 1000,
-          session_id: task.capability?.allowedTerminalSessionIds?.[0]
+          ...(!task.target?.resourceBindingId && task.capability?.allowedTerminalSessionIds?.[0]
+            ? { session_id: task.capability.allowedTerminalSessionIds[0] } : {})
         }
       }
-    }, cancellation.signal);
+    };
+    let result;
+    if (task.target?.provider === "adc") {
+      if (!this.resources || !this.adcTools) throw new Error("adc_scheduler_provider_unavailable");
+      invocation = await this.resources.resolveInvocation(invocation);
+      await this.tools.authorizeForReplay(invocation);
+      const deadline = Date.now() + requestTimeout(task);
+      try {
+        while (true) {
+          cancellation.signal.throwIfCancelled();
+          const state = await this.adcTools.step(invocation, cancellation.signal);
+          if (!state.pending) {
+            result = await this.tools.persistExternalResult(invocation, state.result);
+            break;
+          }
+          if (Date.now() >= deadline) throw new Error("adc_scheduler_execution_timeout");
+          await this.appendEvent(claimedRun.id, { type: "command.waiting", data: {
+            adcInvocationId: state.record.adcInvocationId, status: state.record.status
+          } });
+          await cancellableDelay(cancellation.signal, 1000);
+        }
+      } catch (error) {
+        await this.adcTools.cancel(invocation);
+        throw error;
+      }
+    } else result = await this.tools.invoke(invocation, cancellation.signal);
     let payload = null;
     try {
       payload = JSON.parse(result.content);
@@ -334,9 +416,8 @@ export class RuntimeSchedulerWorker {
     }
     if (this.activeHandle) {
       await this.activeHandle.abort(String(reason || "user"));
-    } else {
-      this.activeCommandCancellation?.cancel(String(reason || "user"));
     }
+    this.activeCommandCancellation?.cancel(String(reason || "user"));
     return true;
   }
 

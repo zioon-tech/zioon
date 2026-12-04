@@ -8,6 +8,7 @@
     "./sse": "./src/sse.mjs",
     "./run-stream": "./src/run-stream.mjs",
     "./runs": "./src/runs.mjs",
+    "./execution-resources": "./src/execution-resources.mjs",
     "./spaces": "./src/spaces.mjs",
     "./sharing": "./src/sharing.mjs",
     "./extensions": "./src/extensions.mjs",

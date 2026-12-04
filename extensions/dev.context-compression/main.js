@@ -383,7 +383,7 @@ async function buildMessagesForCompression(docText, sessionId, suppliedAnnotatio
     } catch {
       return {};
     }
-  })());
+  })(), { sessionId });
 
   const limitPos = String(docText || '').length;
 
@@ -663,7 +663,7 @@ export async function activate(ctx) {
         const sessionKey = getSessionKey();
         const sessionId = sessionKey.startsWith('session:') ? sessionKey.slice('session:'.length) : null;
         if (!sessionId) return { ok: false, error: 'no_session' };
-        const ann = await hydrateRemoteAnnotations(window.zion?.commands?.executeCommand?.('zion.chatCards.getSessionAnnotations', sessionId) || {});
+        const ann = await hydrateRemoteAnnotations(window.zion?.commands?.executeCommand?.('zion.chatCards.getSessionAnnotations', sessionId) || {}, { sessionId });
         const items = Array.isArray(ann.tools) ? ann.tools : [];
         const it = items.find(x => String(x.id) === toolId);
         if (!it) return { ok: false, error: 'not_found' };
@@ -1257,7 +1257,7 @@ async function applyCompressionToActiveEditor(compressionEngine, opts) {
   const docText = editor.getValue();
   const sessionKey = getSessionKey();
   const sessionId = sessionKey.startsWith('session:') ? sessionKey.slice('session:'.length) : null;
-  const annotations = sessionId ? await hydrateRemoteAnnotations(window.zion?.commands?.executeCommand?.('zion.chatCards.getSessionAnnotations', sessionId) || null) : null;
+  const annotations = sessionId ? await hydrateRemoteAnnotations(window.zion?.commands?.executeCommand?.('zion.chatCards.getSessionAnnotations', sessionId) || null, { sessionId }) : null;
   const messages = await buildMessagesForCompression(docText, sessionId, annotations);
   if (!messages.length) return { ok: false, error: 'no_messages' };
 

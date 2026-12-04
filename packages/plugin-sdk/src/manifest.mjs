@@ -552,6 +552,12 @@ export function validatePluginManifest(input, { host = "" } = {}) {
   if (!Number.isInteger(runtimeApiVersion) || runtimeApiVersion < 1) {
     errors.push("runtime.apiVersion must be a positive integer");
   }
+  const sharedPluginIds = product.runtime?.sharedPluginIds;
+  if (sharedPluginIds !== undefined && (!Array.isArray(sharedPluginIds)
+    || sharedPluginIds.length > 32
+    || sharedPluginIds.some(id => typeof id !== "string" || !ID_PATTERN.test(id)))) {
+    errors.push("runtime.sharedPluginIds must contain valid plugin ids (at most 32)");
+  }
   let settingsSchema, connection;
   if (product.settingsSchema !== undefined) {
     try { settingsSchema = normalizePluginSettingsSchema(product.settingsSchema); }
@@ -583,6 +589,7 @@ export function validatePluginManifest(input, { host = "" } = {}) {
       ...(settingsSchema ? { settingsSchema } : {}),
       ...(connection ? { connection } : {}),
       runtimeApiVersion,
+      sharedRuntimePluginIds: Array.isArray(sharedPluginIds) ? [...new Set(sharedPluginIds)] : [],
       legacyEnvelope: isLegacyEnvelope
     }
   };

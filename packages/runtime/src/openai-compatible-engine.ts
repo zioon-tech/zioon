@@ -76,7 +76,7 @@ function asRecord(value: unknown): Record<string, any> {
 // override the Runtime's canonical role, function or dispatch fields.
 export function normalizeModelProviderMetadata(value: unknown): Record<string, unknown> | undefined {
   const reserved = new Set([
-    "role", "content", "reasoning_content", "reasoning", "tool_calls", "tool_call_id",
+    "role", "content", "reasoning_content", "reasoning", "thinking", "tool_calls", "tool_call_id",
     "id", "index", "type", "function", "name", "arguments",
     "providerMetadata", "reasoningContent", "toolCalls", "toolCallId",
     "contextProviderId", "toolResultStatus", "__proto__", "constructor", "prototype"
@@ -318,6 +318,20 @@ function contentText(value: unknown): string {
   }).join("");
 }
 
+// Compatibility providers expose thoughts as either text, a content object,
+// or typed blocks. Keep this separate from answer content and opaque signatures.
+function reasoningText(value: unknown): string {
+  if (typeof value === "string") return value;
+  const parts = Array.isArray(value) ? value : [value];
+  return parts.map((part) => {
+    const item = asRecord(part);
+    if (typeof item.content === "string") return item.content;
+    if (typeof item.thinking === "string") return item.thinking;
+    if (typeof item.text === "string") return item.text;
+    return contentText(item.content);
+  }).join("");
+}
+
 function applyModelRequestOptions(
   payload: Record<string, unknown>,
   request: EngineTurnRequest,
@@ -555,7 +569,8 @@ export class OpenAICompatibleEngine implements AgentEngine {
         const delta = asRecord(choice.delta);
         const metadata = normalizeModelProviderMetadata(delta);
         if (metadata) yield { type: "message.metadata", metadata };
-        const reasoning = contentText(delta.reasoning_content ?? delta.reasoning);
+         const reasoning = reasoningText(delta.reasoning_content)
+           || reasoningText(delta.reasoning) || reasoningText(delta.thinking);
         const content = contentText(delta.content);
         if (reasoning && firstReasoning) {
           firstReasoning = false;
@@ -613,7 +628,8 @@ export class OpenAICompatibleEngine implements AgentEngine {
     const message = asRecord(choice.message);
     const metadata = normalizeModelProviderMetadata(message);
     if (metadata) yield { type: "message.metadata", metadata };
-    const reasoning = contentText(message.reasoning_content ?? message.reasoning);
+    const reasoning = reasoningText(message.reasoning_content)
+      || reasoningText(message.reasoning) || reasoningText(message.thinking);
     const content = contentText(message.content);
     if (reasoning) yield { type: "reasoning.delta", delta: reasoning };
     if (content) yield { type: "message.delta", delta: content };

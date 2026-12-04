@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PluginManager } from "../src/plugin/manager";
 import { HttpPluginInstaller } from "../src/plugin/http-installer";
 import { syncAccountPlugins } from "../src/plugin/account-sync";
+import { runtimeHostedPluginActivationAllowed } from "../src/runtime/workbench-plugin-policy";
 
 const baseUrl = "https://runtime.test", pluginId = "account.ui", listingId = "private.user.ui";
 const manifest = { manifestVersion: 2, id: pluginId, name: "Account UI", version: "1.0.0",
@@ -36,18 +37,33 @@ afterEach(async () => {
   Object.defineProperty(URL, "revokeObjectURL", { configurable: true, value: revoke });
 });
 const settle = async () => { for (let i = 0; i < 200; i++) await Promise.resolve(); };
-const start = () => {
-  const manager = new PluginManager({ pluginDir: "", logLevel: "error" });
+const start = (options: { canAdopt?: (...args: any[]) => boolean; activationAllowed?: (plugin: any) => boolean } = {}) => {
+  const manager = new PluginManager({ pluginDir: "", logLevel: "error", activationAllowed: options.activationAllowed });
   vi.spyOn((manager as any).loader, "loadModule").mockImplementation(async () => ({
     activate(context: any) { live++; context.subscriptions.push({ dispose() { live--; } }); }
   }));
   const statuses: string[] = [];
   const sync = syncAccountPlugins({ manager, installer: new HttpPluginInstaller({ baseUrl }),
-    baseUrl, intervalMs: 100, onStatus: (_id, status) => statuses.push(status) });
+    baseUrl, intervalMs: 100, ...options, onStatus: (_id, status) => statuses.push(status) });
   cleanup.push(() => sync.dispose(), () => manager.dispose());
   return { manager, sync, statuses };
 };
 describe("installed account UI delivery without an execution Host", () => {
+  it("activates the externalized Identity release through the hosted Workbench account policy", async () => {
+    const identityManifest = { ...manifest, id: "dev.identity" };
+    snapshot.entries[0].installedRelease.artifact.plugin = identityManifest;
+    const fetchImpl = globalThis.fetch;
+    vi.stubGlobal("fetch", vi.fn(async (input, options) => {
+      if (new URL(String(input)).pathname.endsWith("/manifest.json")) return Response.json(identityManifest);
+      return fetchImpl(input, options);
+    }));
+    const { manager, statuses } = start({ activationAllowed: runtimeHostedPluginActivationAllowed });
+    await settle();
+    expect(manager.get("dev.identity")?.origin).toBe("account");
+    expect(manager.get("dev.identity")?.state).toBe("active");
+    expect(statuses).toContain("active");
+    expect(live).toBe(1);
+  });
   it("loads the effective private revision for the unchanged publisher version", async () => {
     const { manager } = start(); await settle();
     const originalDigest = snapshot.entries[0].installation.digest;
@@ -146,6 +162,26 @@ describe("installed account UI delivery without an execution Host", () => {
     snapshot.entries[0].installation.digest = "b".repeat(64);
     await vi.advanceTimersByTimeAsync(110); await settle();
     expect(manager.get(pluginId)).toBeNull();
+    expect(live).toBe(0);
+  });
+  it("adopts a disabled legacy copy only after verified files arrive, without activating it", async () => {
+    const desired = snapshot.entries;
+    snapshot.entries = [];
+    const { manager, sync } = start({ canAdopt: plugin => plugin.origin === "external" });
+    await settle();
+    const loaded = await new HttpPluginInstaller({ baseUrl }).installFromDevBase(`${baseUrl}/fixture-dev`, "dev-old");
+    loaded.plugin!.origin = "external";
+    await manager.installFromInfo(loaded.plugin!, { enabled: false });
+    snapshot.entries = desired;
+    snapshot.entries[0].installation.enabled = false;
+    unavailable = true;
+    await sync.refresh();
+    expect(manager.get(pluginId)?.origin).toBe("external");
+    unavailable = false;
+    await sync.refresh();
+    expect(manager.get(pluginId)?.origin).toBe("account");
+    expect(manager.get(pluginId)?.accountInstallation?.accountId).toBe("alice");
+    expect(manager.get(pluginId)?.enabled).toBe(false);
     expect(live).toBe(0);
   });
 });

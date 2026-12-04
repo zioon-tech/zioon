@@ -178,7 +178,7 @@ export function createProjectAutomationRuntimeService({
     const project = (await loadDocument()).projects[projectKey]
       || normalizeProjectPolicy();
     const paths = executionPolicy(fileService, root, projectKey, project);
-    return await authorizeExecution?.({ projectKey, policy: paths.policy })
+    return await authorizeExecution?.({ projectKey, policy: paths.policy, ...(project.target ? { target: project.target } : {}) })
       || { policy: paths.policy };
   };
   const fileRunContext = async (projectKey) => ({
@@ -202,6 +202,7 @@ export function createProjectAutomationRuntimeService({
       projectKey,
       actor,
       policy: paths.policy,
+      ...(project.target ? { target: project.target } : {}),
       interactionProfileId
     })
       || { delegated: false, projectKey };
@@ -371,7 +372,8 @@ export function createProjectAutomationRuntimeService({
         parentAttemptId: options.parentAttemptId || "",
         projectId: key,
         policy: approved.policy,
-        principal: approved.principal
+        principal: approved.principal,
+        ...(approved.target ? { target: approved.target } : {})
       });
     } catch (error) {
       const failedAt = now();

@@ -33,7 +33,6 @@ export const DEFAULT_INTERACTIVE_READONLY_TOOL_NAMES = Object.freeze([
   "webFetch",
   "terminalInventory",
   "skillsList",
-  "memoryList",
   "identityContext",
   ...AGENTFS_MCP_READ_NAMES,
   "observabilityQuery",
@@ -45,7 +44,6 @@ export const DEFAULT_INTERACTIVE_READONLY_TOOL_NAMES = Object.freeze([
 ]);
 const CONTEXT_PROVIDER_ID_ALIASES = new Map([
   ["skills", "dev.skills.available"],
-  ["memory", "dev.memory.context"],
   ["terminal-inventory", "dev.terminal-manager.inventory"],
   ["identity", "dev.identity.context"],
   ["project", "dev.identity.context"],
@@ -55,14 +53,12 @@ const CONTEXT_PROVIDER_ID_ALIASES = new Map([
 const DEFAULT_INTERACTIVE_CONTEXT_PROVIDERS = [
   "dev.skills.available",
   "dev.terminal-manager.inventory",
-  "dev.memory.context",
   "dev.identity.context",
   "dev.context-compression"
 ];
 const DEFAULT_SCHEDULED_CONTEXT_PROVIDERS = [
   "dev.skills.available",
   "dev.terminal-manager.inventory",
-  "dev.memory.context",
   "dev.identity.context",
   "dev.context-compression"
 ];
@@ -89,7 +85,8 @@ function stringList(value) {
 
 function contextProviderIds(value) {
   return Array.from(new Set(
-    stringList(value).map((id) => CONTEXT_PROVIDER_ID_ALIASES.get(id) || id)
+    stringList(value).filter(id => !["memory", "dev.memory.context"].includes(id))
+      .map((id) => CONTEXT_PROVIDER_ID_ALIASES.get(id) || id)
   ));
 }
 

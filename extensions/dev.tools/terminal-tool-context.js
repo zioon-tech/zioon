@@ -59,6 +59,9 @@ export function createTerminalToolExecutionContext(args, terminalSessions = []) 
     id: sessionId,
     type: String(session.type || "local").trim() || "local",
     cwd: String(session.cwd || session.initial_cwd || "").trim(),
+    ...(session.provider === "adc" ? { provider: "adc", resourceBindingId: session.resourceBindingId,
+      workspaceSessionId: session.workspaceSessionId, workspaceGeneration: session.workspaceGeneration,
+      generation: session.generation } : {}),
     ssh_host: String(session.ssh_host || session.host || "").trim(),
     ssh_user: String(session.ssh_user || session.user || "").trim(),
     ssh_port: session.ssh_port || session.port || null

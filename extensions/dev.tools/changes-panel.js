@@ -608,8 +608,7 @@ function createChangesPanel(container, getPendingSelection) {
     menu.appendChild(menuButton(t("changes.copyPath", "Copy Path"), () => copyText(group.path, t("changes.pathCopied", "Path copied"))));
     menu.appendChild(menuButton(t("changes.copyDiff", "Copy Diff"), () => copyText(groupToText(group), t("changes.diffCopied", "Diff copied"))));
     if (group.artifacts.length === 1 && canAcceptOrRevert(group.artifacts[0])) {
-      menu.appendChild(menuButton(t("changes.accept", "Accept"), () => emitToolAction(group.artifacts[0], "accept"), "primary"));
-      menu.appendChild(menuButton(t("changes.revert", "Revert"), () => emitToolAction(group.artifacts[0], "revert"), "danger"));
+      menu.appendChild(historyCompareNotice());
     }
     details.appendChild(menu);
     return details;
@@ -636,8 +635,7 @@ function createChangesPanel(container, getPendingSelection) {
     menu.appendChild(menuButton(t("changes.copyPath", "Copy Path"), () => copyText(artifact.path, t("changes.pathCopied", "Path copied"))));
     menu.appendChild(menuButton(t("changes.copyDiff", "Copy Diff"), () => copyText(artifactToText(artifact), t("changes.diffCopied", "Diff copied"))));
     if (canAcceptOrRevert(artifact)) {
-      menu.appendChild(menuButton(t("changes.accept", "Accept"), () => emitToolAction(artifact, "accept"), "primary"));
-      menu.appendChild(menuButton(t("changes.revert", "Revert"), () => emitToolAction(artifact, "revert"), "danger"));
+      menu.appendChild(historyCompareNotice());
     }
     details.appendChild(menu);
     return details;
@@ -876,6 +874,13 @@ function menuButton(label, onClick, tone = "") {
 function canAcceptOrRevert(artifact) {
   const name = normalizeToolName(artifact?.toolName);
   return name === "edit" || name === "fsedit" || name === "write" || name === "fswrite";
+}
+
+function historyCompareNotice() {
+  const button = menuButton(t("changes.compareFirst", "先比较原文件"));
+  button.disabled = true;
+  button.title = t("changes.versionRequired", "这条记录没有可验证的文件版本。请打开原设备上的文件，比较后再保存。");
+  return button;
 }
 
 function emitToolAction(artifact, action) {

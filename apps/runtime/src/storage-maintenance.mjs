@@ -44,6 +44,8 @@ export function startStorageMaintenance({
         + Number(result?.modelRequests?.deletedDetails || 0)
         + Number(result?.checkpoints?.deletedRows || 0)
         + Number(result?.revisions?.deletedRows || 0)
+        + Number(result?.operations?.rewrittenRows || 0)
+        + Number(result?.scheduler?.rewrittenRows || 0)
         + Number(result?.annotations?.rewrittenRows || 0)
         + Number(result?.inputs?.rewrittenRows || 0)
         + Number(result?.receipts?.rewrittenRows || 0)

@@ -26,6 +26,7 @@ const WORKBENCH_CONTENT_SECURITY_POLICY = [
   "connect-src 'self' https://auth.zioon.tech",
   "font-src 'self' data: https://cdn.jsdelivr.net",
   "frame-ancestors 'none'",
+  "frame-src 'self' blob: https:",
   "img-src 'self' data: blob:",
   "manifest-src 'self'",
   "object-src 'none'",
@@ -47,7 +48,24 @@ async function existingFile(path) {
   }
 }
 
-function responseHeaders(path) {
+function connectionPolicy(origins) {
+  const allowed = new Set();
+  for (const input of origins) {
+    const url = new URL(input);
+    if (url.username || url.password || url.search || url.hash || url.pathname !== "/"
+      || !["https:", "http:"].includes(url.protocol)
+      || (url.protocol === "http:" && !["127.0.0.1", "localhost", "[::1]"].includes(url.hostname))) {
+      throw new Error("Workbench connection origins require HTTPS or loopback HTTP origins");
+    }
+    allowed.add(url.origin);
+    url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+    allowed.add(url.origin);
+  }
+  return WORKBENCH_CONTENT_SECURITY_POLICY.replace("connect-src 'self' https://auth.zioon.tech",
+    `connect-src 'self' https://auth.zioon.tech ${[...allowed].join(" ")}`.trim());
+}
+
+function responseHeaders(path, policy, previewPlayer = false) {
   const extension = extname(path).toLowerCase();
   const immutable = path.includes("/assets/");
   return {
@@ -55,9 +73,11 @@ function responseHeaders(path) {
     "cache-control": immutable
       ? "public, max-age=31536000, immutable"
       : "no-cache",
-    "content-security-policy": WORKBENCH_CONTENT_SECURITY_POLICY,
+    "content-security-policy": previewPlayer
+      ? policy.replace("frame-ancestors 'none'", "frame-ancestors 'self'")
+      : policy,
     "x-content-type-options": "nosniff",
-    "x-frame-options": "DENY",
+    "x-frame-options": previewPlayer ? "SAMEORIGIN" : "DENY",
     "referrer-policy": "no-referrer"
   };
 }
@@ -65,6 +85,7 @@ function responseHeaders(path) {
 export async function createWorkbenchStaticHttpHandler({
   root,
   spaMounts = [{ pathname: "/mobile", directory: "mobile" }],
+  connectOrigins = [],
   followReleasePointer = true
 } = {}) {
   const configuredRoot = String(root || "").trim();
@@ -72,13 +93,14 @@ export async function createWorkbenchStaticHttpHandler({
     throw new Error("Workbench static root is required");
   }
   const staticRoot = await realpath(resolve(configuredRoot));
+  const policy = connectionPolicy(connectOrigins);
   if (followReleasePointer) {
     let loadedRoot = staticRoot;
-    let handler = await createWorkbenchStaticHttpHandler({ root: loadedRoot, spaMounts, followReleasePointer: false });
+    let handler = await createWorkbenchStaticHttpHandler({ root: loadedRoot, spaMounts, connectOrigins, followReleasePointer: false });
     return async (...args) => {
       const currentRoot = await realpath(resolve(configuredRoot));
       if (currentRoot !== loadedRoot) {
-        handler = await createWorkbenchStaticHttpHandler({ root: currentRoot, spaMounts, followReleasePointer: false });
+        handler = await createWorkbenchStaticHttpHandler({ root: currentRoot, spaMounts, connectOrigins, followReleasePointer: false });
         loadedRoot = currentRoot;
       }
       return handler(...args);
@@ -156,7 +178,7 @@ export async function createWorkbenchStaticHttpHandler({
     }
     const metadata = await stat(canonicalPath);
     response.writeHead(200, {
-      ...responseHeaders(canonicalPath),
+      ...responseHeaders(canonicalPath, policy, relative(staticRoot, canonicalPath) === "file-preview/player.html"),
       "content-length": metadata.size
     });
     if (request.method === "HEAD") {

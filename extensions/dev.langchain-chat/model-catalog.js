@@ -146,15 +146,16 @@ export async function rebuildModelCatalog({ forceRuntime = false } = {}) {
   }
 
   // Installed account model providers have no browser network client. Their
-  // immutable profiles are selected through the same Runtime dialog.
+  // Account settings are projected into the existing Runtime dialog.
    for (const profile of (runtimeProfiles || []).filter((p) => !representedProfiles.has(p.id))) {
     const config = mergeRuntimeModelProfileConfig(null, profile);
     models.push(applyModelAvailability({
        providerId: profile.providerId, id: profile.sourceModelId || profile.model, label: profile.label || profile.model,
        description: normalizeModelDescription(profile.metadata?.description),
       runtimeProfileId: profile.id, accountExtension: profile.metadata?.source === "account-extension",
+       runtimeConfig: config,
       sharedModel: profile.metadata?.source === "account-share", providerName: profile.metadata?.providerName || "",
-      stream: profile.supportsStreaming,
+       stream: config.stream ?? profile.supportsStreaming,
       credentialConfigured: profile.credentialConfigured === true,
       requiresConfig: profile.credentialConfigured !== true,
       configReason: profile.credentialConfigured === true ? "" : "connection_required",

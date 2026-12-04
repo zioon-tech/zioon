@@ -227,7 +227,7 @@ export function scheduleConversationViewportFollow(
   } = {}
 ) {
   const current = getViewportState(view, { sessionId, state });
-  if (!current || (!current.followLatest && !once) || typeof reveal !== "function") {
+  if (!current || !current.followLatest || typeof reveal !== "function") {
     return false;
   }
   const normalizedCycleId = String(cycleId || current.cycleId || "");
@@ -238,7 +238,7 @@ export function scheduleConversationViewportFollow(
   ) {
     return false;
   }
-  // A completion input reveal takes priority over queued card/token follows.
+  // A one-shot completion reveal has priority, but still obeys follow state.
   if (current.pending?.once && !once) return true;
 
   current.pending = {
@@ -256,7 +256,7 @@ export function scheduleConversationViewportFollow(
     current.pending = null;
     if (
       !pending
-      || (!current.followLatest && !pending.once)
+      || !current.followLatest
       || pending.epoch !== current.epoch
       || (
         pending.initial

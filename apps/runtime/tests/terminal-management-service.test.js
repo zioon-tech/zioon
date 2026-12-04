@@ -29,8 +29,8 @@ describe("Runtime terminal management service", () => {
     }
     const requests = [];
     const invoke = broker.invoke.bind(broker);
-    broker.invoke = (input, signal) => {
-      const result = invoke(input, signal);
+    broker.invoke = (input, signal, options) => {
+      const result = invoke(input, signal, options);
       requests.push(input);
       if (hangServer && input.target?.nodeId === "node:server") return result;
       queueMicrotask(async () => {
@@ -57,6 +57,41 @@ describe("Runtime terminal management service", () => {
       service: createTerminalManagementService({ nodeBroker: broker, inventoryTimeoutMs: 100 })
     };
   }
+
+  it("does not enumerate old Connectors for account inventory after ADC cutover", async () => {
+    const { broker, service, requests } = multiNodeService();
+    const adc = { enabled: true, inventory: vi.fn(async () => ({
+      sessions: [], machines: [{ id: "adc-machine:a", provider: "adc" }], nodes: []
+    })) };
+    service.setAdcWorkspace(adc);
+    try {
+      const inventory = await service.listInventory({ runContext: { principal: { kind: "account" } } });
+      expect(inventory.machines).toEqual([{ id: "adc-machine:a", provider: "adc" }]);
+      expect(requests).toEqual([]);
+      await expect(service.createSession({
+        payload: { node_id: "node:server", type: "local" }, runContext: { principal: { kind: "account" } }
+      })).rejects.toMatchObject({ statusCode: 409, code: "legacy_terminal_creation_retired" });
+      expect(requests).toEqual([]);
+    } finally { broker.close(); }
+  });
+
+  it("retains managed cloud terminals alongside ADC and routes their creation unchanged", async () => {
+    const cloud = { sessions: [{ id: "cloud-terminal" }],
+      machines: [{ id: "cloud-machine", managed: true }], nodes: [{ nodeId: "managed:cloud" }] };
+    const managedSandbox = {
+      isManagedNode: id => id === "managed:cloud",
+      listInventory: vi.fn(async () => cloud),
+      createSession: vi.fn(async () => ({ id: "cloud-new" }))
+    };
+    const fetchImpl = vi.fn();
+    const service = createTerminalManagementService({ managedSandbox, fetchImpl });
+    service.setAdcWorkspace({ enabled: true, inventory: async () => ({ sessions: [], machines: [], nodes: [] }) });
+    const runContext = { principal: { kind: "account" } };
+    expect(await service.listInventory({ runContext })).toEqual(cloud);
+    await expect(service.createSession({ payload: { node_id: "managed:cloud" }, runContext }))
+      .resolves.toEqual({ id: "cloud-new" });
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
 
   it("aggregates duplicate native IDs as distinct global sessions", async () => {
     const { broker, service } = multiNodeService();

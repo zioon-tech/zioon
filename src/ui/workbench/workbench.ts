@@ -5,6 +5,7 @@ import { applyInspectorMarkdownCommentRanges, createInspectorMarkdownPreviewView
 import { createSelectionToolbarButton, createSelectionToolbarItemsContainer } from "../../editor/extensions/selection-toolbar";
 import { currentAccountSession } from "../../../packages/account-ui/src/client";
 import { reconcileKeyedElements } from "../keyed-elements";
+import { needsTopLevelDocument, openTopLevelDocument } from "./document-navigation.mjs";
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, className?: string): HTMLElementTagNameMap[K] {
   const node = document.createElement(tag);
@@ -29,6 +30,7 @@ type InspectorBrowserChoice = {
 const INSPECTOR_RECENT_PAGES_KEY = "zion.inspector.recentPages";
 const INSPECTOR_RECENT_PAGES_LIMIT = 24;
 const ACTIVITY_BAR_WIDTH = 60;
+const AUXILIARY_RAIL_WIDTH = 40;
 
 function normalizeInspectorBrowserInput(value: string): string {
   const raw = String(value || "").trim();
@@ -58,6 +60,7 @@ function inspectorTitleForUrl(url: string): string {
     return url;
   }
 }
+
 
 function readInspectorRecentPages(): InspectorRecentPage[] {
   try {
@@ -542,6 +545,7 @@ export function initWorkbench(host: HTMLElement): {
     overlayMaskEl.style.left = !isMobile && isCompactOverlay
       ? "calc(var(--activitybar-w, 0px) + var(--sidebar-w, 0px))"
       : "0px";
+    overlayMaskEl.style.right = !isMobile && isCompactOverlay ? `${AUXILIARY_RAIL_WIDTH}px` : "0px";
     overlayMaskEl.style.bottom = isMobile
       ? "calc(var(--mobilebar-h, 0px) + var(--safe-bottom, 0px))"
       : "0px";
@@ -610,7 +614,7 @@ export function initWorkbench(host: HTMLElement): {
       && auxiliaryBarRuntime.getViews().length > 0;
     const inspectorMaxWidth = hasAuxiliaryBar
       ? Math.max(180, editorWidth - auxWidth)
-      : Math.max(260, Math.round(editorWidth * 0.72));
+      : Math.max(0, Math.min(editorWidth - AUXILIARY_RAIL_WIDTH, Math.max(260, Math.round(editorWidth * 0.72))));
     return {
       auxWidth,
       inspectorWidth: Math.min(inspectorPreferredWidth, inspectorMaxWidth)
@@ -624,26 +628,26 @@ export function initWorkbench(host: HTMLElement): {
       ? sideBarRuntime.getWidth()
       : 0;
     const editorWidth = Math.max(0, rootWidth - activityWidth - sidebarWidth);
-      const panelBudget = Math.max(0, editorWidth - EDITOR_MIN_WIDTH);
+      const panelBudget = Math.max(AUXILIARY_RAIL_WIDTH, editorWidth - EDITOR_MIN_WIDTH);
     const requestedAuxWidth = auxiliaryBarRuntime.getWidth();
     const requestedInspectorWidth = inspectorRuntime.getWidth();
-      let auxWidth = xVisible ? requestedAuxWidth : 0;
+      let auxWidth = xVisible ? requestedAuxWidth : AUXILIARY_RAIL_WIDTH;
       let inspectorWidth = inspectorVisible ? requestedInspectorWidth : 0;
     if (xVisible && inspectorVisible && auxWidth + inspectorWidth > panelBudget) {
       // Keep the main editor wide enough for one complete panel first. When
       // space is tight, Inspector yields before Auxiliary bar; Auxiliary bar
       // only shrinks once Inspector would become unusably narrow.
-      const inspectorFloor = Math.min(280, panelBudget);
+      const inspectorFloor = Math.min(280, panelBudget - AUXILIARY_RAIL_WIDTH);
       if (panelBudget - auxWidth >= inspectorFloor) {
         inspectorWidth = Math.max(0, panelBudget - auxWidth);
       } else {
-        auxWidth = Math.max(0, Math.min(auxWidth, panelBudget - inspectorFloor));
+        auxWidth = Math.max(AUXILIARY_RAIL_WIDTH, Math.min(auxWidth, panelBudget - inspectorFloor));
         inspectorWidth = Math.max(0, panelBudget - auxWidth);
       }
     } else if (xVisible && auxWidth > panelBudget) {
-      auxWidth = Math.max(0, panelBudget);
-    } else if (inspectorVisible && inspectorWidth > panelBudget) {
-      inspectorWidth = Math.max(0, panelBudget);
+      auxWidth = panelBudget;
+    } else if (inspectorVisible && inspectorWidth + auxWidth > panelBudget) {
+      inspectorWidth = Math.max(0, panelBudget - auxWidth);
     }
     return { auxWidth, inspectorWidth };
   };
@@ -660,7 +664,7 @@ export function initWorkbench(host: HTMLElement): {
     const w = sideBarRuntime.getWidth();
     const xw = auxiliaryBarRuntime.getWidth();
     const inspectorWidth = inspectorRuntime.getWidth();
-      const requestedSidePanelWidth = (xVisible ? xw : 0) + (inspectorVisible ? inspectorWidth : 0);
+      const requestedSidePanelWidth = (xVisible ? xw : AUXILIARY_RAIL_WIDTH) + (inspectorVisible ? inspectorWidth : 0);
       const sidebarBudget = Math.max(
         0,
         root.getBoundingClientRect().width - (aVisible ? ACTIVITY_BAR_WIDTH : 0) - w - EDITOR_MIN_WIDTH
@@ -720,7 +724,7 @@ export function initWorkbench(host: HTMLElement): {
       root.style.setProperty("--sidebar-w", sVisible ? `${w}px` : "0px");
       root.style.setProperty(
         "--auxbar-w",
-        !isCompactOverlay && xVisible ? `${desktopPanels?.auxWidth ?? xw}px` : "0px"
+        !isCompactOverlay ? `${desktopPanels?.auxWidth ?? xw}px` : `${AUXILIARY_RAIL_WIDTH}px`
       );
       root.style.setProperty(
         "--inspector-w",
@@ -750,15 +754,15 @@ export function initWorkbench(host: HTMLElement): {
         "--auxbar-overlay-offset",
         isCompactOverlay && xVisible
           ? `${mediumOverlay?.auxWidth ?? xw}px`
-          : "0px"
+          : `${AUXILIARY_RAIL_WIDTH}px`
       );
       activityBarEl.style.visibility = aVisible ? "visible" : "hidden";
       activityBarEl.style.pointerEvents = aVisible ? "auto" : "none";
     }
     sideBarEl.style.visibility = sVisible ? "visible" : "hidden";
     sideBarEl.style.pointerEvents = sVisible ? "auto" : "none";
-    auxiliaryBarEl.style.visibility = xVisible ? "visible" : "hidden";
-    auxiliaryBarEl.style.pointerEvents = xVisible ? "auto" : "none";
+    auxiliaryBarEl.style.visibility = !isMobile || xVisible ? "visible" : "hidden";
+    auxiliaryBarEl.style.pointerEvents = !isMobile || xVisible ? "auto" : "none";
     inspectorEl.style.visibility = inspectorVisible ? "visible" : "hidden";
     inspectorEl.style.pointerEvents = inspectorVisible ? "auto" : "none";
       root.classList.toggle(
@@ -817,9 +821,9 @@ export function initWorkbench(host: HTMLElement): {
     if (isMobile) return 0;
     try {
       const hasAux = auxiliaryBarRuntime.isVisible() && auxiliaryBarRuntime.getViews().length > 0;
-      return hasAux ? getOverlayAuxWidthPx(false) : 0;
+      return hasAux ? getOverlayAuxWidthPx(false) : AUXILIARY_RAIL_WIDTH;
     } catch {
-      return 0;
+      return AUXILIARY_RAIL_WIDTH;
     }
   };
 
@@ -1067,6 +1071,12 @@ export function initWorkbench(host: HTMLElement): {
   auxRail.setAttribute("aria-label", "辅助栏视图");
   auxRail.setAttribute("aria-orientation", "vertical");
   const auxResizer = el("div", "zion-auxbar-resizer");
+  type AuxiliaryRailEntry = {
+    element: HTMLButtonElement;
+    icon: HTMLSpanElement;
+    iconValue?: string;
+  };
+  const auxRailEntries = new Map<string, AuxiliaryRailEntry>();
 
   auxiliaryBarEl.appendChild(auxHeader);
   auxiliaryBarEl.appendChild(auxContent);
@@ -1253,7 +1263,8 @@ export function initWorkbench(host: HTMLElement): {
       }
     } catch {}
     const visible = auxiliaryBarRuntime.isVisible() && views.length > 0 && !auxiliaryBarRuntime.isAwaitingStartupView();
-    if (isCompactOverlay) {
+    auxiliaryBarEl.classList.toggle("is-content-collapsed", !visible);
+    if (isCompactOverlay && (isMobile || visible)) {
       auxiliaryBarEl.style.position = "absolute";
       auxiliaryBarEl.style.left = "";
       auxiliaryBarEl.style.right = "0";
@@ -1271,14 +1282,64 @@ export function initWorkbench(host: HTMLElement): {
       auxiliaryBarEl.style.bottom = "";
       auxiliaryBarEl.style.width = "";
       auxiliaryBarEl.style.maxWidth = "";
-      auxiliaryBarEl.style.zIndex = "";
+      auxiliaryBarEl.style.zIndex = isCompactOverlay ? "70" : "";
       auxiliaryBarEl.style.boxShadow = "";
+    }
+    const activeViewId = auxiliaryBarRuntime.getActiveViewId();
+    const nextId = activeViewId && views.some(view => view.id === activeViewId) ? activeViewId : views[0]?.id ?? null;
+    reconcileKeyedElements({
+      container: auxRail,
+      items: views,
+      entries: auxRailEntries,
+      getKey: view => view.id,
+      create: (_view, id): AuxiliaryRailEntry => {
+        const item = el("button", "zion-auxbar-rail-item") as HTMLButtonElement;
+        item.type = "button";
+        item.setAttribute("role", "tab");
+        item.dataset.viewId = id;
+        const icon = el("span", "zion-auxbar-rail-icon");
+        icon.setAttribute("aria-hidden", "true");
+        item.append(icon);
+        item.onclick = () => {
+          if (auxiliaryBarRuntime.isVisible() && auxiliaryBarRuntime.getActiveViewId() === id) {
+            auxiliaryBarRuntime.hide();
+          } else {
+            auxiliaryBarRuntime.activateView(id);
+          }
+        };
+        installReorderableTab(
+          item,
+          auxRail,
+          id,
+          (ids) => auxiliaryBarRuntime.setViewOrder(ids),
+          "vertical"
+        );
+        return { element: item, icon };
+      },
+      update: (entry, view) => {
+        const title = translatedTitle(view);
+        const selected = visible && view.id === nextId;
+        entry.element.title = title;
+        entry.element.setAttribute("aria-label", title);
+        entry.element.setAttribute("aria-selected", String(selected));
+        entry.element.classList.toggle("is-active", selected);
+        const iconValue = String(view.icon || "$(layout-sidebar-right)");
+        if (entry.iconValue !== iconValue) {
+          appendIconAndLabel(entry.icon, iconValue, "");
+          entry.iconValue = iconValue;
+        }
+      }
+    });
+    const activeRailItem = auxRail.querySelector<HTMLElement>(".zion-auxbar-rail-item.is-active");
+    if (activeRailItem) {
+      requestAnimationFrame(() => {
+        try { activeRailItem.scrollIntoView({ block: "nearest", inline: "nearest" }); } catch {}
+      });
     }
     if (!visible) {
       const previousId = auxMountedViewId;
       const generation = ++auxMountGeneration;
       auxMountedViewId = null;
-      auxRail.innerHTML = "";
       try {
         for (const rec of auxKeepContainers.values()) rec.container.style.display = "none";
       } catch {}
@@ -1289,9 +1350,6 @@ export function initWorkbench(host: HTMLElement): {
       return;
     }
 
-    const activeViewId = auxiliaryBarRuntime.getActiveViewId();
-
-    const nextId = activeViewId && auxiliaryBarRuntime.getView(activeViewId) ? activeViewId : views[0]?.id ?? null;
     if (nextId !== activeViewId && nextId) {
       auxiliaryBarRuntime.activateView(nextId);
     }
@@ -1330,42 +1388,6 @@ export function initWorkbench(host: HTMLElement): {
       pluginActions.appendChild(btn);
     }
     auxActions.insertBefore(pluginActions, auxActions.firstChild);
-
-    auxRail.innerHTML = "";
-    for (const view of views) {
-      const item = el("button", "zion-auxbar-rail-item") as HTMLButtonElement;
-      item.type = "button";
-      item.setAttribute("role", "tab");
-      const title = translatedTitle(view);
-      item.title = title;
-      item.setAttribute("aria-label", title);
-      item.setAttribute("aria-selected", String(view.id === nextId));
-      item.dataset.viewId = view.id;
-      const icon = el("span", "zion-auxbar-rail-icon");
-      appendIconAndLabel(icon, String(view.icon || "$(layout-sidebar-right)"), "");
-      const label = el("span", "zion-auxbar-rail-label");
-      label.textContent = title;
-      item.append(icon, label);
-      if (view.id === nextId) item.classList.add("is-active");
-      item.onclick = () => auxiliaryBarRuntime.activateView(view.id);
-      installReorderableTab(
-        item,
-        auxRail,
-        view.id,
-        (ids) => auxiliaryBarRuntime.setViewOrder(ids),
-        "vertical"
-      );
-      auxRail.appendChild(item);
-    }
-    const activeRailItem = nextId
-      ? Array.from(auxRail.querySelectorAll<HTMLElement>(".zion-auxbar-rail-item"))
-          .find(item => item.dataset.viewId === nextId) || null
-      : null;
-    if (activeRailItem) {
-      requestAnimationFrame(() => {
-        try { activeRailItem.scrollIntoView({ block: "nearest", inline: "nearest" }); } catch {}
-      });
-    }
 
     if (views.length === 0) {
       if (!auxContent.contains(auxEmpty)) {
@@ -1607,6 +1629,7 @@ export function initWorkbench(host: HTMLElement): {
     if (!url) return false;
     const title = inspectorTitleForUrl(url);
     rememberInspectorRecentPage(url, title);
+    if (openTopLevelDocument(url)) return true;
     const target = targetId ? inspectorRuntime.getItems().find((candidate) => candidate.id === targetId) : null;
     if (target && isInspectorBrowserItem(target)) {
       inspectorRuntime.update(target.id, {
@@ -1869,6 +1892,7 @@ export function initWorkbench(host: HTMLElement): {
   };
   const resetInspectorContent = (items: any[]) => {
     const activeIds = new Set(items.map((candidate) => candidate.id));
+    for (const id of inspectorBrowserHistory.keys()) if (!activeIds.has(id)) inspectorBrowserHistory.delete(id);
     for (const [id, cached] of Array.from(inspectorBrowserStages.entries())) {
       if (!activeIds.has(id)) {
         cached.stage.remove();
@@ -2070,16 +2094,18 @@ export function initWorkbench(host: HTMLElement): {
               ? "saved"
               : "";
     };
-    setInspectorStatus();
+    setInspectorStatus(item.status);
       inspectorToolbarPath.replaceChildren();
       inspectorToolbarPath.textContent = item.url || item.displayPath || item.path || item.title;
       inspectorToolbarPath.title = inspectorToolbarPath.textContent;
     inspectorFileIcon.textContent = "";
     setCodiconOnly(inspectorFileIcon, getInspectorFileIcon(item));
     for (const action of item.actions || []) {
-      inspectorToolbarMenu.appendChild(createInspectorMenuAction(action.icon || "play", action.title, () => {
+      const button = (action.primary ? createInspectorAction : createInspectorMenuAction)(action.icon || "play", action.title, () => {
         void Promise.resolve(action.run(item)).catch(() => {});
-      }));
+      });
+      button.disabled = !!action.disabled;
+      (action.primary ? inspectorToolbarActions : inspectorToolbarMenu).appendChild(button);
     }
     updateInspectorToolbarMenuState();
     for (const tab of items) {
@@ -2174,6 +2200,10 @@ export function initWorkbench(host: HTMLElement): {
       const navigate = (url: string, mode: "push" | "history" = "push") => {
         const normalized = normalizeInspectorBrowserInput(url);
         if (!normalized) return;
+        if (mode === "push" && openTopLevelDocument(normalized)) {
+          rememberInspectorRecentPage(normalized);
+          return;
+        }
         if (mode === "push") {
           history!.entries = history!.entries.slice(0, history!.index + 1);
           if (history!.entries[history!.entries.length - 1] !== normalized) history!.entries.push(normalized);
@@ -2194,9 +2224,6 @@ export function initWorkbench(host: HTMLElement): {
       inspectorToolbarPath.replaceChildren(address);
       inspectorToolbarPath.title = currentUrl;
       inspectorToolbarPath.classList.add("is-browser-address");
-      inspectorToolbarActions.appendChild(createInspectorAction("search", "打开或搜索", () => {
-        navigate(address.value);
-      }));
       const back = createInspectorAction("arrow-left", "后退", () => {
         if (history!.index <= 0) return;
         history!.index -= 1;
@@ -2209,6 +2236,14 @@ export function initWorkbench(host: HTMLElement): {
       });
       if (history.index > 0) inspectorToolbarActions.appendChild(back);
       if (history.index < history.entries.length - 1) inspectorToolbarActions.appendChild(forward);
+      if (needsTopLevelDocument(currentUrl)) {
+        inspectorContent.classList.add("is-empty");
+        renderInspectorState("external-link", "飞书文档", "在浏览器中打开原文档，即可登录并继续阅读。");
+        const link = el("a");
+        link.textContent = "在浏览器中打开"; link.href = currentUrl; link.target = "_blank"; link.rel = "noopener noreferrer";
+        inspectorContent.lastElementChild?.appendChild(link);
+        return;
+      }
       inspectorContent.classList.add("is-browser");
       let browserStage = inspectorBrowserStages.get(item.id);
       if (browserStage && browserStage.url !== currentUrl) {
@@ -2242,15 +2277,12 @@ export function initWorkbench(host: HTMLElement): {
           renderInspector(true);
           return;
         }
-        cached.iframe.src = "about:blank";
-        requestAnimationFrame(() => {
-          cached.iframe.src = cached.url;
-        });
+        cached.iframe.src = cached.url;
       }));
       inspectorToolbarActions.appendChild(createInspectorAction("external-link", "在外部浏览器打开", () => {
         try { window.open(currentUrl, "_blank", "noopener,noreferrer"); } catch {}
       }));
-      setInspectorStatus("受浏览器嵌入策略限制");
+      setInspectorStatus();
       return;
     }
     if (file.kind === "loading") {
@@ -2372,6 +2404,19 @@ export function initWorkbench(host: HTMLElement): {
               renderInspector(true);
               return;
             }
+            if (typeof file.prepareHtmlPreview === "function") {
+              setInspectorStatus("正在加载 HTML 资源");
+              void file.prepareHtmlPreview(content).then((previewContent: string) => {
+                const current = inspectorRuntime.getItems().find(current => current.id === item.id);
+                if (!current || current.file !== file) return;
+                inspectorHtmlPreview.add(item.id);
+                inspectorRuntime.update(item.id, { file: { ...file, previewContent } });
+              }).catch((error: Error) => {
+                setInspectorStatus("HTML 预览加载失败");
+                try { (window as any).showToast?.(error.message); } catch {}
+              });
+              return;
+            }
             if (!file.truncated || file.previewContent) {
               inspectorHtmlPreview.add(item.id);
               renderInspector(true);
@@ -2434,6 +2479,10 @@ export function initWorkbench(host: HTMLElement): {
         }
       if (previewing) {
         const article = renderInspectorMarkdown(inspectorContent, content);
+        if (typeof file.hydrateMarkdownPreview === "function")
+          void file.hydrateMarkdownPreview(article).catch((error: Error) => {
+            if (article.isConnected) setInspectorStatus(error.message || "Markdown 资源加载失败");
+          });
         const previewView = createInspectorMarkdownPreviewView(article, inspectorContent, content);
         const previewEditor = {
           panelId: "inspector",
@@ -2568,7 +2617,9 @@ export function initWorkbench(host: HTMLElement): {
           sourceText: view.state.doc.toString()
         }),
           onChange: item.editable && !file.truncated ? (nextContent) => {
-          setInspectorStatus("已修改");
+          item.onChange?.(nextContent);
+          setInspectorStatus(item.dirty === false ? "" : "已修改");
+          if (item.autoSave === false) return;
           if (inspectorSaveTimer) window.clearTimeout(inspectorSaveTimer);
           inspectorPendingSave = async () => {
             if (inspectorRuntime.getActiveItemId() === item.id) setInspectorStatus("保存中");
@@ -2605,7 +2656,7 @@ export function initWorkbench(host: HTMLElement): {
       return;
     }
     inspectorContent.classList.add("is-empty");
-    renderInspectorState("file", "暂不支持预览", "这个文件类型可以在主编辑区或对应的外部应用中打开。");
+    renderInspectorState("file", "暂不支持预览", file.message || "可从文件菜单下载后打开。");
   };
 
   const dispInspectorTextReveal = inspectorRuntime.setTextRevealHandler((itemId, options = {}) => {
@@ -2675,6 +2726,14 @@ export function initWorkbench(host: HTMLElement): {
     window.addEventListener("mouseup", stopInspectorResize);
   };
   inspectorEl.onkeydown = (event) => {
+    if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s") {
+      const item = inspectorRuntime.getActiveItem();
+      if (item?.autoSave === false && item.editable) {
+        event.preventDefault();
+        void Promise.resolve(item.onSave?.(inspectorTextView?.state.doc.toString() || "")).catch(() => {});
+        return;
+      }
+    }
     if (event.key === "Escape") {
       event.preventDefault();
       inspectorRuntime.hide();
@@ -3194,6 +3253,13 @@ export function initWorkbench(host: HTMLElement): {
         } else {
           btn.textContent = safeText(icon);
         }
+        const text = tr(a.textKey, safeText(a.text || ""));
+        if (text) {
+          const label = el("span", "zion-sidebar-action-label");
+          label.textContent = text;
+          btn.appendChild(label);
+          btn.classList.add("has-label");
+        }
         const syncActive = () => {
           if (a.active === undefined) {
             btn.classList.remove("is-active");
@@ -3338,7 +3404,10 @@ export function initWorkbench(host: HTMLElement): {
       }
       renderSideBar();
     });
-  const dispX = auxiliaryBarRuntime.onDidChange(() => renderAuxiliaryBar());
+  const dispX = auxiliaryBarRuntime.onDidChange(() => {
+    renderAuxiliaryBar();
+    if (responsiveRuntime.getCurrentMode() === "medium") renderBottomPanel();
+  });
   const dispInspector = inspectorRuntime.onDidChange(() => renderInspector());
   const dispB = bottomPanelRuntime.onDidChange(() => renderBottomPanel());
   let dispI18n: { dispose?: () => void } | null = null;
@@ -3354,6 +3423,7 @@ export function initWorkbench(host: HTMLElement): {
   } catch {}
   const onResize = () => {
     applyColumnWidths();
+    renderAuxiliaryBar();
     renderMobileBar();
     renderInspector();
     renderBottomPanel();

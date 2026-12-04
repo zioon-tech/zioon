@@ -23,6 +23,7 @@ export function normalizeHostBinding(value) {
   if (!value || !/^[a-f0-9]{64}$/.test(value.digest || "")) error("invalid_host_binding");
   return { accountId: id(value.accountId), listingId: id(value.listingId),
     epoch: id(value.epoch), digest: value.digest, config: value.config,
+    ...(value.authorityScope ? { authorityScope: id(value.authorityScope) } : {}),
     ...(value.resourceEpoch ? { resourceEpoch: id(value.resourceEpoch) } : {}) };
 }
 export function normalizeHostDescription(value) {

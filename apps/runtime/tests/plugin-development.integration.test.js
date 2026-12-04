@@ -13,11 +13,14 @@ import { createPluginDevelopmentHttpHandler } from "../src/plugin-development-ht
 import { createWorkbenchStateHttpHandler } from "../src/workbench-state-http-handler.mjs";
 import { createPluginDevelopmentClient } from "../../../packages/runtime-client/src/plugin-development.mjs";
 import { createMemoryArtifactStore } from "../src/marketplace/artifact-store.mjs";
+import { collectDevelopmentBuild } from "../../../packages/runtime-client/src/development-build.mjs";
 
 const execute = promisify(execFile);
 describe("account directory development through CLI and independent HTTP clients", () => {
   let db, workbench, server, baseUrl, alice, bob, directory, config, online = true;
   let sourceRevision = "first", sourceCode = "export const message = 'First successful build';";
+  const sourceNode = `adc:erb_${"a".repeat(32)}`;
+  let legacyRequests = 0;
   const tokens = new Map();
   beforeAll(async () => {
     db = await createPostgresTestDatabase("plugin_development");
@@ -32,7 +35,21 @@ describe("account directory development through CLI and independent HTTP clients
       publicBaseUrl: "https://workbench.test", oidc: { secureCookies: true }, servedSpaceId: "space:dev"
     });
     const handlers = [
-      createPluginDevelopmentHttpHandler({ store: workbench, artifactStore: createMemoryArtifactStore(), platformNodeIds: ["node:cloud-runtime"] }),
+      createPluginDevelopmentHttpHandler({ store: workbench, artifactStore: createMemoryArtifactStore(),
+        platformNodeIds: ["node:cloud-runtime"], adcAdapter: {
+          context: async () => ({ call: { target: { resourceBindingId: sourceNode.slice(4) } } }),
+          operation: async (nodeId) => {
+            expect(nodeId).toBe(sourceNode);
+            if (!online) throw Object.assign(new Error("Source offline"), { statusCode: 503 });
+            const build = await collectDevelopmentBuild(async path => {
+              if (path === "manifest.json") return JSON.stringify({ manifestVersion: 2, id: "dev.fixture",
+                name: "Fixture", version: "0.1.0", entries: { workbench: "./main.js" } });
+              if (path === "main.js") return sourceCode;
+              throw Object.assign(new Error("Source file missing"), { statusCode: 404 });
+            });
+            return { build, hash: sourceRevision };
+          }
+        } }),
       createWorkbenchStateHttpHandler({ store: workbench })
     ];
     server = createServer(async (req, res) => {
@@ -41,21 +58,8 @@ describe("account directory development through CLI and independent HTTP clients
         const url = new URL(req.url, "http://test");
         for (const handle of handlers) if (await handle(req, res, url)) return;
         if (url.pathname.startsWith("/v1/device-services/plugin-service/")) {
-          if (!online) { res.writeHead(503); res.end(JSON.stringify({ error: "Source Node offline" })); return; }
-          expect(url.searchParams.get("node_id")).toBe("node:mac");
-          if (url.pathname.endsWith("/main.js")) {
-            res.writeHead(200); res.end(sourceCode); return;
-          }
-          if (url.pathname.endsWith("/missing.js")) {
-            res.writeHead(404); res.end("Not found"); return;
-          }
-          const result = url.pathname.endsWith("/start")
-            ? { success: true, data: { devId: "dev-source", dir: "/tmp/fixture", baseUrl: "/plugins/dev/dev-source" } }
-            : url.pathname.endsWith("/list")
-              ? { success: true, data: { sessions: [{ devId: "dev-source", active: true, dirExists: true }] } }
-              : url.pathname.endsWith("/__revision") ? { revision: sourceRevision }
-                : { manifestVersion: 2, id: "dev.fixture", name: "Fixture", version: "0.1.0", entries: { workbench: "./main.js" } };
-          res.writeHead(200, { "content-type": "application/json" }); res.end(JSON.stringify(result)); return;
+          legacyRequests++;
+          res.writeHead(410); res.end(JSON.stringify({ error: "Legacy Plugin Host retired" })); return;
         }
         res.writeHead(404); res.end(JSON.stringify({ error: "not found" }));
       } catch (error) {
@@ -91,16 +95,16 @@ describe("account directory development through CLI and independent HTTP clients
   };
 
   it("registers through the CLI, discovers from a fresh client, and retains metadata while offline", async () => {
-    const started = await cli("start", "/tmp/fixture", "--node", "node:mac");
+    const started = await cli("start", "/tmp/fixture", "--node", sourceNode);
     expect(started.registration).toBe("account");
     expect(started.buildStatus).toBe("available");
-    expect((await client(alice).snapshot()).entries[0]).toMatchObject({ pluginId: "dev.fixture", nodeId: "node:mac" });
-    expect((await cli("list")).entries[0].status).toBe("online");
+    expect((await client(alice).snapshot()).entries[0]).toMatchObject({ pluginId: "dev.fixture", nodeId: sourceNode });
+    expect((await cli("list")).entries[0].status).toBe("adc-workspace");
     online = false;
-    expect((await client(alice).list()).entries[0].status).toBe("offline");
+    expect((await client(alice).list()).entries[0].status).toBe("adc-workspace");
     expect((await client(alice).snapshot()).entries).toHaveLength(1);
     online = true;
-    expect((await client(alice).list()).entries[0].status).toBe("online");
+    expect((await client(alice).list()).entries[0].status).toBe("adc-workspace");
   });
 
   it("serves immutable successful builds to a fresh client while the Node is offline, fences competing builds and preserves failures", async () => {
@@ -166,5 +170,26 @@ describe("account directory development through CLI and independent HTTP clients
     await cli("stop", "dev.fixture");
     expect((await client(alice).snapshot()).entries).toEqual([]);
     online = true;
+  });
+  it("retains legacy builds and explains migration without contacting or stopping the old host", async () => {
+    const api = client(alice), before = await api.snapshot();
+    await call(alice, "/v1/workbench-state/plugin-development", "PUT", {
+      expectedRevision: before.revision, record: { pluginId: "legacy.ui", name: "Legacy",
+        version: "1.0.0", nodeId: "node:retired", devId: "dev-retired", directory: "/tmp/legacy" }
+    });
+    const registered = await api.snapshot();
+    await call(alice, "/v1/workbench-state/plugin-development/legacy.ui/builds", "PUT", {
+      expectedRevision: registered.revision, generation: 1,
+      build: { schemaVersion: 1, manifest: { manifestVersion: 2, id: "legacy.ui", name: "Legacy",
+        version: "1.0.0", entries: { workbench: "./ui.js" } }, files: { "ui.js": "export const retained = true;" } }
+    });
+    const entry = (await api.list()).entries[0];
+    expect(entry).toMatchObject({ status: "migration-required", buildStatus: "available" });
+    await expect(api.publish(entry.pluginId)).rejects.toMatchObject({ code: "development_migration_required" });
+    await expect(api.start("/tmp/legacy", "node:retired")).rejects.toMatchObject({ code: "development_migration_required" });
+    expect((await api.snapshot()).entries[0].build.digest).toBe(entry.build.digest);
+    const stopped = await api.stop(entry.pluginId, { stopSource: true });
+    expect(stopped.sourceStopped).toBe(false);
+    expect(legacyRequests).toBe(0);
   });
 });

@@ -3,8 +3,7 @@ import { readWorkbenchRuntimeConfig } from "./workbench-runtime-config";
 
 const RUNTIME_HOSTED_LOCAL_PLUGIN_IDS = new Set([
   "dev.fs-manager",
-  "dev.identity",
-  "dev.service-baseurl"
+  "dev.identity"
 ]);
 
 function pluginOrigin(plugin: PluginInfo): string {
@@ -60,6 +59,9 @@ export function runtimeHostedPluginActivationAllowed(
   if (origin === "builtin") {
     return !RUNTIME_HOSTED_LOCAL_PLUGIN_IDS.has(pluginId);
   }
+  if (origin === "account") {
+    return isBrowserInstalledZipPlugin(plugin);
+  }
   if (
     origin !== "dev"
     && !(origin === "external" && RUNTIME_HOSTED_LOCAL_PLUGIN_IDS.has(pluginId))
@@ -71,7 +73,9 @@ export function runtimeHostedPluginActivationAllowed(
     const url = new URL(path, globalThis.location?.href);
     const runtimeOrigin = new URL(readWorkbenchRuntimeConfig().baseUrl, globalThis.location?.href).origin;
     return (url.origin === runtimeOrigin || url.origin === globalThis.location?.origin)
-      && url.pathname.startsWith("/v1/device-services/plugin-service/");
+      && (url.pathname.startsWith("/v1/device-services/plugin-service/")
+        || (origin === "dev" && !!plugin.sourceNodeId && url.pathname === `/v1/workbench-state/plugin-development/${encodeURIComponent(pluginId)}/builds/${url.pathname.split("/").pop()}`
+          && /^[a-f0-9]{64}$/.test(url.pathname.split("/").pop() || "")));
   } catch {
     return false;
   }

@@ -136,42 +136,8 @@ export class HttpPluginInstaller {
   }
 
   /**
-   * 从插件服务安装插件
-   */
-  async installFromService(
-    pluginId: string,
-    options: Partial<PluginInstallOptions> = {}
-  ): Promise<PluginInstallResult> {
-    try {
-      console.log(`[HttpPluginInstaller] 从服务安装插件: ${pluginId}`);
-
-      // 构建插件下载URL
-      const downloadUrl = `${this.options.baseUrl}/plugins/${pluginId}/download`;
-      
-      // 使用URL安装
-      return await this.installFromUrl(downloadUrl, options);
-
-    } catch (error) {
-      console.error(`[HttpPluginInstaller] 从服务安装插件失败: ${pluginId}`, error);
-      
-      const pluginError: PluginError = {
-        type: 'load_failed',
-        message: error instanceof Error ? error.message : '未知错误',
-        stack: error instanceof Error ? error.stack : undefined,
-        timestamp: Date.now()
-      };
-
-      return {
-        success: false,
-        error: pluginError,
-        warnings: []
-      };
-    }
-  }
-
-  /**
    * 开发模式：直接从本地开发目录拉取 manifest.json 并构建 PluginInfo（无需ZIP）
-   * baseUrl 形如 http://127.0.0.1:8765/plugins/dev/{devId}
+   * baseUrl 为账号服务中的不可变构建或发布包文件地址
    */
   async installFromDevBase(
     baseUrl: string,
@@ -201,7 +167,8 @@ export class HttpPluginInstaller {
       if (!res.ok) {
         throw new Error(`读取开发清单失败: ${res.status} ${res.statusText}`);
       }
-      const manifest = await res.json() as PluginManifest;
+      const rawManifest = await res.json();
+      const manifest = (rawManifest.zion ? rawManifest : { ...rawManifest, zion: rawManifest }) as PluginManifest;
       const contract = normalizePluginManifest(manifest);
       const entries = { ...contract.entries };
       const sources: Record<string, string> = {};
@@ -248,6 +215,18 @@ export class HttpPluginInstaller {
       for (const style of manifest.zion?.contributes?.styles || []) {
         styleContents[String(style).replace(/^\.\//, '')] = await readSource(relativeEntry(style));
       }
+      const skillContents: Record<string, string> = {};
+      const skillFiles: Record<string, Record<string, string>> = {};
+      for (const declared of manifest.zion?.contributes?.skills || []) {
+        const directory = normalizePluginModulePath(String(declared).replace(/\/+$/, ''));
+        const paths = Array.isArray(rawManifest.packagedFiles)
+          ? rawManifest.packagedFiles.filter((path: string) => typeof path === 'string' && path.startsWith(`${directory}/`))
+          : [`${directory}/SKILL.md`];
+        if (paths.length > 64) throw new Error('技能包文件超过 64 个');
+        const files: Record<string, string> = {};
+        for (const path of paths) files[path.slice(directory.length + 1)] = await readSource(relativeEntry(path));
+        if (files['SKILL.md']) { skillContents[directory] = files['SKILL.md']; skillFiles[directory] = files; }
+      }
       const projectedContract: NormalizedPluginManifest = {
         ...contract,
         entries
@@ -286,6 +265,7 @@ export class HttpPluginInstaller {
         scriptContents: sources,
         scriptBlobUrls: Object.fromEntries(moduleUrls),
         styleContents,
+        ...(Object.keys(skillContents).length ? { skillContents, skillFiles } : {}),
         contract: projectedContract
       };
 
@@ -352,213 +332,6 @@ export class HttpPluginInstaller {
   private isSameCachedPlugin(cached: PluginInfo, incoming: PluginInfo): boolean {
     return cached.version === incoming.version
       && this.pluginScriptSignature(cached) === this.pluginScriptSignature(incoming);
-  }
-
-  /**
-   * 搜索插件
-   */
-  async searchPlugins(query: string, limit: number = 50): Promise<{
-    success: boolean;
-    data: Array<{
-      id: string;
-      name: string;
-      version: string;
-      description?: string;
-      author?: string;
-      downloads: number;
-      size: number;
-    }>;
-    error?: PluginError;
-  }> {
-    try {
-      console.log(`[HttpPluginInstaller] 搜索插件: ${query}`);
-
-      const searchUrl = `${this.options.baseUrl}/plugins/search?query=${encodeURIComponent(query)}&limit=${limit}`;
-      
-      const response = await fetch(searchUrl, {
-        method: 'GET',
-        headers: {
-          'Accept': 'application/json'
-        },
-        signal: AbortSignal.timeout(this.options.timeout)
-      });
-
-      if (!response.ok) {
-        throw new Error(`搜索失败: ${response.status} ${response.statusText}`);
-      }
-
-      const result = await response.json();
-      
-      if (!result.success) {
-        throw new Error(result.message || '搜索失败');
-      }
-
-      // 转换数据格式
-      const plugins = result.data.map((plugin: any) => ({
-        id: plugin.id,
-        name: plugin.metadata?.name || plugin.id,
-        version: plugin.metadata?.version || '1.0.0',
-        description: plugin.metadata?.description,
-        author: plugin.metadata?.author,
-        downloads: plugin.download_count || 0,
-        size: plugin.file_size || 0
-      }));
-
-      return {
-        success: true,
-        data: plugins
-      };
-
-    } catch (error) {
-      console.error(`[HttpPluginInstaller] 搜索插件失败: ${query}`, error);
-      
-      const pluginError: PluginError = {
-        type: 'runtime_error',
-        message: error instanceof Error ? error.message : '未知错误',
-        stack: error instanceof Error ? error.stack : undefined,
-        timestamp: Date.now()
-      };
-
-      return {
-        success: false,
-        data: [],
-        error: pluginError
-      };
-    }
-  }
-
-  /**
-   * 获取插件列表
-   */
-  async listPlugins(limit: number = 100, offset: number = 0): Promise<{
-    success: boolean;
-    data: Array<{
-      id: string;
-      name: string;
-      version: string;
-      description?: string;
-      author?: string;
-      downloads: number;
-      size: number;
-    }>;
-    total: number;
-    error?: PluginError;
-  }> {
-    try {
-      console.log(`[HttpPluginInstaller] 获取插件列表`);
-
-      const listUrl = `${this.options.baseUrl}/plugins?limit=${limit}&offset=${offset}`;
-      
-      const response = await fetch(listUrl, {
-        method: 'GET',
-        headers: {
-          'Accept': 'application/json'
-        },
-        signal: AbortSignal.timeout(this.options.timeout)
-      });
-
-      if (!response.ok) {
-        throw new Error(`获取列表失败: ${response.status} ${response.statusText}`);
-      }
-
-      const result = await response.json();
-      
-      if (!result.success) {
-        throw new Error(result.message || '获取列表失败');
-      }
-
-      // 转换数据格式
-      const plugins = result.data.map((plugin: any) => ({
-        id: plugin.id,
-        name: plugin.metadata?.name || plugin.id,
-        version: plugin.metadata?.version || '1.0.0',
-        description: plugin.metadata?.description,
-        author: plugin.metadata?.author,
-        downloads: plugin.download_count || 0,
-        size: plugin.file_size || 0
-      }));
-
-      return {
-        success: true,
-        data: plugins,
-        total: result.total || plugins.length
-      };
-
-    } catch (error) {
-      console.error(`[HttpPluginInstaller] 获取插件列表失败`, error);
-      
-      const pluginError: PluginError = {
-        type: 'runtime_error',
-        message: error instanceof Error ? error.message : '未知错误',
-        stack: error instanceof Error ? error.stack : undefined,
-        timestamp: Date.now()
-      };
-
-      return {
-        success: false,
-        data: [],
-        total: 0,
-        error: pluginError
-      };
-    }
-  }
-
-  /**
-   * 获取插件统计信息
-   */
-  async getStats(): Promise<{
-    success: boolean;
-    data?: {
-      total_plugins: number;
-      total_downloads: number;
-      total_size_mb: number;
-      type_stats: Record<string, number>;
-    };
-    error?: PluginError;
-  }> {
-    try {
-      console.log(`[HttpPluginInstaller] 获取插件统计`);
-
-      const statsUrl = `${this.options.baseUrl}/plugins/stats`;
-      
-      const response = await fetch(statsUrl, {
-        method: 'GET',
-        headers: {
-          'Accept': 'application/json'
-        },
-        signal: AbortSignal.timeout(this.options.timeout)
-      });
-
-      if (!response.ok) {
-        throw new Error(`获取统计失败: ${response.status} ${response.statusText}`);
-      }
-
-      const result = await response.json();
-      
-      if (!result.success) {
-        throw new Error(result.message || '获取统计失败');
-      }
-
-      return {
-        success: true,
-        data: result.data
-      };
-
-    } catch (error) {
-      console.error(`[HttpPluginInstaller] 获取插件统计失败`, error);
-      
-      const pluginError: PluginError = {
-        type: 'runtime_error',
-        message: error instanceof Error ? error.message : '未知错误',
-        stack: error instanceof Error ? error.stack : undefined,
-        timestamp: Date.now()
-      };
-
-      return {
-        success: false,
-        error: pluginError
-      };
-    }
   }
 
   /**

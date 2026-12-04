@@ -127,6 +127,7 @@ export type WorkbenchRuntimeHealth = {
     toolNames?: string[];
   }>;
   runtimePluginFailures?: number;
+  externalizedBuiltinSync?: boolean;
   checkedAt: number;
   error?: string;
 };
@@ -183,6 +184,8 @@ export async function probeWorkbenchRuntime({
       schedulerWorker: payload.schedulerWorker === true,
       projectAutomationWorker: payload.projectAutomationWorker === true,
       engineId: payload.engineId ? String(payload.engineId) : undefined,
+      ...(typeof payload.externalizedBuiltinSync === "boolean"
+        ? { externalizedBuiltinSync: payload.externalizedBuiltinSync } : {}),
       runtimePlugins: Array.isArray(payload.runtimePlugins)
         ? payload.runtimePlugins.map((plugin: any) => ({
             id: String(plugin?.id || ""),

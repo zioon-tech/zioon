@@ -131,90 +131,26 @@ async function replaceDirectory(source, target) {
   }
 }
 
-// Local development has two consumers: Runtime's installed directory and the
-// Plugin Host's registered ZIP. Writing a ZIP alone does not update its catalog.
-export async function publishIdentityPluginArchive({
-  archivePath,
-  serviceBaseUrl,
-  fetchImpl = globalThis.fetch
-} = {}) {
-  const service = new URL(String(serviceBaseUrl || ""));
-  if (service.protocol !== "http:"
-    || !["127.0.0.1", "localhost", "[::1]"].includes(service.hostname)
-    || service.username || service.password || service.search || service.hash) {
-    throw new Error("Identity development publishing requires a loopback HTTP Plugin Host");
-  }
-  const base = service.href.replace(/\/+$/, "");
-  const bytes = await readFile(archivePath);
-  const zip = await JSZip.loadAsync(bytes);
-  const manifest = JSON.parse(await zip.file("manifest.json").async("string"));
-  const id = String(manifest.zion?.id || "");
-  const version = String(manifest.zion?.version || manifest.version || "");
-  if (id !== "dev.identity" || !version) {
-    throw new Error("Expected a versioned dev.identity plugin archive");
-  }
-  const hash = createHash("sha256").update(bytes).digest("hex");
-  const options = () => ({
-    cache: "no-store",
-    redirect: "error",
-    signal: AbortSignal.timeout(20_000)
-  });
-  const catalog = await fetchImpl(`${base}/plugins/${id}`, options());
-  let registered = catalog.ok ? (await catalog.json()).data : null;
-  if (!catalog.ok && catalog.status !== 404) {
-    throw new Error(`Plugin Host catalog HTTP ${catalog.status}`);
-  }
-  let uploaded = false;
-  if (registered?.file_hash !== hash || registered?.metadata?.version !== version) {
-    const form = new FormData();
-    form.set("file", new Blob([bytes], { type: "application/zip" }), `dev.identity-${version}.zip`);
-    form.set("metadata", JSON.stringify({
-      id,
-      name: manifest.zion.name || "Identity",
-      version,
-      description: manifest.description || ""
-    }));
-    const response = await fetchImpl(`${base}/plugins/upload`, {
-      ...options(),
-      method: "POST",
-      body: form
-    });
-    const result = await response.json();
-    if (!response.ok || result.success !== true) {
-      throw new Error(`Plugin Host registration failed: ${result.error || result.detail || response.status}`);
-    }
-    registered = result.metadata;
-    uploaded = true;
-  }
-  if (registered?.file_hash !== hash || registered?.metadata?.version !== version) {
-    throw new Error("Plugin Host registered a different Identity archive");
-  }
-  const download = await fetchImpl(`${base}/plugins/${id}/download`, options());
-  if (!download.ok) throw new Error(`Identity download HTTP ${download.status}`);
-  const downloadedHash = createHash("sha256")
-    .update(Buffer.from(await download.arrayBuffer()))
-    .digest("hex");
-  if (downloadedHash !== hash) {
-    throw new Error("Plugin Host download does not match the built Identity archive");
-  }
-  return { serviceBaseUrl: base, version, archiveSha256: hash, uploaded, downloadVerified: true };
+// Keep the old exported entry point fail-closed for scripts using this module.
+export async function publishIdentityPluginArchive() {
+  throw Object.assign(new Error(
+    "Plugin Host publishing has retired. Run npm run build to generate the application release, or import the ZIP from the Workbench plugin panel."
+  ), { code: "legacy_plugin_host_retired" });
 }
 
 export async function packageIdentityPlugin({
   installDirectory = join(homedir(), ".zion-next", "plugins", "dev.identity"),
   archiveDirectory = join(
     homedir(),
-    ".zion-local-tools",
-    "plugins",
+    ".zion-next",
+    "archives",
     "dev.identity"
   ),
   install = true,
   archive = true,
   publishServiceUrl = ""
 } = {}) {
-  if (publishServiceUrl && !archive) {
-    throw new Error("Publishing Identity requires archive output");
-  }
+  if (publishServiceUrl) await publishIdentityPluginArchive();
   const manifestSource = JSON.parse(
     await readFile(join(IDENTITY_SOURCE_ROOT, "manifest.json"), "utf8")
   );
@@ -282,17 +218,13 @@ export async function packageIdentityPlugin({
       archiveSha256 = createHash("sha256").update(bytes).digest("hex");
     }
 
-    const published = publishServiceUrl
-      ? await publishIdentityPluginArchive({ archivePath, serviceBaseUrl: publishServiceUrl })
-      : null;
     return {
       id: String(manifest.zion.id),
       version,
       source: relative(REPOSITORY_ROOT, IDENTITY_SOURCE_ROOT),
       installDirectory: installedAt,
       archivePath,
-      archiveSha256,
-      ...(published ? { published } : {})
+      archiveSha256
     };
   } finally {
     await rm(temporaryRoot, { recursive: true, force: true });
@@ -310,7 +242,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     archiveDirectory: readOption(
       args,
       "--archive-dir",
-      join(homedir(), ".zion-local-tools", "plugins", "dev.identity")
+      join(homedir(), ".zion-next", "archives", "dev.identity")
     ),
     install: !args.includes("--no-install"),
     archive: !args.includes("--no-archive"),

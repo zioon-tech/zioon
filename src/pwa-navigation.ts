@@ -8,5 +8,6 @@ export const WORKBENCH_NAVIGATION_FALLBACK_DENYLIST = [
   /^\/idp(?:\/|$)/,
   /^\/account\/login(?:[/?]|$)/,
   /^\/mobile(?:\/|$)/,
+  /^\/file-preview(?:\/|$)/,
   /^\/observability(?:\/|$)/
 ];

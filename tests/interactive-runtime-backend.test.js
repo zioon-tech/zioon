@@ -323,10 +323,6 @@ describe("interactive Runtime backend", () => {
         status: "active",
         contextProviderIds: ["dev.skills.available"]
       }, {
-        id: "dev.memory",
-        status: "active",
-        contextProviderIds: ["dev.memory.context"]
-      }, {
         id: "dev.identity",
         status: "failed",
         contextProviderIds: ["dev.identity.context"]
@@ -348,7 +344,6 @@ describe("interactive Runtime backend", () => {
 
     expect(runtimeBackedContributorIds(runtimeConnection)).toEqual([
       "dev.skills.standard",
-      "dev.memory.context",
       "dev.context-compression",
       "dev.terminal-manager.inventory",
       "dev.terminal-enhanced.context"
@@ -366,7 +361,6 @@ describe("interactive Runtime backend", () => {
     expect(calls[0].excluded).toEqual([
       "manual.skip",
       "dev.skills.standard",
-      "dev.memory.context",
       "dev.context-compression",
       "dev.terminal-manager.inventory",
       "dev.terminal-enhanced.context"
@@ -475,6 +469,30 @@ describe("interactive Runtime backend", () => {
       content: "user hello",
       requestSource: "comments",
       skipSessionPersistence: false
+    })).toEqual({
+      eligible: true,
+      reason: null,
+      toolNames: [],
+      unsupportedToolNames: []
+    });
+    expect(interactiveRuntimeEligibility({
+      messages: [{ role: "user", content: "read the comment's file" }],
+      tools: [{ function: { name: "read" } }],
+      content: "user read the comment's file",
+      requestSource: "comments",
+      skipSessionPersistence: true
+    })).toEqual({
+      eligible: true,
+      reason: null,
+      toolNames: ["read"],
+      unsupportedToolNames: []
+    });
+    expect(interactiveRuntimeEligibility({
+      messages: [{ role: "user", content: "summarize" }],
+      tools: [],
+      content: "user summarize",
+      requestSource: "comments-summary",
+      skipSessionPersistence: true
     })).toEqual({
       eligible: false,
       reason: "non-interactive-source"

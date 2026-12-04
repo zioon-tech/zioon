@@ -1,4 +1,33 @@
 import { createHash, randomUUID } from "node:crypto";
+import { summarizeModelRequestEvent } from "./postgres-run-store.mjs";
+
+const MAX_RUN_EVENT_BYTES = 256 * 1024;
+const MAX_SINGLE_EVENT_BYTES = 64 * 1024;
+
+function retainedRunEvents(events) {
+  if (!Array.isArray(events)) return [];
+  const retained = [];
+  let bytes = 2;
+  for (const input of events.slice(-500).reverse()) {
+    let event = input?.type === "model.request" ? summarizeModelRequestEvent(input) : input;
+    let json = JSON.stringify(event);
+    if (Buffer.byteLength(json) > MAX_SINGLE_EVENT_BYTES) {
+      event = {
+        type: event?.type, timestamp: event?.timestamp, sequence: event?.sequence, runId: event?.runId,
+        data: { summaryVersion: 1, omittedBytes: Buffer.byteLength(json),
+          payloadHash: createHash("sha256").update(json).digest("hex") }
+      };
+      json = JSON.stringify(event);
+    }
+    const size = Buffer.byteLength(json) + 1;
+    // Leave room for PostgreSQL's spaced JSONB representation, so an already
+    // compacted log does not repeatedly re-enter the maintenance predicate.
+    if (bytes + size > MAX_RUN_EVENT_BYTES - 16 * 1024) break;
+    retained.unshift(event);
+    bytes += size;
+  }
+  return retained;
+}
 
 const TASK_TYPES = new Set(["agent", "command"]);
 const SCHEDULE_KINDS = new Set(["interval", "daily", "weekdays", "once"]);
@@ -264,7 +293,15 @@ function validateTask(task) {
   if (task.nodeId && !NODE_ID_PATTERN.test(task.nodeId)) {
     throw statusError("nodeId is invalid", 422);
   }
-  if (task.taskType === "command" && !task.nodeId) {
+  if (task.nodeId && task.target) throw statusError("nodeId and target are mutually exclusive", 422);
+  if (task.target && (task.target.provider !== "adc"
+    || !/^erb_[a-f0-9]{32}$/.test(task.target.resourceBindingId || "")
+    || !/^adg_[a-f0-9]{32}$/.test(task.target.serviceDelegationId || "")
+    || !Number.isSafeInteger(task.target.revision) || task.target.revision < 1
+    || !Number.isSafeInteger(task.target.connectionGeneration) || task.target.connectionGeneration < 1
+    || !task.target.providerNodeId || !task.target.rootId))
+    throw statusError("A frozen ADC target with service delegation is required", 422);
+  if (task.taskType === "command" && !task.nodeId && !task.target) {
     throw statusError("nodeId is required for command tasks", 422);
   }
   const allowed = new Set(policy.allowedTools);
@@ -333,6 +370,7 @@ function taskPayload(input, existing = null, timestamp = Date.now()) {
     cwd: String(input?.cwd ?? existing?.cwd ?? "").trim(),
     note: String(input?.note ?? existing?.note ?? ""),
     nodeId: String(input?.nodeId ?? existing?.nodeId ?? "").trim(),
+    ...(input?.target !== undefined ? { target: clone(input.target) } : {}),
     interactionProfileId: String(
       input?.interactionProfileId
       ?? existing?.interactionProfileId
@@ -405,8 +443,10 @@ export class PostgresSchedulerStore {
     now = () => Date.now(),
     availableTools = null,
     availableModels = null,
-    availableNodes = null
+    availableNodes = null,
+    disabledAccountIds = null
   } = {}) {
+    this.disabledAccountIds = disabledAccountIds;
     if (!pool?.query || !pool?.connect) {
       throw new Error("PostgreSQL Scheduler store requires a Pool");
     }
@@ -484,6 +524,7 @@ export class PostgresSchedulerStore {
   }
 
   async writeRunRow(run, client = this.pool) {
+    run.events = retainedRunEvents(run.events);
     await client.query(
       `INSERT INTO runtime_scheduler_runs
        (space_id, id, task_id, occurrence_id, status, lease_until,
@@ -724,6 +765,7 @@ export class PostgresSchedulerStore {
   }
 
   async tick() {
+    const disabled = await this.disabledAccountIds?.() || [];
     return this.transaction(async (client) => {
       const current = this.now();
       const expired = await client.query(
@@ -746,8 +788,10 @@ export class PostgresSchedulerStore {
       const due = await client.query(
         `SELECT payload_json FROM runtime_scheduler_tasks
          WHERE space_id = $1 AND enabled = TRUE AND next_run <= $2
+           AND NOT (COALESCE(payload_json#>>'{executionPrincipal,userId}',
+             payload_json#>>'{executionPrincipal,user,id}', '') = ANY($3::text[]))
          ORDER BY next_run FOR UPDATE`,
-        [this.spaceId, current]
+        [this.spaceId, current, disabled]
       );
       const enqueued = [];
       for (const row of due.rows) {
@@ -796,14 +840,17 @@ export class PostgresSchedulerStore {
   }) {
     const id = String(workerId || "").trim();
     if (!id) throw statusError("workerId is required", 422);
+    const disabled = await this.disabledAccountIds?.() || [];
     return this.transaction(async (client) => {
       const result = await client.query(
         `SELECT id, payload_json FROM runtime_scheduler_runs
          WHERE space_id = $1 AND status = 'pending'
+           AND NOT (COALESCE(payload_json#>>'{task,executionPrincipal,userId}',
+             payload_json#>>'{task,executionPrincipal,user,id}', '') = ANY($2::text[]))
          ORDER BY created_at
          LIMIT 100
          FOR UPDATE SKIP LOCKED`,
-        [this.spaceId]
+        [this.spaceId, disabled]
       );
       const row = result.rows.find((candidate) =>
         taskSupportedBy(jsonValue(candidate.payload_json, {}).task, availableTools)
@@ -836,12 +883,43 @@ export class PostgresSchedulerStore {
     return run;
   }
 
+  async releaseClaim(runId, workerId) {
+    return this.transaction(async client => {
+      const run = await this.requireLeasedRun(runId, workerId, client);
+      Object.assign(run, { status: "pending", workerId: null, workerKind: null,
+        leaseUntil: null, startedAt: null });
+      await this.writeRunRow(run, client);
+      return clone(run);
+    });
+  }
+
   async appendEvent(runId, workerId, eventValue) {
     return this.transaction(async (client) => {
       const run = await this.requireLeasedRun(runId, workerId, client);
       run.events = [...(run.events || []), clone(eventValue)].slice(-500);
       await this.writeRunRow(run, client);
       return clone(run);
+    });
+  }
+
+  async runStorageMaintenanceBatch({ maxRows = 16 } = {}) {
+    return this.transaction(async client => {
+      await client.query("SET LOCAL lock_timeout='500ms'");
+      await client.query("SET LOCAL statement_timeout='2000ms'");
+      const limit = Math.max(1, Math.min(16, Math.floor(Number(maxRows) || 16)));
+      const rows = await client.query(`SELECT space_id,id,payload_json->'events' AS events
+        FROM runtime_scheduler_runs WHERE jsonb_typeof(payload_json->'events')='array'
+          AND (octet_length((payload_json->'events')::text)>$1 OR EXISTS (
+            SELECT 1 FROM jsonb_array_elements(payload_json->'events') e
+            WHERE e->>'type'='model.request' AND e->'data' ? 'payload'))
+        ORDER BY space_id,id LIMIT $2 FOR UPDATE SKIP LOCKED`, [MAX_RUN_EVENT_BYTES, limit]);
+      for (const row of rows.rows) {
+        await client.query(`UPDATE runtime_scheduler_runs
+          SET payload_json=jsonb_set(payload_json,'{events}',$3::jsonb)
+          WHERE space_id=$1 AND id=$2`,
+        [row.space_id, row.id, JSON.stringify(retainedRunEvents(row.events))]);
+      }
+      return { complete: rows.rowCount < limit, scheduler: { rewrittenRows: rows.rowCount } };
     });
   }
 

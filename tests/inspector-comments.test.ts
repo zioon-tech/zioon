@@ -7,6 +7,7 @@ import {
   renderInspectorMarkdown
 } from "../src/ui/workbench/inspectorContent";
 import { initWorkbench } from "../src/ui/workbench/workbench";
+import { installZionIcons } from "../src/ui/icons";
 import {
   bindWorkbenchCore,
   getInspectorTextSessionId,
@@ -14,6 +15,7 @@ import {
 } from "../src/ui/workbench/runtime";
 
 const originalZion = window.zion;
+const originalIcons = window.zionIcons;
 const originalRangeClientRects = Object.getOwnPropertyDescriptor(Range.prototype, "getClientRects");
 const originalRangeBoundingRect = Object.getOwnPropertyDescriptor(Range.prototype, "getBoundingClientRect");
 const originalElementFromPoint = Object.getOwnPropertyDescriptor(document, "elementFromPoint");
@@ -40,6 +42,7 @@ function bindInspectorState() {
 
 describe("Inspector comment sources", () => {
   beforeEach(() => {
+    installZionIcons();
     Object.defineProperty(Range.prototype, "getClientRects", {
       configurable: true,
       value: () => [new DOMRect(20, 30, 80, 18)]
@@ -57,8 +60,11 @@ describe("Inspector comment sources", () => {
   afterEach(() => {
     for (const item of inspectorRuntime.getItems()) inspectorRuntime.close(item.id);
     document.body.replaceChildren();
-    localStorage.removeItem("zion.comments.threads.v1");
+    // Thread payloads and the unload journal survive the hot index by design.
+    // Each UI test must start with an empty complete storage namespace.
+    localStorage.clear();
     window.zion = originalZion;
+    window.zionIcons = originalIcons;
     vi.restoreAllMocks();
     if (originalRangeClientRects) Object.defineProperty(Range.prototype, "getClientRects", originalRangeClientRects);
     else delete (Range.prototype as any).getClientRects;
@@ -391,10 +397,10 @@ describe("Inspector comment sources", () => {
     const toolbar = document.querySelector(".zion-inspector-editor-host .zion-selection-toolbar.is-visible");
     const button = toolbar?.querySelector("button");
     expect(toolbar?.querySelector(".zion-selection-toolbar-items")).toBeTruthy();
-    expect(button?.className).toBe("zion-selection-toolbar-btn");
+    expect(button?.classList.contains("zion-selection-toolbar-btn")).toBe(true);
+    expect(button?.textContent).toBe("评论");
     expect(button?.getAttribute("aria-label")).toBe("评论");
-    expect(button?.querySelector(".codicon.codicon-comment-discussion")).toBeTruthy();
-    expect(button?.querySelector(".zion-icon")).toBeNull();
+    expect(button?.querySelector(".zion-icon-message-circle svg")).toBeTruthy();
 
     item.dispose();
     workbench.dispose();
@@ -454,9 +460,9 @@ describe("Inspector comment sources", () => {
     const button = document.querySelector<HTMLButtonElement>(".zion-inspector-selection-toolbar button");
     expect(button).toBeTruthy();
     expect(button?.closest(".zion-selection-toolbar-items")).toBeTruthy();
-    expect(button?.className).toBe("zion-selection-toolbar-btn");
-    expect(button?.querySelector(".codicon.codicon-comment-discussion")).toBeTruthy();
-    expect(button?.querySelector(".zion-icon")).toBeNull();
+    expect(button?.classList.contains("zion-selection-toolbar-btn")).toBe(true);
+    expect(button?.textContent).toBe("评论");
+    expect(button?.querySelector(".zion-icon-message-circle svg")).toBeTruthy();
     button!.click();
 
     expect(actionContext).toMatchObject({

@@ -17,6 +17,7 @@ import {
 import { normalizeModelLimits } from "./model-limits.js";
 import { submitConversationInput } from "../../src/runtime/conversation-submission.js";
 import { currentAccountSession } from "../../packages/account-ui/src/client";
+import { captureExecutionTarget } from "../../src/runtime/workbench-execution-selection.js";
 import { isSharedWorkbenchContent, sharedDocumentEditable, refreshWorkbenchContentPrivacy } from "../../src/runtime/workbench-space";
 
 export const CHAT_RUNTIME_ENABLED_KEY = "zion.chat.runtime.enabled";
@@ -48,8 +49,6 @@ const RUNTIME_SUPPORTED_TOOLS = new Set([
   "webFetch",
   "sendMail",
   "todoWrite",
-  "mcpListTools",
-  "mcpCall",
   "terminalInventory",
   "skillsList",
   "memoryList",
@@ -99,10 +98,6 @@ const RUNTIME_BACKED_CONTEXT_CONTRIBUTORS = [
   {
     contributorId: "dev.skills.standard",
     providerId: "dev.skills.available"
-  },
-  {
-    contributorId: "dev.memory.context",
-    providerId: "dev.memory.context"
   },
   {
     contributorId: "dev.identity.context",
@@ -303,10 +298,10 @@ export function interactiveRuntimeEligibility({
   requestSource,
   skipSessionPersistence
 }) {
-  if (requestSource) {
+  if (requestSource && requestSource !== "comments") {
     return { eligible: false, reason: "non-interactive-source" };
   }
-  if (skipSessionPersistence) {
+  if (skipSessionPersistence && requestSource !== "comments") {
     return { eligible: false, reason: "session-persistence-disabled" };
   }
   if (!Array.isArray(messages) || messages.length === 0) {
@@ -790,6 +785,7 @@ async function buildInteractiveRuntimeRequest({
   workbenchSessionId,
   projectId,
   metadata,
+  target,
   baseUrl,
   fetchImpl,
   interactionProfileId = DEFAULT_INTERACTIVE_RUNTIME_PROFILE_ID
@@ -830,6 +826,7 @@ async function buildInteractiveRuntimeRequest({
     request: {
     interactionProfileId,
     title: title || "",
+    ...(target ? { target } : {}),
     ...(workbenchSessionId ? { sessionId: String(workbenchSessionId) } : {}),
     ...(workbenchSessionId ? { conversationInput: {
       schemaVersion: 1, mode: "snapshot",
@@ -872,7 +869,8 @@ async function buildInteractiveRuntimeRequest({
 }
 
 export async function previewInteractiveRuntimeRequest(options) {
-  const { client, request } = await buildInteractiveRuntimeRequest(options);
+  const target = options.target === undefined ? captureExecutionTarget(options.workbenchSessionId) : options.target;
+  const { client, request } = await buildInteractiveRuntimeRequest({ ...options, target });
   return await client.previewRun(request);
 }
 
@@ -892,6 +890,7 @@ export async function createInteractiveRuntimeHandle(options) {
   } = options;
   const expectedAccount = options.expectedAccount === undefined
     ? captureInteractiveRuntimeAccount() : options.expectedAccount;
+  const target = options.target === undefined ? captureExecutionTarget(workbenchSessionId) : options.target;
   const assertIdentity = () => {
     const current = captureInteractiveRuntimeAccount();
     if (globalThis.window?.zion?.state?.get?.("workbench.accessChanged")
@@ -903,7 +902,7 @@ export async function createInteractiveRuntimeHandle(options) {
   };
   signal?.throwIfAborted();
   assertIdentity();
-  const { client, request } = await buildInteractiveRuntimeRequest({ ...options, expectedAccount });
+  const { client, request } = await buildInteractiveRuntimeRequest({ ...options, expectedAccount, target });
   signal?.throwIfAborted();
   assertIdentity();
   if (request.metadata?.chatSubmission?.stages) {

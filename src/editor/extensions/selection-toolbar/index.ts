@@ -1,5 +1,6 @@
 import { Extension, EditorSelection, type ChangeSpec } from "@codemirror/state";
 import { EditorView, ViewPlugin, ViewUpdate, keymap } from "@codemirror/view";
+import { getSelectionText } from "../../selection-text";
 
 type SelectionToolbarItem = {
   id: string;
@@ -155,11 +156,18 @@ export function createSelectionToolbarButton(opts: {
   b.setAttribute("aria-label", opts.title);
   if (opts.codicon) {
     const icon = document.createElement("span");
-    icon.className = `codicon codicon-${opts.codicon}`;
+    const icons = (window as any).zionIcons;
+    const html = icons?.has?.(opts.codicon) ? icons.htmlFromCodicon?.(opts.codicon) : "";
+    if (html) icon.innerHTML = html;
+    else icon.className = `codicon codicon-${opts.codicon}`;
     icon.setAttribute("aria-hidden", "true");
     b.appendChild(icon);
-  } else {
-    b.textContent = opts.label || "";
+  }
+  if (opts.label) {
+    const label = document.createElement("span");
+    label.textContent = opts.label;
+    b.appendChild(label);
+    if (opts.codicon) b.classList.add("has-label");
   }
   b.onclick = (e) => {
     try { e.preventDefault(); e.stopPropagation(); } catch {}
@@ -185,7 +193,7 @@ function shouldShowToolbar(view: EditorView): boolean {
       return !!domAnchor;
     }
     if (!(view.dom.contains(document.activeElement) || view.hasFocus)) return false;
-    const text = view.state.sliceDoc(sel.from, sel.to);
+    const text = getSelectionText(view.state, sel.from, sel.to);
     if (!text || !text.trim()) return false;
     return true;
   } catch {
@@ -329,7 +337,7 @@ export function selectionToolbarExtension(options: SelectionToolbarOptions = {})
               to: domAnchor.to
             };
           }
-          const selectionText = this.view.state.sliceDoc(sel.from, sel.to);
+          const selectionText = getSelectionText(this.view.state, sel.from, sel.to);
             return { ...extraContext, view: this.view, selectionText, from: sel.from, to: sel.to };
         } catch {
           return null;

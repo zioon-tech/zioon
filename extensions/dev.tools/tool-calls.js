@@ -24,6 +24,7 @@ import {
 import { resolveToolCardId } from "../../src/chat/tool-card-id";
 import { inlineWidgetSourceFacet } from "../../src/editor/inlineWidgets";
 import { zionIconHtml } from "../../src/ui/icons";
+import { fileReferencePath } from "../../packages/runtime-client/src/file-reference.mjs";
 
 function t(key, fallback, values) {
   const fullKey = `dev.tools.${key}`;
@@ -547,22 +548,32 @@ function getToolPrimaryPath(args = {}) {
   return String(args?.path || args?.file_path || args?.target_file || args?.absolute_path || "").trim();
 }
 
-function getToolContextSourceId(args = {}, context = {}) {
-  const explicitSessionId = String(args?.session_id || "").trim();
-  if (explicitSessionId) return `terminal:${explicitSessionId}`;
-  const fallbackSessionId = String(context?.sessionId || "").trim();
-  return fallbackSessionId ? `terminal:${fallbackSessionId}` : "";
+function getToolFileReference(context) {
+  const tool = resolveToolActionTarget({ id: context.toolCallId }, getSessionAnnotations(context.sessionId)).tool;
+  return tool?.ok === true && fileReferencePath(tool.fileReference) ? tool.fileReference : null;
 }
 
 function openToolInContext(name, args = {}, context = {}) {
   if (!isContextOpenableTool(name)) return false;
-  const path = getToolPrimaryPath(args);
-  if (!path) return false;
   try {
-    window.zion?.commands?.executeCommand?.("tools.context.openFilePreview", {
+    const tool = resolveToolActionTarget({ id: context.toolCallId }, getSessionAnnotations(context.sessionId)).tool;
+    const fileReference = tool?.ok === true ? tool.fileReference : null;
+    const path = fileReferencePath(fileReference) || getToolPrimaryPath(args);
+    if (!path) return false;
+    const executionContext = tool?.executionContext || context.executionContext || null;
+    const terminalSessionId = String(args?.session_id || "").trim();
+    const terminalSession = (window.zion?.state?.get?.("terminal.sessions") || [])
+      .find(session => session.id === terminalSessionId);
+    const result = window.zion?.commands?.executeCommand?.("tools.context.openFilePreview", {
       path,
-      sourceId: getToolContextSourceId(args, context)
+      ...(fileReferencePath(fileReference) ? { fileReference } : {}),
+      sourceId: executionContext?.sourceId || (terminalSession ? `terminal:${terminalSessionId}` : ""),
+      executionContext,
+      sessionId: context.sessionId || "",
+      panelId: context.panelId || "",
+      toolCallId: context.toolCallId || ""
     });
+    Promise.resolve(result).catch(error => window.showToast?.(error.message));
     return true;
   } catch {
     return false;
@@ -570,7 +581,7 @@ function openToolInContext(name, args = {}, context = {}) {
 }
 
 function createOpenInContextButton(name, args = {}, context = {}) {
-  if (!isContextOpenableTool(name) || !getToolPrimaryPath(args)) return null;
+  if (!isContextOpenableTool(name) || (!getToolPrimaryPath(args) && !getToolFileReference(context))) return null;
   const btn = document.createElement("button");
   btn.type = "button";
   btn.className = "zion-tool-open-file-button";
@@ -988,8 +999,10 @@ function createArtifactDiffPreview(name, args, { id = "preview", result = null, 
   if (!readOnly && canAcceptRevertTool(name, args)) {
     const actions = document.createElement("div");
     actions.className = "zion-tool-artifact-preview-actions";
-    actions.appendChild(createArtifactPreviewAction("Accept", () => emitToolCardAction("accept", { id, name, args, getContext }), "primary"));
-    actions.appendChild(createArtifactPreviewAction("Revert", () => emitToolCardAction("revert", { id, name, args, getContext }), "danger"));
+    const compare = createArtifactPreviewAction(t("call.compareFirst", "先比较原文件"));
+    compare.disabled = true;
+    compare.title = t("call.versionRequired", "这条记录没有可验证的文件版本。请打开原设备上的文件，比较后再保存。");
+    actions.appendChild(compare);
     actions.appendChild(createArtifactPreviewAction("Changes", () => openChangesForTool({ id, name, args, getContext })));
     headerRight.appendChild(actions);
   }
@@ -1588,8 +1601,10 @@ function createToolCardActionsMenu({ id, name, args, getContext }) {
   const menu = document.createElement("div");
   menu.className = "zion-tool-card-actions-popover";
   if (canAcceptRevertTool(name, args)) {
-    menu.appendChild(createToolMenuItem(t("call.accept", "Accept"), () => emitToolCardAction("accept", { id, name, args, getContext }), "primary"));
-    menu.appendChild(createToolMenuItem(t("call.revert", "Revert"), () => emitToolCardAction("revert", { id, name, args, getContext }), "danger"));
+    const compare = createToolMenuItem(t("call.compareFirst", "先比较原文件"));
+    compare.disabled = true;
+    compare.title = t("call.versionRequired", "这条记录没有可验证的文件版本。请打开原设备上的文件，比较后再保存。");
+    menu.appendChild(compare);
   }
   menu.appendChild(createToolMenuItem("Open in Changes", () => openChangesForTool({ id, name, args, getContext })));
   details.appendChild(menu);
@@ -1966,9 +1981,10 @@ export class ToolCallCardWidget extends WidgetType {
       try {
         const panelId = wrap.closest?.("[data-panel-id]")?.getAttribute?.("data-panel-id") || null;
         const ctx = getPanelEventContext(panelId);
-        return { ...ctx, sessionId: ctx.sessionId || this.sessionId || null };
+        return { ...ctx, sessionId: this.sessionId || ctx.sessionId || null,
+          toolCallId: String(this.id).replace(/:card$/, "") };
       } catch {}
-      return { panelId: null, sessionId: this.sessionId || null };
+      return { panelId: null, sessionId: this.sessionId || null, toolCallId: String(this.id).replace(/:card$/, "") };
     };
     const ok = inferToolOkFromResult(this.name, this.result, this.ok);
     const normalizedName = normalizeToolName(this.name);
@@ -2190,7 +2206,9 @@ export class ToolInlineWidget extends WidgetType {
     const actionPill = createToolActionPill(this.action);
     if (actionPill) span.appendChild(actionPill);
 
-    const openBtn = this.readOnly ? null : createOpenInContextButton(this.name, this.args || {}, { sessionId: this.sessionId || "" });
+    const openBtn = this.readOnly ? null : createOpenInContextButton(this.name, this.args || {}, {
+      sessionId: this.sessionId || "", toolCallId: String(this.id).replace(/:inline$/, "")
+    });
     if (openBtn) span.appendChild(openBtn);
 
     const badge = document.createElement("span");
@@ -3105,321 +3123,19 @@ export function installToolCallCards() {
     };
     onEditRevert = async (payload) => {
       if (!this.shouldHandleToolAction(payload)) return;
-      // 处理 edit 工具的 Revert 操作
-      const { id, path, old_string, new_string, replace_all } = payload || {};
-      if (!path || typeof old_string !== "string" || typeof new_string !== "string") {
-        notify("Revert 参数缺失", { type: "error", duration: 3000 });
-        return;
-      }
-
-      try {
-        const chatSessionId = payload?.sessionId || this.getVisibleSessionId();
-        const annotations = chatSessionId ? getSessionAnnotations(chatSessionId) : {};
-        const target = resolveToolActionTarget(payload, annotations);
-        if (target.name === "fsedit") {
-          notify("浏览器授权文件的回退不能通过终端工具执行", { type: "error", duration: 5000 });
-          return;
-        }
-        if (!target.terminalSessionId) {
-          notify("Revert 失败: 原工具调用没有记录 terminal session_id", { type: "error", duration: 6000 });
-          return;
-        }
-        // 调用 edit 工具处理器来执行回退操作
-        // Revert 就是将 new_string 替换回 old_string
-        const readBase = () => {
-          const st1 = window.zion?.state?.get("localTools.baseUrl");
-          if (typeof st1 === "string" && st1.trim()) return st1.trim();
-          try {
-            const s = localStorage.getItem("zion.localTools.baseUrl") || localStorage.getItem("zion.localSearch.baseUrl") || "";
-            if (s) return s.trim();
-          } catch {}
-          return "http://127.0.0.1:8765";
-        };
-        const base = readBase();
-        const url = `${base.replace(/\/$/, "")}/files/edit`;
-
-        const res = await fetch(url, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            path,
-            old_string: new_string,
-            new_string: old_string,
-            replace_all,
-            session_id: target.terminalSessionId
-          })
-        });
-
-        const raw = await res.text().catch(() => "");
-        const data = (() => {
-          try { return raw ? JSON.parse(raw) : null; } catch { return null; }
-        })();
-        if (!res.ok) {
-          console.error("[onEditRevert] failed:", raw || data?.error || "edit failed");
-          notify("Revert 失败: " + (raw || data?.error || "未知错误"), { type: "error", duration: 6000 });
-          return;
-        }
-
-        // 根据 replaced 字段给出不同的反馈
-        if (data && data.replaced === 0) {
-          notify("Revert 未执行：未找到匹配的内容", { type: "warning", duration: 4000 });
-        } else if (data && data.replaced === 1) {
-          notify("Revert 成功！", { type: "success", duration: 3000 });
-        } else {
-          notify("Revert 完成（状态未知）", { type: "info", duration: 3000 });
-        }
-        const baseId = String(id || "").trim();
-        if (baseId) this.setToolAction(baseId, "revert");
-      } catch (e) {
-        console.error("[onEditRevert] error:", e);
-        notify("Revert 错误: " + (e?.message || String(e)), { type: "error", duration: 6000 });
-      }
+      // Legacy receipts do not bind an ADC directory or a current file version.
+      // Never retarget their paths to the current conversation's device.
+      notify("这条历史记录没有可验证的文件版本。请从原设备目录打开文件，比较内容后再保存；记录内容已保留。",
+        { type: "warning", duration: 7000 });
     };
     onEditAccept = async (payload) => {
-      if (!this.shouldHandleToolAction(payload)) return;
-      // 处理 edit 工具的 Accept 操作
-      // Accept 执行正向编辑：old_string -> new_string
-      const { id, path, old_string, new_string, replace_all } = payload || {};
-      if (!path || typeof old_string !== "string" || typeof new_string !== "string") {
-        notify("Accept 参数缺失", { type: "error", duration: 3000 });
-        return;
-      }
-
-      try {
-        const chatSessionId = payload?.sessionId || this.getVisibleSessionId();
-        const annotations = chatSessionId ? getSessionAnnotations(chatSessionId) : {};
-        const target = resolveToolActionTarget(payload, annotations);
-        if (target.name === "fsedit") {
-          notify("浏览器授权文件的接受操作不能通过终端工具执行", { type: "error", duration: 5000 });
-          return;
-        }
-        if (!target.terminalSessionId) {
-          notify("Accept 失败: 原工具调用没有记录 terminal session_id", { type: "error", duration: 6000 });
-          return;
-        }
-        const readBase = () => {
-          const st1 = window.zion?.state?.get("localTools.baseUrl");
-          if (typeof st1 === "string" && st1.trim()) return st1.trim();
-          try {
-            const s = localStorage.getItem("zion.localTools.baseUrl") || localStorage.getItem("zion.localSearch.baseUrl") || "";
-            if (s) return s.trim();
-          } catch {}
-          return "http://127.0.0.1:8765";
-        };
-        const base = readBase();
-        const url = `${base.replace(/\/$/, "")}/files/edit`;
-
-        const res = await fetch(url, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            path,
-            old_string,
-            new_string,
-            replace_all,
-            session_id: target.terminalSessionId
-          })
-        });
-
-        const raw = await res.text().catch(() => "");
-        const data = (() => {
-          try { return raw ? JSON.parse(raw) : null; } catch { return null; }
-        })();
-        if (!res.ok) {
-          console.error("[onEditAccept] failed:", raw || data?.error || "edit failed");
-          notify("Accept 失败: " + (raw || data?.error || "未知错误"), { type: "error", duration: 6000 });
-          return;
-        }
-
-        // 根据 replaced 字段给出不同的反馈
-        if (data && data.replaced === 0) {
-          notify("Accept 未执行：未找到匹配的内容", { type: "warning", duration: 4000 });
-        } else if (data && data.replaced === 1) {
-          notify("Accept 成功！", { type: "success", duration: 3000 });
-        } else {
-          notify("Accept 完成（状态未知）", { type: "info", duration: 3000 });
-        }
-        const baseId = String(id || "").trim();
-        if (baseId) this.setToolAction(baseId, "accept");
-      } catch (e) {
-        console.error("[onEditAccept] error:", e);
-        notify("Accept 错误: " + (e?.message || String(e)), { type: "error", duration: 6000 });
-      }
+      return this.onEditRevert(payload);
     };
     onWriteRevert = async (payload) => {
-      if (!this.shouldHandleToolAction(payload)) return;
-      const { id, path } = payload || {};
-      if (!path) {
-        notify("Revert 参数缺失", { type: "error", duration: 3000 });
-        return;
-      }
-      try {
-        const sid = payload?.sessionId || this.getVisibleSessionId();
-        const ann = sid ? getSessionAnnotations(sid) : {};
-        const list = Array.isArray(ann.writeHistory) ? ann.writeHistory : [];
-        const baseId = String(id || "");
-        const contentHint = typeof payload?.content === "string" ? payload.content : null;
-        const findById = (it) => !!(baseId && it?.toolCallId && String(it.toolCallId) === baseId);
-        const findByContent = (it) => !!(path && contentHint != null && it?.path === path && it?.afterContent === contentHint);
-        const findByPath = (it) => !!(path && it?.path === path);
-        const byId = list.slice().reverse().find(findById);
-        const byContent = list.slice().reverse().find(findByContent);
-        const byPath = list.slice().reverse().find(findByPath);
-        const item = byId || byContent || byPath;
-        const target = resolveToolActionTarget(payload, ann, item);
-        if (target.name === "fswrite") {
-          notify("浏览器授权文件的回退不能通过终端工具执行", { type: "error", duration: 5000 });
-          return;
-        }
-        if (!target.terminalSessionId) {
-          notify("Revert 失败: 原工具调用没有记录 terminal session_id", { type: "error", duration: 6000 });
-          return;
-        }
-        if (baseId && !byId) {
-          if (!byContent) {
-            notify("Revert 失败: 未找到对应的 write 记录（可能跨会话/已被清理）", { type: "error", duration: 6000 });
-            return;
-          }
-        }
-        const readBase = () => {
-          const st1 = window.zion?.state?.get("localTools.baseUrl");
-          if (typeof st1 === "string" && st1.trim()) return st1.trim();
-          try {
-            const s = localStorage.getItem("zion.localTools.baseUrl") || localStorage.getItem("zion.localSearch.baseUrl") || "";
-            if (s) return s.trim();
-          } catch {}
-          return "http://127.0.0.1:8765";
-        };
-        const base = readBase();
-        if (item?.beforeExists === false) {
-          const delUrl = `${base.replace(/\/$/, "")}/files/delete`;
-          const res = await fetch(delUrl, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              path,
-              session_id: target.terminalSessionId
-            })
-          });
-          const raw = await res.text().catch(() => "");
-          const data = (() => {
-            try { return raw ? JSON.parse(raw) : null; } catch { return null; }
-          })();
-          if (!res.ok) {
-            console.error("[onWriteRevert] delete failed:", raw || data?.error || "delete failed");
-            notify("Revert 失败: " + (raw || data?.error || "未知错误"), { type: "error", duration: 6000 });
-            return;
-          }
-          notify("Revert 成功！", { type: "success", duration: 3000 });
-          if (id) this.setToolAction(String(id), "revert", sid);
-          return;
-        }
-        const beforeContent = item?.beforeContent;
-        if (typeof beforeContent !== "string") {
-          notify("Revert 失败: 未找到原内容", { type: "error", duration: 4000 });
-          return;
-        }
-        const url = `${base.replace(/\/$/, "")}/files/write`;
-        const res = await fetch(url, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            path,
-            content: beforeContent,
-            session_id: target.terminalSessionId
-          })
-        });
-        const raw = await res.text().catch(() => "");
-        const data = (() => {
-          try { return raw ? JSON.parse(raw) : null; } catch { return null; }
-        })();
-        if (!res.ok) {
-          console.error("[onWriteRevert] failed:", raw || data?.error || "write failed");
-          notify("Revert 失败: " + (raw || data?.error || "未知错误"), { type: "error", duration: 6000 });
-          return;
-        }
-        notify("Revert 成功！", { type: "success", duration: 3000 });
-        if (id) this.setToolAction(String(id), "revert", sid);
-      } catch (e) {
-        console.error("[onWriteRevert] error:", e);
-        notify("Revert 错误: " + (e?.message || String(e)), { type: "error", duration: 6000 });
-      }
+      return this.onEditRevert(payload);
     };
     onWriteAccept = async (payload) => {
-      if (!this.shouldHandleToolAction(payload)) return;
-      const { id, path } = payload || {};
-      if (!path) {
-        notify("Accept 参数缺失", { type: "error", duration: 3000 });
-        return;
-      }
-      try {
-        const sid = payload?.sessionId || this.getVisibleSessionId();
-        const ann = sid ? getSessionAnnotations(sid) : {};
-        const list = Array.isArray(ann.writeHistory) ? ann.writeHistory : [];
-        const baseId = String(id || "");
-        const contentHint = typeof payload?.content === "string" ? payload.content : null;
-        const findById = (it) => !!(baseId && it?.toolCallId && String(it.toolCallId) === baseId);
-        const findByContent = (it) => !!(path && contentHint != null && it?.path === path && it?.afterContent === contentHint);
-        const findByPath = (it) => !!(path && it?.path === path);
-        const byId = list.slice().reverse().find(findById);
-        const byContent = list.slice().reverse().find(findByContent);
-        const byPath = list.slice().reverse().find(findByPath);
-        const item = byId || byContent || byPath;
-        const target = resolveToolActionTarget(payload, ann, item);
-        if (target.name === "fswrite") {
-          notify("浏览器授权文件的接受操作不能通过终端工具执行", { type: "error", duration: 5000 });
-          return;
-        }
-        if (!target.terminalSessionId) {
-          notify("Accept 失败: 原工具调用没有记录 terminal session_id", { type: "error", duration: 6000 });
-          return;
-        }
-        const content = typeof payload?.content === "string" ? payload.content : item?.afterContent;
-        if (baseId && !byId && typeof payload?.content !== "string") {
-          if (!byContent) {
-            notify("Accept 失败: 未找到对应的 write 记录（可能跨会话/已被清理）", { type: "error", duration: 6000 });
-            return;
-          }
-        }
-        if (typeof content !== "string") {
-          notify("Accept 失败: 未找到写入内容", { type: "error", duration: 4000 });
-          return;
-        }
-        const readBase = () => {
-          const st1 = window.zion?.state?.get("localTools.baseUrl");
-          if (typeof st1 === "string" && st1.trim()) return st1.trim();
-          try {
-            const s = localStorage.getItem("zion.localTools.baseUrl") || localStorage.getItem("zion.localSearch.baseUrl") || "";
-            if (s) return s.trim();
-          } catch {}
-          return "http://127.0.0.1:8765";
-        };
-        const base = readBase();
-        const url = `${base.replace(/\/$/, "")}/files/write`;
-        const res = await fetch(url, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            path,
-            content,
-            session_id: target.terminalSessionId
-          })
-        });
-        const raw = await res.text().catch(() => "");
-        const data = (() => {
-          try { return raw ? JSON.parse(raw) : null; } catch { return null; }
-        })();
-        if (!res.ok) {
-          console.error("[onWriteAccept] failed:", raw || data?.error || "write failed");
-          notify("Accept 失败: " + (raw || data?.error || "未知错误"), { type: "error", duration: 6000 });
-          return;
-        }
-        notify("Accept 成功！", { type: "success", duration: 3000 });
-        if (id) this.setToolAction(String(id), "accept", sid);
-      } catch (e) {
-        console.error("[onWriteAccept] error:", e);
-        notify("Accept 错误: " + (e?.message || String(e)), { type: "error", duration: 6000 });
-      }
+      return this.onEditRevert(payload);
     };
     onBatchAccept = async (payload) => {
       if (!this.shouldHandleToolAction(payload)) return;

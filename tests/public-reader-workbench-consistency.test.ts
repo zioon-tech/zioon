@@ -6,6 +6,7 @@ import { mountPublicReader, type PublicDocument } from "../src/public-reader/rea
 import { parseOutlineHeadings, parseOutlineRoleBlocks } from "../src/editor/conversation-outline";
 import { computeConversationSearchMatches } from "../src/editor/search-panel";
 import { displayPreferenceStorage, setDisplayPreferenceViewer } from "../src/editor/display-preferences";
+import { createEditorPanelSurface } from "../src/editor/editor-panel-surface";
 
 const path = `/share/${"a".repeat(43)}`;
 const text = "user 问题\nassistant 回答\n# 一级\n## 子级\n### 细节\n```md\n# 假标题\nuser 代码内容\n```\nsystem 约束\n# 规则";
@@ -33,6 +34,11 @@ const type = (host: HTMLElement, query: string) => {
 };
 const rows = (host: HTMLElement) => [...host.querySelectorAll<HTMLElement>(".zion-toc-list .toc-row")]
   .map(row => ({ kind: row.dataset.tocKind, id: row.dataset.tocId, text: row.querySelector(".toc-label")?.textContent }));
+const outlineMenu = (host: HTMLElement) => {
+  const panel = host.querySelector<HTMLElement>(".zion-toc-sidepanel")!;
+  panel.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 32, clientY: 48 }));
+  return document.querySelector<HTMLElement>('.zion-context-menu[aria-label="目录"]')!;
+};
 
 describe("workbench and public reader share the actual editor components", () => {
   it("uses EditorCore without workbench initialization, blocks edit APIs and hides only the terminal empty draft", () => {
@@ -93,8 +99,15 @@ describe("workbench and public reader share the actual editor components", () =>
     host.querySelector<HTMLButtonElement>('[data-toc-kind="heading"] button')!.click();
     host.querySelector<HTMLElement>('[data-toc-kind="heading"]')!.click();
     expect(reader.core.getCursor().line).toBe(2);
-    host.querySelector<HTMLButtonElement>('[aria-label="按角色分组 TOC"]')!.click();
-    await nativeZion.commands.executeCommand("toc.toggleGroupByRole");
+    let menu = outlineMenu(shell.rootEl);
+    expect(menu.querySelector('[role="menuitemcheckbox"]')!.getAttribute("aria-checked")).toBe("true");
+    menu.querySelector<HTMLButtonElement>('[role="menuitemcheckbox"]')!.click();
+    menu = outlineMenu(host);
+    expect(menu.querySelector('[role="menuitemcheckbox"]')!.getAttribute("aria-checked")).toBe("false");
+    menu.querySelector<HTMLButtonElement>('[role="menuitemcheckbox"]')!.click();
+    await vi.waitFor(() => expect(rows(host).filter(row => row.kind === "block")).toHaveLength(4));
+    menu = outlineMenu(host);
+    menu.querySelector<HTMLButtonElement>('[role="menuitemcheckbox"]')!.click();
     await vi.waitFor(() => expect(rows(shell.rootEl).every(row => row.kind === "heading")).toBe(true));
     expect(rows(host)).toEqual(rows(shell.rootEl));
     native.view.dispatch({ selection: { anchor: 0 } });
@@ -112,6 +125,74 @@ describe("workbench and public reader share the actual editor components", () =>
     expect(reader.core.getSelection()).toBe(native.getSelection());
     expect(host.querySelector(".cm-searchMatch")).toBeTruthy();
     expect(shell.rootEl.querySelector(".cm-searchMatch")).toBeTruthy();
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    await nativeZion.commands.executeCommand("toc.copy");
+    const copied = writeText.mock.calls[0][0];
+    expect(copied).toContain("- [一级](#一级)");
+    expect(copied).not.toContain("假标题");
+    const otherHost = document.createElement("div"); document.body.appendChild(otherHost);
+    const other = new EditorCore(otherHost, "# 另一个会话", "copy-target"); disposers.push(() => other.dispose());
+    const target = { editor: { core: { view: other.view }, getValue: () => other.getValue(),
+      replaceSelection: (value: string) => other.replaceSelection(value) } };
+    await nativeZion.commands.executeCommand("toc.copy", target);
+    expect(writeText.mock.calls[1][0]).toContain("- [另一个会话](#另一个会话)");
+    const before = native.getValue();
+    await nativeZion.commands.executeCommand("toc.insert", target);
+    expect(other.getValue()).toContain(writeText.mock.calls[1][0]);
+    expect(native.getValue()).toBe(before);
+  });
+
+  it("persists right-click grouping, keeps selection and folding, and releases the menu on close or disposal", async () => {
+    const { host, reader } = mount();
+    reader.view.dispatch({ selection: { anchor: text.indexOf("一级"), head: text.indexOf("一级") + 2 } });
+    reader.view.focus();
+    const selection = reader.view.state.selection.toJSON();
+    let menu = outlineMenu(host);
+    expect(menu.querySelector('[role="menuitemcheckbox"]')!.getAttribute("aria-checked")).toBe("false");
+    expect(host.querySelector('.zion-toc-toolbar [aria-label="按角色分组 TOC"],.zion-toc-toolbar [data-action="settings"]')).toBeNull();
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    expect(menu.isConnected).toBe(false);
+    expect(reader.view.hasFocus).toBe(true);
+    expect(reader.view.state.selection.toJSON()).toEqual(selection);
+    menu = outlineMenu(host);
+    menu.querySelector<HTMLButtonElement>('[role="menuitemcheckbox"]')!.click();
+    await vi.waitFor(() => expect(rows(host).filter(row => row.kind === "block")).toHaveLength(4));
+    expect(displayPreferenceStorage.getItem("zion.toc.groupByRole")).toBe("1");
+    expect(reader.view.state.selection.toJSON()).toEqual(selection);
+    host.querySelector<HTMLButtonElement>('.zion-toc-toolbar [aria-label="折叠全部"]')!.click();
+    expect(rows(host).some(row => row.kind === "heading")).toBe(false);
+    host.querySelector<HTMLButtonElement>('.zion-toc-toolbar [aria-label="展开全部"]')!.click();
+    expect(rows(host).some(row => row.kind === "heading")).toBe(true);
+    menu = outlineMenu(host);
+    expect(menu.querySelector('[role="menuitemcheckbox"]')!.getAttribute("aria-checked")).toBe("true");
+    host.querySelector<HTMLButtonElement>('.zion-toc-toolbar [aria-label="收起目录"]')!.click();
+    expect(menu.isConnected).toBe(false);
+    host.querySelector<HTMLButtonElement>('[data-action="outline"]')!.click();
+    menu = outlineMenu(host);
+    reader.dispose();
+    expect(menu.isConnected).toBe(false);
+    const remounted = mount();
+    expect(rows(remounted.host).filter(row => row.kind === "block")).toHaveLength(4);
+    expect(outlineMenu(remounted.host).querySelector('[role="menuitemcheckbox"]')!.getAttribute("aria-checked")).toBe("true");
+  });
+
+  it("keeps copying available to read-only commands without exposing insert and reports clipboard failures", async () => {
+    const container = document.createElement("div"); document.body.appendChild(container);
+    const surface = createEditorPanelSurface(container, text, "read-only-copy", { readOnly: true });
+    disposers.push(surface.dispose);
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    await surface.commands!.executeCommand("toc.copy");
+    expect(writeText.mock.calls[0][0]).toContain("- [一级](#一级)");
+    expect(writeText.mock.calls[0][0]).not.toContain("假标题");
+    expect(surface.commands!.executeCommand("toc.insert")).toBeUndefined();
+    expect(container.querySelector('[aria-label="插入 TOC 到光标处"]')).toBeNull();
+    const show = vi.fn(); (surface.host as any).notification = { show };
+    writeText.mockRejectedValueOnce(new Error("clipboard denied"));
+    expect(await surface.commands!.executeCommand("toc.copy")).toBe(false);
+    expect(show).toHaveBeenCalledWith("复制目录失败：clipboard denied", { type: "error" });
+    expect(surface.core.getValue()).toBe(text);
   });
 
   it("keeps native search navigation, case, Unicode word matching, regex errors and select-all read-only", () => {

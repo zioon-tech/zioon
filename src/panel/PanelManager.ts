@@ -1,4 +1,5 @@
 import { renderSplitLayout } from "./SplitLayout";
+import { captureEditorViewport, cancelEditorViewportRestore, restoreEditorViewport } from "../editor/viewport-state";
 import type {
   PanelDomRefs,
   PanelId,
@@ -245,6 +246,8 @@ export class PanelManager {
   activateTab(panelId: PanelId, tabId: PanelTabId | null): void {
     const panel = this.panels.get(panelId);
     if (!panel) return;
+    const view = panel.editor?.getView?.();
+    if (panel.activeTabId !== tabId && view) cancelEditorViewportRestore(view);
     panel.activeTabId = tabId;
     this.fire("panel/tabActivated", { panelId, tabId, sessionId: tabId });
   }
@@ -304,6 +307,7 @@ export class PanelManager {
     if (!panelId || !this.root) return null;
     const existing = this.panels.get(panelId);
     if (!existing) return null;
+    const sourceViewport = opts?.seedFromSource === false ? null : captureEditorViewport(existing.editor?.getView?.());
     this.maximizedPanelId = null;
     this.maximizedSplitRatios = null;
 
@@ -335,7 +339,8 @@ export class PanelManager {
     this.fire("panel/created", {
       panelId: newPanelId,
       sourcePanelId: panelId,
-      seedFromSource: opts?.seedFromSource !== false
+      seedFromSource: opts?.seedFromSource !== false,
+      sourceViewport
     });
     return created;
   }
@@ -419,32 +424,21 @@ export class PanelManager {
   }
 
   private render(): void {
-    const scrollSnapshots = new Map<PanelId, { top: number; left: number }>();
-    for (const [panelId, panel] of this.panels.entries()) {
-      try {
-        const view = panel.editor?.getView?.();
-        const scrollDOM = view?.scrollDOM;
-        if (!scrollDOM) continue;
-        scrollSnapshots.set(panelId, {
-          top: typeof scrollDOM.scrollTop === "number" ? scrollDOM.scrollTop : 0,
-          left: typeof scrollDOM.scrollLeft === "number" ? scrollDOM.scrollLeft : 0
-        });
-      } catch {}
-    }
+    const scrollSnapshots = this.listPanels().map(panel => {
+      const view = panel.editor?.getView?.();
+      return { panel, view, tabId: panel.activeTabId, state: captureEditorViewport(view) };
+    });
     renderSplitLayout(
       this.host,
       this.root,
       (panelId) => this.panels.get(panelId) || null,
       (splitId, ratio) => this.setSplitRatio(splitId, ratio)
     );
-    for (const [panelId, pos] of scrollSnapshots.entries()) {
-      try {
-        const view = this.panels.get(panelId)?.editor?.getView?.();
-        const scrollDOM = view?.scrollDOM;
-        if (!scrollDOM) continue;
-        scrollDOM.scrollTop = Math.max(0, pos.top || 0);
-        scrollDOM.scrollLeft = Math.max(0, pos.left || 0);
-      } catch {}
+    for (const { panel, view, tabId, state } of scrollSnapshots) {
+      if (view) restoreEditorViewport(view, state, {
+        isCurrent: () => this.panels.get(panel.id) === panel && panel.activeTabId === tabId
+          && panel.editor?.getView?.() === view
+      });
     }
     this.applyActiveClasses();
     this.scheduleActivePanelReveal();

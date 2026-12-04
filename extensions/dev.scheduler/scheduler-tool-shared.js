@@ -34,6 +34,16 @@ export function schedulerTaskSchema() {
         type: "string",
         description: "Execution Node id from terminalInventory nodes[].node_id. Optional for agent tasks and required for command tasks."
       },
+      target: {
+        type: "object",
+        properties: {
+          resourceBindingId: { type: "string", pattern: "^erb_[a-f0-9]{32}$" },
+          serviceDelegationId: { type: "string", pattern: "^adg_[a-f0-9]{32}$" }
+        },
+        required: ["resourceBindingId", "serviceDelegationId"],
+        additionalProperties: false,
+        description: "Registered ADC workspace and a human-created background delegation. Mutually exclusive with nodeId. Never use personal OAuth for background tasks."
+      },
       executionMode: { type: "string", enum: ["local-only", "service-backed"] },
       interactionProfileId: {
         type: "string",
@@ -116,6 +126,7 @@ export function taskSummary(task) {
     title: task.title,
     executionMode: task.executionMode,
     nodeId: task.nodeId || null,
+    ...(task.target ? { target: task.target } : {}),
     interactionProfileId: task.interactionProfileId || null,
     modelProfileId: task.modelProfileId || null,
     schedule: task.schedule,

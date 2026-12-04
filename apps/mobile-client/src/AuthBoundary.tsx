@@ -84,12 +84,13 @@ export function AuthBoundary({
 
   useEffect(() => {
     if (state.kind !== "ready" || state.access?.mode !== "accounts-v1") return;
+    const access = state.access as AccountSession;
     const check = () => {
       void accountRequest<AccountSession>(runtimeBaseUrl, "me").then(next => {
         if (next.membership?.status !== "active"
-          || next.user.id !== (state.access as AccountSession)?.user?.id
-          || next.membership.role !== (state.access as AccountSession)?.membership?.role
-          || next.space.id !== state.access?.space?.id
+          || next.user.id !== access?.user?.id
+          || next.membership.role !== access?.membership?.role
+          || next.space.id !== access?.space?.id
           || [...next.scopes].sort().join() !== [...(state.access?.scopes || [])].sort().join()) {
           location.reload();
         }

@@ -11,6 +11,7 @@ import {
 } from "../../../packages/plugin-sdk/src/tool-execution.mjs";
 import { enrichToolResultWithArtifacts } from "./run-artifact-service.mjs";
 import { executeWebSearch, WEB_SEARCH_TOOL_DEFINITION } from "./web-search.mjs";
+import { assertMailPolicy } from "./mail-service.mjs";
 import {
   applyToolRetryClassification,
   ToolInvocationLifecycle
@@ -23,6 +24,9 @@ import {
 } from "../../../packages/runtime/dist/telemetry.js";
 
 export const RUNTIME_NATIVE_TOOL_DEFINITIONS = [WEB_SEARCH_TOOL_DEFINITION, {
+  ...LOCAL_TOOLS_TOOL_DEFINITIONS.find(tool => tool.name === "sendMail"),
+  hostKinds: ["runtime"]
+}, {
   name: "webFetch",
   description: "Fetch a public HTTP(S) URL and return bounded markdown-like content.",
   inputSchema: {
@@ -305,7 +309,9 @@ export class RuntimeToolBroker {
   constructor({
     localTools,
     pluginTools = null,
+    mailService = null,
     receipts,
+    onResultPersisted = null,
     authorizeInvocation = null,
     delegatedToolNames = null,
     mcpEnabled = true,
@@ -323,7 +329,9 @@ export class RuntimeToolBroker {
     }
     this.localTools = localTools;
     this.pluginTools = pluginTools;
+    this.mailService = mailService;
     this.receipts = receipts;
+    this.onResultPersisted = onResultPersisted;
     this.authorizeInvocation = authorizeInvocation;
     this.mcpEnabled = mcpEnabled;
     this.fetchImpl = fetchImpl;
@@ -368,6 +376,10 @@ export class RuntimeToolBroker {
   }
 
   isToolEnabled(name) {
+    // These aliases exposed the retired Python host. Account MCP plugins and
+    // ADC Provider tools retain their own schemas, authorization and receipts.
+    if (name === "mcpListTools" || name === "mcpCall") return false;
+    if (name === "sendMail" && !this.mailService) return false;
     return this.mcpEnabled || !/^mcp(?:__|ListTools$|Call$)/.test(String(name));
   }
 
@@ -390,10 +402,15 @@ export class RuntimeToolBroker {
       ? await this.authorizeInvocation(invocation)
       : invocation;
     const name = String(authorized.toolCall?.name || "");
-    if (!this.isToolEnabled(name)) throw new Error("MCP tools are disabled");
+    if (this.mcpEnabled && (name === "mcpListTools" || name === "mcpCall")) {
+      throw Object.assign(new Error("Legacy MCP host retired; use account MCP plugins or adc_discover / adc_invoke."),
+        { code: "legacy_mcp_retired", statusCode: 410 });
+    }
+    if (!this.isToolEnabled(name)) throw new Error(name === "sendMail" ? "Runtime mail is unavailable" : "MCP tools are disabled");
     if (!(authorized.policy?.allowedTools || []).includes(name)) {
       throw new Error("tool is not allowed by capability policy");
     }
+    if (name === "sendMail") assertMailPolicy(authorized.toolCall.arguments, authorized.policy);
     if (
       name === "todoWrite"
       && authorized.policy?.preset !== "trusted-automation"
@@ -432,6 +449,9 @@ export class RuntimeToolBroker {
           tool.name !== "todoWrite"
           || request.policy?.preset === "trusted-automation"
         )
+        && (tool.name !== "sendMail" || this.mailService
+          && request.policy?.preset === "trusted-automation"
+          && Number(request.policy?.maxMailPerRun) > 0 && request.policy?.allowedRecipients?.length > 0)
     );
     const [local, plugin] = await Promise.all([
       this.localTools.listTools(request),
@@ -489,6 +509,42 @@ export class RuntimeToolBroker {
     }
   }
 
+  async readExternalResult(invocation) {
+    invocation = await this.authorizeForReplay(invocation);
+    const existing = await this.receipts.getToolReceipt(invocation.invocationId);
+    if (!existing) return null;
+    if (existing.requestHash !== requestHash(invocation)) throw new Error("External tool receipt conflict");
+    await this.resultPersisted(invocation);
+    return existing.result;
+  }
+
+  async resultPersisted(invocation) {
+    try { await this.onResultPersisted?.(invocation); }
+    catch { process.stderr.write("[adc-consumption] durable_confirmation_pending\n"); }
+  }
+
+  async persistExternalResult(invocation, result) {
+    invocation = await this.authorizeForReplay(invocation);
+    const hash = requestHash(invocation);
+    const existing = await this.receipts.getToolReceipt(invocation.invocationId);
+    if (existing) {
+      if (existing.requestHash !== hash) throw new Error("External tool receipt conflict");
+      await this.resultPersisted(invocation);
+      return existing.result;
+    }
+    const completedAt = Date.now();
+    const enriched = classifyToolResult(invocation.toolCall.name,
+      enrichToolResultWithArtifacts(invocation, result, completedAt), this.executionForTool(invocation.toolCall.name));
+    if (enriched.artifacts?.length || enriched.changes?.length) {
+      await this.receipts.saveRunArtifacts?.({ runId: invocation.runId, invocationId: invocation.invocationId,
+        artifacts: enriched.artifacts || [], changes: enriched.changes || [], createdAt: completedAt });
+    }
+    const saved = await this.receipts.saveToolReceipt({ invocationId: invocation.invocationId, runId: invocation.runId,
+      toolName: invocation.toolCall.name, requestHash: hash, result: enriched, completedAt });
+    await this.resultPersisted(invocation);
+    return saved.result;
+  }
+
   async invokeTraced(invocation, signal) {
     return runtimeTracer.startActiveSpan("execute_tool", {
       attributes: {
@@ -538,6 +594,7 @@ export class RuntimeToolBroker {
         );
       }
       span.setAttribute("zion.tool.receipt_hit", true);
+      await this.resultPersisted(invocation);
       return existing.result;
     }
 
@@ -596,6 +653,11 @@ export class RuntimeToolBroker {
     }
 
     const invokeHost = async (executionSignal) => {
+      if (name === "sendMail") {
+        span.setAttribute("zion.tool.host_kind", "runtime");
+        if (!this.mailService) throw new Error("Runtime mail is unavailable");
+        return this.mailService.send(invocation, executionSignal);
+      }
       if (name === "webSearch") {
         span.setAttribute("zion.tool.host_kind", "runtime");
         return await executeWebSearch(invocation.toolCall?.arguments, {
@@ -665,14 +727,16 @@ export class RuntimeToolBroker {
           createdAt: completedAt
         });
       }
-      return (await this.receipts.saveToolReceipt({
+      const saved = await this.receipts.saveToolReceipt({
         invocationId: invocation.invocationId,
         runId: invocation.runId,
         toolName: name,
         requestHash: hash,
         result: enrichedResult,
         completedAt
-      })).result;
+      });
+      await this.resultPersisted(invocation);
+      return saved.result;
     } finally {
       if (this.activeRequests.get(hash) === activeMarker) {
         this.activeRequests.delete(hash);

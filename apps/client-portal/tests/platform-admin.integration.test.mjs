@@ -78,6 +78,10 @@ test("PostgreSQL platform authority is separate from Space ownership, uses CAS, 
     const history = await service.history();
     assert.equal(history.length, 6);
     assert.equal(history.filter(row => row.action === "platform.incident_updated").length, 2);
+    const audit = await service.records("audit", { page: 1, pageSize: 25, q: "Platform", sort: "", order: "desc" });
+    assert.ok(audit.data.length > 0);
+    assert.ok(audit.data.some(row => row.actor_name === "Platform"));
+    assert.ok(history.find(row => row.details.after?.status === "resolved").details.before.title);
     assert.equal((await service.runs()).length, 0);
     assert.equal((await service.accounts()).length > 1, true);
   } finally {

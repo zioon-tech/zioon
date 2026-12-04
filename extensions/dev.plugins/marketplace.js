@@ -7,6 +7,9 @@ const kindLabel = { skill: "技能", plugin: "代码插件", mcp: "MCP", workben
 const statusLabel = { ready: "可用", disabled: "已停用", partially_ready: "部分可用",
   configuration_required: "待设置", connection_required: "待连接服务", validation_required: "已启用", host_required: "等待宿主", draft: "草稿",
   submitted: "待审核", published: "已发布", changes_requested: "待修改" };
+const connectionLabels = { offline: "离线", unprovisioned: "尚未开通", component_required: "待准备扩展",
+  authorization_required: "待授权", connection_required: "待重新连接", unavailable: "不可用" };
+const unavailable = c => !c || Object.hasOwn(connectionLabels, c.status);
 
 export function mountMarketplace(container, { fetchImpl = fetch, baseUrl = readWorkbenchRuntimeConfig().baseUrl,
   pluginManager = window.zion?.plugins } = {}) {
@@ -57,7 +60,7 @@ export function mountMarketplace(container, { fetchImpl = fetch, baseUrl = readW
         const result = await client.connections();
         connections = Array.isArray(result.connections) ? result.connections : [];
         connectionError = "";
-      } catch (error) { connectionError = error.message; }
+      } catch (error) { connections = []; connectionError = error.message; }
     }
     await reconcileBuiltin();
     q("[data-count]").textContent = String(snapshot.entries.filter((entry) => entry.installation).length);
@@ -65,6 +68,30 @@ export function mountMarketplace(container, { fetchImpl = fetch, baseUrl = readW
     selects[1].innerHTML = `<option value="">所有用途</option>${snapshot.categories.map((c) => `<option>${esc(c)}</option>`).join("")}`;
     selects[1].value = previous;
     render();
+  }
+  function deviceStatus(connection) {
+    if (!connection) return '<p class="zm-notice">请刷新并选择当前账户可用的运行位置。</p>';
+    if (connection.status === "component_required") {
+      const c = connection.component;
+      const downloadable = c && /^[a-f0-9]{64}$/.test(c.sha256 || "")
+        && /^zioon-provider-[a-zA-Z0-9.-]+\.zip$/.test(c.fileName || "")
+        && c.downloadPath === `/downloads/zioon-device/${c.fileName}`;
+      return `<p class="zm-notice">首次在此设备运行插件，需要准备 Zioon 设备扩展。</p>
+        <p class="zm-muted">在这台设备下载扩展包，然后在下载目录执行一次安装。ADC 会管理扩展进程，后续无需另启服务。</p>
+        ${downloadable ? `<a href="${esc(`${baseUrl.replace(/\/+$/, "")}${c.downloadPath}`)}" download="${esc(c.fileName)}">下载设备扩展</a>
+          <pre data-component-command>${esc(`adc-node mcp install "./${c.fileName}" --sha256 ${c.sha256}`)}</pre>
+          <button type="button" data-action="copy-component-command">复制安装命令</button>` :
+          '<p class="zm-notice">当前服务没有提供对应扩展包，请联系管理员。</p>'}
+        <button type="button" data-action="refresh">安装后检查</button>`;
+    }
+    if (unavailable(connection)) return `<p class="zm-notice">${esc({
+      offline: "请让所选设备上线后重新检查。",
+      authorization_required: "请在 ADC 授权中允许此设备的扩展工具，再重新检查。",
+      connection_required: "ADC 连接已变化，请重新连接并选择目录。",
+      unprovisioned: "账户工作区尚未开通，请联系管理员。",
+      unavailable: "此运行位置已不可用，请重新选择。"
+    }[connection.status] || "请重新检查运行位置。")}</p><button type="button" data-action="refresh">重新检查</button>`;
+    return '<p class="zm-muted">运行环境已连接，插件依赖会在首次使用时准备。</p>';
   }
   async function reconcileBuiltin() {
     if (!pluginManager?.list) return;
@@ -148,6 +175,7 @@ export function mountMarketplace(container, { fetchImpl = fetch, baseUrl = readW
     const statuses = install?.components || [];
     const allBuiltin = (release.components || []).filter((c) => c.kind === "workbench");
     const actual = allBuiltin.map((c) => pluginManager?.list?.().find((p) => p.id === c.pluginId));
+    const connection = connections.find(c => c.nodeId === (install?.config?.nodeId || "managed:account"));
     detail.innerHTML = `<div class="zm-detail-heading"><span class="zm-eyebrow">${esc(kindLabel[entry.kind])} / ${esc(entry.category)}</span>
       <h2>${esc(entry.name)}</h2><p>${esc(entry.summary)}</p></div>
       <div class="zm-byline">${esc(entry.publisher.name)}${entry.visibility === "private" ? " · 仅自己可见" : entry.publisher.origin === "official" ? " · 官方精选" : " · 社区贡献"}
@@ -175,7 +203,8 @@ export function mountMarketplace(container, { fetchImpl = fetch, baseUrl = readW
       <section><h3>连接与设置</h3><p class="zm-muted">默认在账户工作区运行。需要内网服务时，选择能访问该服务的设备。</p>
         <form class="zm-host-form zm-form-grid">
           <label>运行位置<select name="nodeId" required>${connections.map((c) =>
-            `<option value="${esc(c.nodeId)}"${c.nodeId === (install.config?.nodeId || "managed:account") ? " selected" : ""}>${esc(c.label)}${c.status === "offline" ? " · 离线" : c.status === "unprovisioned" ? " · 尚未开通" : ""}</option>`).join("")}</select></label>
+            `<option value="${esc(c.nodeId)}"${c.nodeId === (install.config?.nodeId || "managed:account") ? " selected" : ""}>${esc(c.label)}${connectionLabels[c.status] ? ` · ${esc(connectionLabels[c.status])}` : ""}</option>`).join("")}</select></label>
+          <div class="zm-device-status">${deviceStatus(connection || (!install.config ? connections[0] : null))}</div>
           ${connectionError ? `<p class="zm-notice">${esc(connectionError)}</p>` : ""}
           ${Object.entries(release.artifact.plugin?.settingsSchema?.properties || {}).map(([key, property]) => {
             const value = install.config?.settings?.[key] ?? property.default ?? "";
@@ -193,7 +222,7 @@ export function mountMarketplace(container, { fetchImpl = fetch, baseUrl = readW
           </details>
           <button type="submit">保存设置</button>
         </form>
-        ${install.enabled && install.config ? `<p class="zm-muted">在对话中使用插件，运行环境与依赖会自动准备。</p><details><summary>开发调试</summary>
+        ${install.enabled && install.config && !unavailable(connection) ? `<details><summary>开发调试</summary>
           <button data-action="extension-probe">检查连接与能力</button>
         ${install.validation?.tools?.length ? `<form class="zm-call-form">
           <label>工具<select name="tool">${(install.validation?.tools || []).map((tool) => `<option>${esc(tool.name)}</option>`).join("")}</select></label>
@@ -255,7 +284,7 @@ export function mountMarketplace(container, { fetchImpl = fetch, baseUrl = readW
         .map(([key, p]) => [key,
         p.type === "boolean" ? values[`setting:${key}`] === "true"
           : p.type === "string" ? values[`setting:${key}`] : Number(values[`setting:${key}`])]));
-      void perform(() => client.configure(entry.id, config, snapshot.revision), "设置已保存，可以在对话中使用。");
+      void perform(() => client.configure(entry.id, config, snapshot.revision), "设置已保存。");
       return;
     }
     if (event.target.matches(".zm-call-form")) {
@@ -277,10 +306,13 @@ export function mountMarketplace(container, { fetchImpl = fetch, baseUrl = readW
       const field = q('.zm-host-form [name="workspaceRoot"]');
       field.value = selected?.workspaceRoot || "";
       q('.zm-host-form [name="credentialsFile"]').value = "";
+      q(".zm-device-status").innerHTML = deviceStatus(selected);
     }
   });
   async function executeExtension(action, input = {}) {
     const entry = snapshot.entries.find((item) => item.id === selectedId);
+    if (unavailable(connections.find(c => c.nodeId === entry.installation?.config?.nodeId)))
+      throw new Error("请先检查运行位置并完成设备扩展准备。");
     const accepted = await client.startExecution(entry, action, input);
     notify("正在执行，请稍候…");
     for (let attempt = 0; attempt < 1200 && !controller.signal.aborted; attempt++) {
@@ -309,6 +341,14 @@ export function mountMarketplace(container, { fetchImpl = fetch, baseUrl = readW
     if (button.dataset.submit) { void perform(() => api(`contributions/${button.dataset.submit}/submit`, "POST", { expectedRevision: snapshot.revision }), "已提交审核。审核完成前不会在市场公开。"); return; }
     const entry = snapshot.entries.find((item) => item.id === selectedId);
     const action = button.dataset.action;
+    if (action === "copy-component-command") {
+      void perform(async () => {
+        const command = q("[data-component-command]")?.textContent;
+        if (!command) throw new Error("请重新检查设备扩展。");
+        await navigator.clipboard.writeText(command);
+      }, "安装命令已复制，请在所选设备的下载目录执行。");
+      return;
+    }
     if (action === "discover") { tab = "discover"; render(); return; }
     if (action === "new-draft") { unsaved = null; renderContributions(); return; }
     if (action === "refresh") { void perform(async () => {}, "已同步账户扩展。"); return; }

@@ -98,7 +98,9 @@ export async function packageByteIntlModelPlugin({
   archive = true
 } = {}) {
   const manifest = JSON.parse(
-    await readFile(join(PLUGIN_SOURCE_ROOT, "manifest.json"), "utf8")
+    // Packaging metadata is outside extensions so the optional external
+    // adapter is never discovered as a builtin.
+    await readFile(join(REPOSITORY_ROOT, "scripts", "plugin-manifests", "byteintl-model.json"), "utf8")
   );
   const pluginId = String(manifest.zion?.id || "").trim();
   const version = String(manifest.zion?.version || manifest.version || "").trim();
@@ -110,6 +112,7 @@ export async function packageByteIntlModelPlugin({
   const packageRoot = join(temporaryRoot, pluginId);
   try {
     await cp(PLUGIN_SOURCE_ROOT, packageRoot, { recursive: true });
+    await writeFile(join(packageRoot, "manifest.json"), JSON.stringify(manifest, null, 2) + "\n");
 
     let installedAt = null;
     if (install) {

@@ -12,6 +12,33 @@ const store = () => {
 };
 
 describe("conversation submission recovery", () => {
+  it.each(["missing", "pending", "accepted"])("does not replay after Stop during a saved %s receipt lookup", async status => {
+    const storage = store();
+    const id = `stop-receipt-${status}`;
+    storage.setItem(`zion.conversation-pending:a:${id}`, JSON.stringify(request(id)));
+    let resolve!: (value: any) => void;
+    let reject!: (error: any) => void;
+    const receipt = new Promise((yes, no) => { resolve = yes; reject = no; });
+    const client = {
+      createRun: vi.fn(),
+      getInputReceipt: vi.fn(() => receipt),
+      abort: vi.fn().mockResolvedValue({}),
+      getRun: vi.fn().mockResolvedValue({ status: "aborted" }),
+    };
+    const controller = new AbortController();
+    const result = submitConversationInput(client, request(id, "later edit"), {
+      scope: "a", storage, signal: controller.signal,
+    });
+    expect(client.getInputReceipt).toHaveBeenCalledOnce();
+    controller.abort();
+    if (status === "missing") reject(Object.assign(new Error("not found"), { status: 404 }));
+    else resolve(status === "accepted" ? { status, response: accepted } : { status: "reserved" });
+    await expect(result).rejects.toMatchObject({ code: "INPUT_SUBMISSION_CANCELLED" });
+    expect(client.createRun).not.toHaveBeenCalled();
+    expect(client.abort).toHaveBeenCalledTimes(status === "accepted" ? 1 : 0);
+    if (status !== "accepted") expect(storage.getItem(`zion.conversation-pending:a:${id}`)).toBeDefined();
+  });
+
   it("recovers a lost acceptance response without starting another Run", async () => {
     const client = {
       createRun: vi.fn().mockRejectedValue(new TypeError("network lost")),

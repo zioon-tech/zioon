@@ -279,6 +279,7 @@ function runEventCard(runId, event, projection, readCard, sequence, includeReaso
     id = toolCardId(runId, callId);
     patch = { kind: "tool", toolCallId: callId, runId, name: String(data.name || "tool"),
       args: data.arguments ?? data.args ?? {}, result: null, ok: null, assistantBlockId: runId,
+      ...(data.executionContext ? { executionContext: data.executionContext } : {}),
       requiresDocumentAnchor: false, status: "running", sequence };
   } else if (["tool.completed", "tool.denied"].includes(event.type)) {
     const callId = String(data.callId || data.id || "");
@@ -286,6 +287,9 @@ function runEventCard(runId, event, projection, readCard, sequence, includeReaso
     const previous = readCard(id);
     patch = { kind: "tool", toolCallId: callId, runId, name: String(data.name || previous?.name || "tool"),
       args: data.arguments ?? data.args ?? previous?.args ?? {}, result: data.result ?? data.error ?? data.reason ?? "",
+      ...(data.executionContext ? { executionContext: data.executionContext } : {}),
+      ...(event.type === "tool.completed" && data.ok === true && data.fileReference ? { fileReference: data.fileReference } : {}),
+      ...(event.type === "tool.completed" && data.ok === true && data.artifacts ? { artifacts: data.artifacts } : {}),
       ok: event.type === "tool.completed" && data.ok !== false && !data.error,
       artifactIds: Array.isArray(data.artifactIds) ? data.artifactIds : previous?.artifactIds || [],
       assistantBlockId: runId, requiresDocumentAnchor: false,

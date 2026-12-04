@@ -1,0 +1,459 @@
+{
+  "retiredPluginIds": [
+    "dev.memory",
+    "dev.agent-device-cloud",
+    "dev.adc-studio",
+    "dev.theme-demo",
+    "dev.service-baseurl"
+  ],
+  "deletions": [
+    {
+      "path": "extensions/dev.service-baseurl",
+      "reason": "User requested removal of the obsolete no-op Service Base URLs builtin plugin; current Runtime/ADC settings remain authoritative."
+    },
+    {
+      "path": "extensions/dev.byteintl-model/manifest.json",
+      "reason": "User requested removal of the obsolete ByteIntl builtin adapter; shared account plugin sources remain available."
+    },
+    {
+      "path": "extensions/dev.memory",
+      "reason": "User approved removal of the builtin Memory plugin; preserve native identity memory."
+    },
+    {
+      "path": "extensions/dev.agent-device-cloud",
+      "reason": "User approved removal of the builtin ADC plugin; connection and SDK now belong to Runtime."
+    },
+    {
+      "path": "extensions/dev.adc-studio",
+      "reason": "User approved removal of ADC Studio test plugin."
+    },
+    {
+      "path": "extensions/dev.theme-demo",
+      "reason": "User approved removal of the builtin theme demo."
+    },
+    {
+      "path": "extensions/dev.tools/file-archive-preview.mjs",
+      "reason": "Move file rendering to an account development plugin and preserve native document and top-level sign-in behavior."
+    },
+    {
+      "path": "extensions/dev.tools/file-data-preview.mjs",
+      "reason": "Move file rendering to an account development plugin and preserve native document and top-level sign-in behavior."
+    },
+    {
+      "path": "extensions/dev.tools/file-format-preview.js",
+      "reason": "Move file rendering to an account development plugin and preserve native document and top-level sign-in behavior."
+    }
+  ],
+  "files": [
+    {
+      "path": "scripts/package-byteintl-model-plugin.mjs",
+      "sha256": "4dc0c212fdbb940f33a2bb86f94055226146ca017aee8fbcabb7e7be2ace4998",
+      "reason": "Keep optional external adapter packaging compatible while moving its manifest outside builtin discovery."
+    },
+    {
+      "path": "scripts/plugin-manifests/byteintl-model.json",
+      "sha256": "42a05f157844da757e6ec5380e6057dbcc5750758246238c366223c5beb3e8b2",
+      "reason": "Packaging-only metadata for the optional external adapter; never a builtin plugin manifest."
+    },
+    {
+      "path": "src/plugin/externalized.ts",
+      "sha256": "0d62a44356945d33c35fa5880862d9173631d47ef76af6ed928ad10dff6f29aa",
+      "reason": "User requested removal of ByteIntl and Service Base URLs builtin plugins; prevent builtin cache restoration while preserving account/external packages."
+    },
+    {
+      "path": "extensions/dev.tools/runtime.js",
+      "sha256": "b98fea7849d3955c63b95ea12a06e9ba8d14136fc3df158aa58cbf78bec6097e",
+      "reason": "Restore verified production Runtime plugin lifecycle r2 input."
+    },
+    {
+      "path": "packages/runtime-client/src/extension-package.mjs",
+      "sha256": "f9844aaf8d08566e637efd5f6e3f2d7b1ef0e0b6d32ad9f630f9d15da715811c",
+      "reason": "Restore verified production Runtime plugin lifecycle r2 input."
+    },
+    {
+      "path": "extensions/dev.agents/main.js",
+      "sha256": "e30033c89511950ccff5f3932acebf663b6840d5257474dbf923fd58e9f123f3",
+      "reason": "Approved cumulative UX and ADC migration."
+    },
+    {
+      "path": "extensions/dev.comments/main.js",
+      "sha256": "1cccd826b9d9a67e234f319a297e132ebedeaebf061054738fa429646acf583d",
+      "reason": "User requested smoother comment creation, following and adjacent interactions; preserve prompt preparation and focus after showing, consolidate source scrolling after tab activation, upgrade coalesced explicit renders, cancel outdated toggle/reveal/focus requests on new user intent and commit control focus with final positioning while respecting reduced motion."
+    },
+    {
+      "path": "extensions/dev.comments/styles.css",
+      "sha256": "ea41ae109d6939e1e2e0b65a679ec6d4e7d19cbdd8ab6680e91bf1db71c4f9fd",
+      "reason": "User requested smoother comment creation and hidden comment scrollbars; show positioned comments with a short fade, disable conflicting browser anchoring and hide scrollbars while preserving scrolling."
+    },
+    {
+      "path": "extensions/dev.langchain-chat/main.js",
+      "sha256": "8ec48fe97e8e80c61294049bdaaaccb8b23cbd0b6c419ac626a57ac3c2d149a7",
+      "reason": "Approved cumulative UX and ADC migration."
+    },
+    {
+      "path": "extensions/dev.langchain-chat/programmatic-session.js",
+      "sha256": "f330787d8bacecf60d948656434051d7cb7afdea612376a6269ca3a08d093fda",
+      "reason": "User approved sandbox file optimization: propagate actual file origins and artifacts, preserving confirmed origins during request replay."
+    },
+    {
+      "path": "extensions/dev.langchain-chat/runtime-backend.js",
+      "sha256": "2ca1b6b36e294c09f23d09d84dfa3de81b9b9a3ae87ecd91a7d9084d73b71386",
+      "reason": "Approved cumulative UX and removal of retired builtin Memory context mapping."
+    },
+    {
+      "path": "extensions/dev.langchain-chat/runtime-user-model-store.js",
+      "sha256": "4b557fc71aa9be1c74e31e8711af96f6e9ce3f2c086741f35ea9c0d215082c73",
+      "reason": "Approved cumulative UX and ADC migration."
+    },
+    {
+      "path": "extensions/dev.plugins/main.js",
+      "sha256": "8814e0bd5b777fb465e114fda714dc8bf36be93c749fa8f817f855c54d8d9934",
+      "reason": "Preserve cumulative production plugin UX; remove unused display text for the user-retired Service Base URLs plugin."
+    },
+    {
+      "path": "extensions/dev.plugins/marketplace.css",
+      "sha256": "fb9b81756f58c63a14c044ffc9700e7e261d54d7702281ea0f1361507f279699",
+      "reason": "Approved cumulative UX and ADC migration."
+    },
+    {
+      "path": "extensions/dev.plugins/styles.css",
+      "sha256": "766b8670c05c64c54f32078c11be14d5c5976093fb92c25bc1dfc329790ae112",
+      "reason": "Approved cumulative UX and ADC migration."
+    },
+    {
+      "path": "extensions/dev.search-replace/main.js",
+      "sha256": "f47cfef6fe87def704ed8935f2a6ab54ea049ff9bde3b47e93971b0e334de295",
+      "reason": "Approved cumulative UX and ADC migration."
+    },
+    {
+      "path": "extensions/dev.session-manager/collaboration-client.js",
+      "sha256": "fc20fcbc5b1344fe57a815141de86261751169ca9c61c1228046faaeebfe8548",
+      "reason": "Approved cumulative UX and ADC migration."
+    },
+    {
+      "path": "extensions/dev.session-manager/main.js",
+      "sha256": "6dd2b3f63141c17b51edeb062e86ca1d4897f10136dd6cc54d7ae69f34b76fd6",
+      "reason": "Approved cumulative UX and ADC migration."
+    },
+    {
+      "path": "extensions/dev.session-manager/session-document-projector.js",
+      "sha256": "bf316ebf0a8388c17d26693acb3b3f97d70328e0cf7f859c15279fba1161c36c",
+      "reason": "User approved sandbox file optimization: preserve output artifacts on reload."
+    },
+    {
+      "path": "extensions/dev.session-manager/storage/remote.js",
+      "sha256": "7c542c9ff6ac8955220817ea8c4d36a89635fa68fb79ccbe25663ee8af04e593",
+      "reason": "User approved sandbox file optimization: restore actual original invocation receipts."
+    },
+    {
+      "path": "extensions/dev.session-manager/styles.css",
+      "sha256": "df68ba19665c1d0cda7805e040d829acd2ceec4375049c2024afa767eeac989d",
+      "reason": "Approved cumulative UX and ADC migration."
+    },
+    {
+      "path": "extensions/dev.session-manager/ui/list-renderer.js",
+      "sha256": "450c68c6feb4bce04b45c9a88a07e1ea42312d5b59565e675eb1308e6d2a8239",
+      "reason": "Approved cumulative UX and ADC migration."
+    },
+    {
+      "path": "extensions/dev.session-manager/ui/sidebar-view.js",
+      "sha256": "0ff2f649e24ce9f44d9cc1e0cc59c7177e609c6f37d7b1ed7bf894ddf263822f",
+      "reason": "Approved cumulative UX and ADC migration."
+    },
+    {
+      "path": "extensions/dev.terminal-enhanced/main.js",
+      "sha256": "b643a5aea7369d765a24387e9e62626527952dd0595c8eaeea6e27346d424557",
+      "reason": "Approved cumulative UX and ADC migration."
+    },
+    {
+      "path": "extensions/dev.terminal-manager/main.js",
+      "sha256": "b34ec4c00dd229261f3a06b1173693358a4226fdcc585332f147e8641488518c",
+      "reason": "Approved cumulative UX and ADC migration."
+    },
+    {
+      "path": "extensions/dev.terminal-manager/manifest.json",
+      "sha256": "fb90469ef20e5a8a73df63de863790c736f0dfcae47f79353aeca5833195e2e7",
+      "reason": "Approved cumulative UX and ADC migration."
+    },
+    {
+      "path": "extensions/dev.toc/main.js",
+      "sha256": "79d819bf6a4e56bc587551c9b22cd7b709d6741d6e3a88824c52ef4e69a2d940",
+      "reason": "Approved cumulative UX and ADC migration."
+    },
+    {
+      "path": "extensions/dev.toc/manifest.json",
+      "sha256": "7d2e18d09da5140d432e2412a093964b0e496ece79c9865a67384555c39ed1c0",
+      "reason": "Approved cumulative UX and ADC migration."
+    },
+    {
+      "path": "extensions/dev.toc/styles.css",
+      "sha256": "2889a803432bbba0da3835c1d977b05494943ce3e4f00cb4571e1b30791e029c",
+      "reason": "Approved cumulative UX and ADC migration."
+    },
+    {
+      "path": "extensions/dev.tools/context-file-resources.js",
+      "sha256": "6e19194939a55f595fe9564b76262a7858eee4a3c68d4ae74f62d777379cbadc",
+      "reason": "User approved sandbox file optimization: stable account/workspace file origins."
+    },
+    {
+      "path": "extensions/dev.tools/context-panel.js",
+      "sha256": "3105c50f10db725d7af58f8031e8ab6c5da9c87518feb0259f943b760250007f",
+      "reason": "User approved sandbox file optimization: unify preview and generated artifacts; confirm unknown historical sources once. Move file rendering to an account development plugin and preserve native document and top-level sign-in behavior."
+    },
+    {
+      "path": "extensions/dev.tools/files-panel.js",
+      "sha256": "fb0cc865f73b69ce087e3ee12f7bc3b3c200587a72df851086613f664d947c14",
+      "reason": "User approved sandbox file optimization: independent cloud directory provider without terminal creation. User approved unified media, structured data, Office and archive previews; retain authorized source identity, stream requested byte ranges, cancel disposed readers and preserve existing text editing and retired plugins. Move file rendering to an account development plugin and preserve native document and top-level sign-in behavior."
+    },
+    {
+      "path": "src/ui/workbench/commandPalette.ts",
+      "sha256": "0b8ccda07e1782085867d293103487e8c8b0c8e3ffcf830b21af9e835ce6339f",
+      "reason": "Preserve unified Files navigation; exclude the user-retired ByteIntl builtin from command discovery."
+    },
+    {
+      "path": "extensions/dev.tools/tool-calls.js",
+      "sha256": "65e37fd11c2b1e12d4e2c042afb94bf5dbc01b33fc028ed0975376b204c038b3",
+      "reason": "User approved sandbox file optimization: open sandbox tool files by confirmed reference."
+    },
+    {
+      "path": "package-lock.json",
+      "reason": "Lock the complete merged Workbench and unified Admin dependencies for clean installs.",
+      "sha256": "747c4ace636f9224ee6133821b1a981631d6fcd54b312f84d36bc8ac12993478"
+    },
+    {
+      "path": "package.json",
+      "reason": "Synchronize the existing unified Admin dependencies alongside the current Workbench source.",
+      "sha256": "9a3fa0857fceff419011fc5ca301a61b705d40db546f3bc1bd2cafaf46af8365"
+    },
+    {
+      "path": "packages/runtime-client/src/session-annotations.mjs",
+      "sha256": "1b3023f97635043c8d138a7e620b7841a2844083e2f5c9fa0e20bb1cb79cd163",
+      "reason": "Approved cumulative UX and ADC migration."
+    },
+    {
+      "path": "packages/runtime/src/agent-engine.ts",
+      "sha256": "1045c883ba6f7cbc41635dbc5367b785b42cd82d90f4d73e1d63e283ab0e1bd0",
+      "reason": "User approved sandbox file optimization: publish provider-confirmed execution origins and files."
+    },
+    {
+      "path": "packages/runtime/src/protocol.ts",
+      "sha256": "68e07c498c2381a9c4fe9a5c5b007d89ba62d4a112be3875ec163a860d5a69a1",
+      "reason": "User approved sandbox file optimization: shared sandbox reference protocol."
+    },
+    {
+      "path": "src/chat/annotations.ts",
+      "sha256": "a7fef63ae7492c8b4097a9fb827d278e30a5952541f839cb1939fff31b139526",
+      "reason": "User approved sandbox file optimization: preserve completion origins and artifacts in annotations."
+    },
+    {
+      "path": "src/chat/conversation-viewport.js",
+      "sha256": "8ea2a4119a08282e590e72c2f141c31018353ce6729b0c3ba4dc3ef70a6d94b5",
+      "reason": "Approved cumulative UX and ADC migration."
+    },
+    {
+      "path": "src/chat/markdown-dom.js",
+      "sha256": "5d3a3a427c8f6ae0a12f784085c280540fbed99bcad129df396d2e496618c60f",
+      "reason": "Approved cumulative UX and ADC migration."
+    },
+    {
+      "path": "src/editor/EditorCore.ts",
+      "sha256": "aa74c163baef5cc4ce2335d7f4df2e631b948233139b51613239abf198fc2c63",
+      "reason": "Approved cumulative UX and ADC migration."
+    },
+    {
+      "path": "src/editor/conversation-outline.ts",
+      "sha256": "4e031b9844e9b3c51f6abff749547236428f2265a1f866e1e52fa7e3f4e90085",
+      "reason": "Approved cumulative UX and ADC migration."
+    },
+    {
+      "path": "src/editor/extensions/selection-toolbar/index.ts",
+      "sha256": "1e097cabea6a82e18cb33cc5924cec2e352a4edb8c55c39f1eebbc30d311232f",
+      "reason": "Approved cumulative UX and ADC migration."
+    },
+    {
+      "path": "src/editor/link-detector.ts",
+      "sha256": "07f5eadb9005194ae4ef84fcd51bcca4464305d1867fbcf26089e321e8c7ccae",
+      "reason": "Approved cumulative UX and ADC migration."
+    },
+    {
+      "path": "src/editor/wysiwyg.ts",
+      "sha256": "6c2797be47570e08502c3dfc4180b93ad790e0fe36e79d09d15ba1bda9728f54",
+      "reason": "Approved cumulative UX and ADC migration."
+    },
+    {
+      "path": "src/ext/registry.ts",
+      "sha256": "3ae382707295a6d4a12c0546e7a7af613d8b1928e132a7ff7cae0108e5a91168",
+      "reason": "Approved cumulative UX and ADC migration."
+    },
+    {
+      "path": "src/main.ts",
+      "sha256": "b5bc7a776319a6a34918f7cc790accf9e73d48480062e4d86899946065ae1b44",
+      "reason": "Preserve cumulative production UX and ADC migration; remove the user-retired ByteIntl builtin from plugin catalog discovery."
+    },
+    {
+      "path": "src/panel/PanelManager.ts",
+      "sha256": "63b0f64a6c02a99998404b27a5b3778c1887df44a40785982f0638379b2550d8",
+      "reason": "Approved cumulative UX and ADC migration."
+    },
+    {
+      "path": "src/panel/types.ts",
+      "sha256": "fbd7b4ceacf5b50c4b5c728bd659c0fb797f3ac43a9fd5b0b5caf8fb0e165588",
+      "reason": "Approved cumulative UX and ADC migration."
+    },
+    {
+      "path": "src/plugin/loader.ts",
+      "sha256": "57682926250dde367992445611ea2bba769f69a25793974d7543dd16931422f3",
+      "reason": "Approved cumulative UX and ADC migration."
+    },
+    {
+      "path": "src/plugin/manager.ts",
+      "sha256": "70d86ccf1f9693c2808b41e27e1c5ed369364ea7efc14c212a43517781612a41",
+      "reason": "Preserve production plugin lifecycle; exclude retired ByteIntl builtin catalog/cache records, retaining same-ID account and external packages."
+    },
+    {
+      "path": "src/runtime/conversation-submission.js",
+      "sha256": "4b9eeb3223b3a1751916e208251b2211d0f446a9e98c9d94b673e97797b51540",
+      "reason": "Approved cumulative UX and ADC migration."
+    },
+    {
+      "path": "src/runtime/workbench-plugin-policy.ts",
+      "sha256": "05dadaf0dc52bbf9c3df1cca63dfda01ddf593f7859e2ded59fcee5736945357",
+      "reason": "Preserve Runtime-hosted plugin policy; remove the obsolete Service Base URLs compatibility exception. Move file rendering to an account development plugin and preserve native document and top-level sign-in behavior."
+    },
+    {
+      "path": "src/styles.css",
+      "sha256": "74f5b8307fae0df539e605dce43c636151290bbbe6db4cb969df5ba0d66d22c0",
+      "reason": "Approved cumulative UX and ADC migration."
+    },
+    {
+      "path": "src/ui/editor-header-menu.ts",
+      "sha256": "be8d7bf71a9501d35a4e3089e2c9eee650b274a883f73dfdaad45b4d826737bd",
+      "reason": "Approved cumulative UX and ADC migration."
+    },
+    {
+      "path": "src/ui/editor-header.ts",
+      "sha256": "f766bdee723255bbdeda44ad14b1a9152ec7fd8f3948f8839c2b2cc34053dcd8",
+      "reason": "Approved cumulative UX and ADC migration."
+    },
+    {
+      "path": "src/ui/icons.ts",
+      "sha256": "31902141bf6e6a89c91c533f937ca76beab19b35eeaec8e778dc727a110fdbc6",
+      "reason": "Approved cumulative UX and ADC migration."
+    },
+    {
+      "path": "src/ui/workbench/workbench.ts",
+      "sha256": "e1449795e6d8cab51069b351ab147f526edea2e04fb8be0bcd836d2f0117bc5d",
+      "reason": "User approved sandbox file optimization: load HTML/Markdown resources from the original file provider. Move file rendering to an account development plugin and preserve native document and top-level sign-in behavior."
+    },
+    {
+      "path": "apps/runtime/src/adc-sdk.mjs",
+      "reason": "Preserve the deployed ADC SDK including durable consumption confirmation; deployed SHA verified.",
+      "sha256": "bef4db4e149f7692d4cf472b75c2d7308ee53d8d673e1a5b2d8dffbe12381cd7"
+    },
+    {
+      "path": "src/runtime/adc-workspace-sdk.mjs",
+      "sha256": "83a66f255563bc777be9a9e277871c5b4d203f8aabafde5670e45e0eaf5a7d05",
+      "reason": "Retain native ADC after builtin removal."
+    },
+    {
+      "path": "apps/runtime/src/adc-connection-service.mjs",
+      "sha256": "e68ede07e337d4bfb485cefd25b077149480ba0a6f35e7b5134c393f32e468f6",
+      "reason": "Retain native ADC after builtin removal."
+    },
+    {
+      "path": "apps/runtime/src/adc-connection-http-handler.mjs",
+      "sha256": "f062ebe533260e8ca4e4ba8f41f8135013443faa3be6172d374d75247e8271b6",
+      "reason": "Retain native ADC after builtin removal."
+    },
+    {
+      "path": "src/runtime/workbench-adc-connection.mjs",
+      "sha256": "d16deb5361d4409ea7e2d81d24bee87ca6eb16f55e7ae38bee613b8bee367c94",
+      "reason": "Retain native ADC after builtin removal."
+    },
+    {
+      "path": "src/runtime/adc-workspace-client.mjs",
+      "sha256": "4613d2ef3b9205ed56273e4e2d96e90441a03c27d85ae2b39de03fcb02c30f67",
+      "reason": "Retain native ADC after builtin removal."
+    },
+    {
+      "path": "src/pwa-navigation.ts",
+      "sha256": "7c06e9b1e97158926c63a8d52fdb7ba13113550bd3bc122055382fb5e5158a8a",
+      "reason": "User approved unified media, structured data, Office and archive previews; retain authorized source identity, stream requested byte ranges, cancel disposed readers and preserve existing text editing and retired plugins."
+    },
+    {
+      "path": "src/ui/workbench/runtime.ts",
+      "sha256": "9b0ceab750dffbc1c93e183ed26b71615fcfe5bf47a9ec97749861390cfe7aee",
+      "reason": "User approved unified media, structured data, Office and archive previews; retain authorized source identity, stream requested byte ranges, cancel disposed readers and preserve existing text editing and retired plugins. Move file rendering to an account development plugin and preserve native document and top-level sign-in behavior."
+    },
+    {
+      "path": "src/runtime/file-preview-source.mjs",
+      "sha256": "cba14f53b0d4494ce676db7bbaeb52edcd24fa5fcc5a05bb07bd0d5ce092ba95",
+      "reason": "User approved unified media, structured data, Office and archive previews; retain authorized source identity, stream requested byte ranges, cancel disposed readers and preserve existing text editing and retired plugins. Move file rendering to an account development plugin and preserve native document and top-level sign-in behavior."
+    },
+    {
+      "path": "src/runtime/adc-file-provider.mjs",
+      "sha256": "c354d3198f7e6b599f444423a69a138426e247afd4b0e88568f93fc263da2b1f",
+      "reason": "User approved unified media, structured data, Office and archive previews; retain authorized source identity, stream requested byte ranges, cancel disposed readers and preserve existing text editing and retired plugins."
+    },
+    {
+      "path": "src/runtime/sandbox-file-provider.mjs",
+      "sha256": "1ba4bd11709bef970dded80faeb2022854553d268a45e7e4a24820bfafaa5956",
+      "reason": "User approved unified media, structured data, Office and archive previews; retain authorized source identity, stream requested byte ranges, cancel disposed readers and preserve existing text editing and retired plugins."
+    },
+    {
+      "path": "extensions/dev.tools/file-preview.js",
+      "sha256": "43e44489282225d7eb36da237d261f107e045c2084b98be9983ec909c8082320",
+      "reason": "User approved unified media, structured data, Office and archive previews; retain authorized source identity, stream requested byte ranges, cancel disposed readers and preserve existing text editing and retired plugins. Move file rendering to an account development plugin and preserve native document and top-level sign-in behavior."
+    },
+    {
+      "path": "extensions/dev.tools/file-preview-resources.mjs",
+      "sha256": "8e618028f100302142c2fc56151a51eff7dd5d9f4ca766cb164ae7bc58116924",
+      "reason": "User approved unified media, structured data, Office and archive previews; retain authorized source identity, stream requested byte ranges, cancel disposed readers and preserve existing text editing and retired plugins."
+    },
+    {
+      "path": "extensions/dev.tools/terminal-preview-commands.mjs",
+      "sha256": "b173a84d61dc19416aff399dbff6cd5b5f0e7c81d89ec8ef88a55ff30fd18f18",
+      "reason": "User approved unified media, structured data, Office and archive previews; retain authorized source identity, stream requested byte ranges, cancel disposed readers and preserve existing text editing and retired plugins."
+    },
+    {
+      "path": "public/file-preview/worker.js",
+      "sha256": "77ff32726dfff238eedc4e124cb75eac0a253a9e87fedf9479e332640d5d4da7",
+      "reason": "User approved unified media, structured data, Office and archive previews; retain authorized source identity, stream requested byte ranges, cancel disposed readers and preserve existing text editing and retired plugins."
+    },
+    {
+      "path": "public/file-preview/player.html",
+      "sha256": "8f51aa1712dcad06a08e00af5214b5216ab2dca5990abc74a0effd08f143b3e8",
+      "reason": "User approved unified media, structured data, Office and archive previews; retain authorized source identity, stream requested byte ranges, cancel disposed readers and preserve existing text editing and retired plugins. Move file rendering to an account development plugin and preserve native document and top-level sign-in behavior."
+    },
+    {
+      "path": "public/file-preview/player.js",
+      "sha256": "353ed5d28436e0ecfc8a748f8311694c625c3583d1cc8424ca237581c2575515",
+      "reason": "User approved unified media, structured data, Office and archive previews; retain authorized source identity, stream requested byte ranges, cancel disposed readers and preserve existing text editing and retired plugins. Move file rendering to an account development plugin and preserve native document and top-level sign-in behavior."
+    },
+    {
+      "path": "apps/runtime/src/sandbox/workspace-file-command.mjs",
+      "sha256": "c209073e51d3afdb4e597ba75a38bad11a70f37e8d3b0ff759fccdf47f29e246",
+      "reason": "User approved unified media, structured data, Office and archive previews; retain authorized source identity, stream requested byte ranges, cancel disposed readers and preserve existing text editing and retired plugins."
+    },
+    {
+      "path": "apps/runtime/src/workbench-static-http-handler.mjs",
+      "sha256": "65097370a7e01582bb9683a06fa1f9cfb92441f0464e8eb7024a281c025d5f7c",
+      "reason": "User approved unified media, structured data, Office and archive previews; retain authorized source identity, stream requested byte ranges, cancel disposed readers and preserve existing text editing and retired plugins. Move file rendering to an account development plugin and preserve native document and top-level sign-in behavior."
+    },
+    {
+      "path": "extensions/dev.tools/file-preview-transport.mjs",
+      "sha256": "e4affc05c3fcf39e2cca8007032268df5731f897de7d953d181b9259029ed229",
+      "reason": "Move file rendering to an account development plugin and preserve native document and top-level sign-in behavior."
+    },
+    {
+      "path": "scripts/preview-plugin-workbench.mjs",
+      "sha256": "a8708dcc814e875c249e154b5c740c84bbc67addccddd34ca67bbfc0cecebbb8",
+      "reason": "Move file rendering to an account development plugin and preserve native document and top-level sign-in behavior."
+    },
+    {
+      "path": "src/ui/workbench/document-navigation.mjs",
+      "sha256": "d18bd19d628388b6d23936fe04a6698267b4f859aa3714cd146368f47d180b1c",
+      "reason": "Move file rendering to an account development plugin and preserve native document and top-level sign-in behavior."
+    }
+  ]
+}

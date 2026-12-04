@@ -19,7 +19,9 @@ const ICON_PATHS: IconPathMap = {
   "fold-vertical": '<path d="M6 4h12"/><path d="M6 20h12"/><path d="m8 9 4 4 4-4"/><path d="m8 15 4-4 4 4"/>',
   "unfold-vertical": '<path d="M6 4h12"/><path d="M6 20h12"/><path d="m8 13 4-4 4 4"/><path d="m8 11 4 4 4-4"/>',
   "list-tree": '<path d="M6 5h12"/><path d="M10 12h8"/><path d="M10 19h8"/><path d="M6 5v14"/><path d="M6 12h2M6 19h2"/>',
+  "list-unordered": '<path d="M9 6h11M9 12h11M9 18h11"/><path d="M4 6h.01M4 12h.01M4 18h.01" stroke-width="3"/>',
   "layout-grid": '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>',
+  storefront: '<path d="M4 10v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8" fill="currentColor" fill-opacity=".08"/><path d="M5 4h14l2 6a3 3 0 0 1-6 0 3 3 0 0 1-6 0 3 3 0 0 1-6 0l2-6Z" fill="currentColor" fill-opacity=".12"/><path d="M9 10 10 4M15 10 14 4M10 20v-5h4v5"/>',
   "columns-2": '<rect x="4" y="5" width="16" height="14" rx="2"/><path d="M12 5v14"/>',
   "panel-bottom": '<rect x="4" y="5" width="16" height="14" rx="2"/><path d="M4 14h16"/>',
   "panel-right": '<rect x="4" y="5" width="16" height="14" rx="2"/><path d="M14 5v14"/>',
@@ -35,6 +37,7 @@ const ICON_PATHS: IconPathMap = {
   info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5"/><path d="M12 8h.01"/>',
   account: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="9" r="3"/><path d="M6.7 18.2c.9-2.7 2.7-4 5.3-4s4.4 1.3 5.3 4"/>',
   monitor: '<rect x="4" y="5" width="16" height="12" rx="2"/><path d="M9 21h6"/><path d="M12 17v4"/>',
+  devices: '<rect x="3" y="4" width="18" height="13" rx="3" fill="currentColor" fill-opacity=".12"/><path d="M12 17v3M8 20h8"/>',
   server: '<rect x="3" y="3" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/><path d="M7 6.5h.01M7 17.5h.01M11 6.5h6M11 17.5h6"/>',
   globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3a13 13 0 0 1 0 18"/><path d="M12 3a13 13 0 0 0 0 18"/>',
   browser: '<rect x="4" y="5" width="16" height="14" rx="2"/><path d="M4 9h16"/><path d="M8 7h.01M11 7h.01"/><path d="M9 13h6M9 16h4"/>',
@@ -66,6 +69,7 @@ const ICON_PATHS: IconPathMap = {
   "file-plus": '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8Z"/><path d="M14 3v5h5M12 12v6M9 15h6"/>',
   "share-2": '<circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="m8.6 10.5 6.8-4m-6.8 7 6.8 4"/>',
   target: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1"/>',
+  focus: '<path d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2"/><circle cx="12" cy="12" r="3" fill="currentColor" fill-opacity=".08"/>',
   file: '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8Z"/><path d="M14 3v5h5"/>',
   "file-text": '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8Z"/><path d="M14 3v5h5"/><path d="M9 13h6M9 17h5"/>',
   braces: '<path d="M8 4H7a2 2 0 0 0-2 2v3a2 2 0 0 1-2 2 2 2 0 0 1 2 2v3a2 2 0 0 0 2 2h1"/><path d="M16 4h1a2 2 0 0 1 2 2v3a2 2 0 0 0 2 2 2 2 0 0 0-2 2v3a2 2 0 0 1-2 2h-1"/>',
@@ -77,6 +81,7 @@ const ICON_PATHS: IconPathMap = {
   bot: '<rect x="6" y="8" width="12" height="10" rx="3"/><path d="M12 4v4"/><path d="M9 13h.01M15 13h.01"/><path d="M10 18v2h4v-2"/>',
   conversations: '<path d="M7 16H5l-3 3V7a3 3 0 0 1 3-3h10a3 3 0 0 1 3 3v1"/><path d="M9 9h9a4 4 0 0 1 4 4v8l-4-3H9a3 3 0 0 1-3-3v-3a3 3 0 0 1 3-3Z"/><path d="M10 13h7"/>',
   "messages-square": '<path d="M21 14a4 4 0 0 1-4 4H8l-5 3V7a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4Z"/><path d="M8 9h8M8 13h5"/>',
+  "message-circle": '<path d="M7.4 19.6a9 9 0 1 0-3-3L3 21l4.4-1.4Z" fill="currentColor" fill-opacity=".08"/><path d="M8 10h8M8 14h5"/>',
   "message-circle-plus": '<path d="M2.992 16.342a2 2 0 0 1 .094 1.167l-1.065 3.29a1 1 0 0 0 1.236 1.168l3.413-.998a2 2 0 0 1 1.099.092 10 10 0 1 0-4.777-4.719"/><path d="M8 12h8M12 8v8"/>',
   tag: '<path d="M20 12 12 20 4 12V4h8l8 8Z"/><path d="M8 8h.01"/>',
   heading: '<path d="M6 5v14M18 5v14M6 12h12"/><path d="M14 19h5"/>',
@@ -88,6 +93,7 @@ const ICON_PATHS: IconPathMap = {
   eye: '<path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/>',
   search: '<circle cx="11" cy="11" r="7"/><path d="m16.5 16.5 4 4"/>',
   terminal: '<path d="m5 7 5 5-5 5"/><path d="M12 17h7"/>',
+  "terminal-window": '<rect x="3" y="4" width="18" height="16" rx="3" fill="currentColor" fill-opacity=".12"/><path d="m7 9 3 3-3 3M13 15h4"/>',
   keyboard: '<rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 10h.01M11 10h.01M15 10h.01M19 10h.01M7 14h.01M11 14h6"/>',
   hash: '<path d="M4 9h16"/><path d="M4 15h16"/><path d="M10 3 8 21"/><path d="M16 3l-2 18"/>',
   loader: '<path d="M12 3v3M12 18v3M4.9 4.9 7 7M17 17l2.1 2.1M3 12h3M18 12h3M4.9 19.1 7 17M17 7l2.1-2.1"/>'
@@ -201,8 +207,9 @@ const CODICON_ALIASES: Record<string, string> = {
   hubot: "agent",
   robot: "agent",
   agent: "agent",
-  "comment-discussion": "messages-square",
-  "comments": "messages-square",
+  "comment-discussion": "message-circle",
+  comment: "message-circle",
+  "comments": "message-circle",
   "book": "book-open",
   tag: "tag",
   pin: "pin",
@@ -221,7 +228,7 @@ const CODICON_ALIASES: Record<string, string> = {
   loading: "loader"
 };
 
-const NATIVE_CODICON_NAMES = new Set(["comment-discussion", "remote"]);
+const NATIVE_CODICON_NAMES = new Set(["remote"]);
 
 function normalizeCodiconName(name: string): string {
   return String(name || "").trim().replace(/^codicon-/, "").replace(/[^a-z0-9-]/gi, "");

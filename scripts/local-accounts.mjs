@@ -209,7 +209,7 @@ function runtimeProcess(config) {
       ZION_RUNTIME_TOOL_MODE: "node",
       ZION_RUNTIME_PLUGINS: process.env.ZION_RUNTIME_PLUGINS
         || "dev.session-manager,dev.skills,dev.tools,dev.plugins,"
-        + "dev.terminal-manager,dev.identity,dev.memory,dev.agents,"
+        + "dev.terminal-manager,dev.identity,dev.agents,"
         + "dev.scheduler,dev.langchain-chat,dev.mail,"
         + "dev.context-compression,dev.goal,dev.observability",
       ZION_RUNTIME_EXTERNAL_PLUGINS:

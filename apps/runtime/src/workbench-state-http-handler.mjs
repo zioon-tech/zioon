@@ -263,7 +263,8 @@ export function createWorkbenchStateHttpHandler({
     if (key != null && request.method === "GET") {
       const value = await store.readKV(key);
       if (!value) {
-        json(response, 404, { error: "key not found" });
+        if (url.searchParams.get("optional") === "1") json(response, 200, { key, value: null });
+        else json(response, 404, { error: "key not found" });
       } else {
         json(response, 200, value);
       }

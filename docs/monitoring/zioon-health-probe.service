@@ -1,0 +1,17 @@
+[Unit]
+Description=Zioon external public health checks
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=zioon-monitor
+WorkingDirectory=/opt/zioon-monitor
+StateDirectory=zioon-monitor
+ExecStart=/usr/bin/node scripts/admin-health-probe.mjs --config /etc/zioon-monitor/config.json --state /var/lib/zioon-monitor/state.json
+TimeoutStartSec=55
+SuccessExitStatus=1
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true

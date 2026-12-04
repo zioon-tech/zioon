@@ -514,6 +514,7 @@ export function TerminalDetailScreen() {
   const session = sessions.data?.find((item) => terminalId(item) === decoded);
 
   useEffect(() => {
+    if (decoded.startsWith("adc-terminal-") && !session) return;
     const host = hostRef.current;
     if (!host) return;
     const terminal = new Terminal({
@@ -545,7 +546,7 @@ export function TerminalDetailScreen() {
     fit.fit();
     terminal.writeln("Connecting to terminal...");
     terminalRef.current = terminal;
-    const connection = connectPty(decoded, terminal.cols, terminal.rows);
+    const connection = connectPty(decoded, terminal.cols, terminal.rows, session);
     connectionRef.current = connection;
     const dataDisposable = connection.onData((data) => terminal.write(data));
     const transportDisposable = connection.onTransportChange((nextStatus) => {
@@ -583,9 +584,9 @@ export function TerminalDetailScreen() {
       connectionRef.current = null;
       terminalRef.current = null;
     };
-  }, [decoded]);
+  }, [decoded, session?.id, session?.generation]);
 
-  const transportLabel = status.transport === "webrtc"
+  const transportLabel = status.transport === "adc" ? "ADC" : status.transport === "webrtc"
     ? `直连${status.roundTripTimeMs != null ? ` · ${status.roundTripTimeMs}ms` : ""}`
     : status.transport === "relay"
       ? "中转连接"

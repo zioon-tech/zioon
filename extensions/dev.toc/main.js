@@ -8,18 +8,23 @@ import { workbenchStorage as localStorage } from "../../src/runtime/workbench-sp
  * - Editor context menu item "Table of Contents"
  */
 import { ViewPlugin } from "@codemirror/view";
+import { mountEditorHeaderMenu } from "../../src/ui/editor-header-menu";
 import { cleanOutlineTitle, getConversationOutlineActiveIds, getConversationOutlineVisiblePosition, parseOutlineHeadings, parseOutlineRoleBlocks, renderConversationOutline } from "../../src/editor/conversation-outline";
 
 let extensionCtx = null;
+const TOC_WIDTH = { default: 248, min: 208, max: 480 };
 const I18N_NS = "dev.toc";
 const I18N_MESSAGES = {
   "zh-CN": {
     "category.toc": "目录",
     "cmd.show": "显示目录",
+    "cmd.copy": "复制目录 (Markdown)",
     "cmd.insert": "插入目录 (Markdown)",
     "cmd.toggleGroupByRole": "切换目录按角色分组",
     "menu.contents": "目录",
     "menu.groupByRole": "目录：按角色分组",
+    "ui.groupByRole": "按角色分组",
+    "ui.copyFailed": "复制目录失败",
     "ui.contents": "目录",
     "ui.empty": "未找到标题 (使用 #、##、### ...)",
     "ui.insertHere": "在此插入目录",
@@ -31,10 +36,13 @@ const I18N_MESSAGES = {
   "en-US": {
     "category.toc": "TOC",
     "cmd.show": "Show TOC",
+    "cmd.copy": "Copy TOC (Markdown)",
     "cmd.insert": "Insert TOC (Markdown)",
     "cmd.toggleGroupByRole": "Toggle TOC Group by Role",
     "menu.contents": "Contents",
     "menu.groupByRole": "TOC: Group by Role",
+    "ui.groupByRole": "Group by Role",
+    "ui.copyFailed": "Failed to copy TOC",
     "ui.contents": "Contents",
     "ui.empty": "No headings found (use #, ##, ### ...)",
     "ui.insertHere": "Insert TOC Here",
@@ -428,7 +436,7 @@ export function createConversationOutlineController(ctx, host, options = {}) {
     wrapper: null,
     panel: null,
     button: null,
-    groupBtn: null,
+    menu: null,
     toggleAllBtn: null,
     editorEl: null,
     scrollerEl: null,
@@ -599,17 +607,6 @@ export function createConversationOutlineController(ctx, host, options = {}) {
     } catch {}
   };
 
-  const syncGroupBtnUI = (ui = tocUI) => {
-    try {
-      const groupBtn = ui?.groupBtn;
-      if (!groupBtn) return;
-      const on = !!host?.state?.get?.('toc.groupByRole');
-      groupBtn.style.opacity = on ? "1" : "0.7";
-      groupBtn.style.background = on ? "var(--ext-toc-hover, var(--border))" : "transparent";
-      groupBtn.style.color = on ? "var(--ext-toc-active-fg, var(--accent))" : "var(--ext-toc-fg, var(--fg))";
-      groupBtn.title = on ? "按角色分组：开" : "按角色分组：关";
-    } catch {}
-  };
   const getTOCCollapsedMode = () => {
     try {
       const raw = localStorage.getItem(TOC_COLLAPSED_MODE_KEY);
@@ -684,9 +681,8 @@ export function createConversationOutlineController(ctx, host, options = {}) {
       wrapper.style.position = "relative";
 
       // Ensure the panel has a stable flex-basis/width
-      let basis = ui.panel.offsetWidth || 240;
-      if (basis <= 0) basis = 240;
-      basis = Math.max(220, Math.min(480, basis));
+      let basis = ui.panel.offsetWidth || TOC_WIDTH.default;
+      basis = Math.max(TOC_WIDTH.min, Math.min(TOC_WIDTH.max, basis));
       ui.panel.style.flex = `0 0 ${basis}px`;
       ui.panel.style.width = `${basis}px`;
       // Ensure panel maintains flex column layout for sticky toolbar
@@ -874,6 +870,7 @@ export function createConversationOutlineController(ctx, host, options = {}) {
   };
 
   const closeSideTOC = (ui = tocUI) => {
+    ui?.menu?.close?.();
     if (!ui?.wrapper || !ui?.panel || !ui?.editorEl) return;
     ui.panel.style.display = "none";
     ui.overlay = false;
@@ -1070,6 +1067,7 @@ export function createConversationOutlineController(ctx, host, options = {}) {
     try {
       ui?.debouncedUpdate?.cancel?.();
       ui?.dragCleanup?.();
+      ui?.menu?.dispose?.();
       closeSideTOC(ui);
       if (ui?.panel) ui.panel.remove();
       if (!ui?.surfaceOwnsLayout && ui?.originalParent && ui?.editorEl) {
@@ -1154,8 +1152,12 @@ export function createConversationOutlineController(ctx, host, options = {}) {
     return out.join("\n") + "\n";
   };
 
-  const insertMarkdownTOC = () => {
-    const ed = host.window.activeEditor;
+  const commandEditor = (target) => {
+    if (typeof target?.editor?.getValue === "function") return target.editor;
+    return typeof target?.getValue === "function" ? target : host.window.activeEditor;
+  };
+  const insertMarkdownTOC = (target) => {
+    const ed = commandEditor(target);
     if (!ed) return;
     const tocText = buildTOCText(ed);
     ed.replaceSelection(tocText);
@@ -1165,8 +1167,20 @@ export function createConversationOutlineController(ctx, host, options = {}) {
   const d1 = host.commands.registerCommand("toc.show", () => {
     return toggleSideTOC();
   });
-  const d2 = options.readOnly ? null : host.commands.registerCommand("toc.insert", () => insertMarkdownTOC());
-  ctx.subscriptions.push(d1);
+  const dCopy = host.commands.registerCommand("toc.copy", async (target) => {
+    const ed = commandEditor(target);
+    if (!ed) return false;
+    try {
+      await navigator.clipboard.writeText(buildTOCText(ed));
+      return true;
+    } catch (error) {
+      host.notification?.show?.(`${t("ui.copyFailed", "复制目录失败")}：${error?.message || String(error)}`,
+        { type: "error" });
+      return false;
+    }
+  });
+  const d2 = options.readOnly ? null : host.commands.registerCommand("toc.insert", (target) => insertMarkdownTOC(target));
+  ctx.subscriptions.push(d1, dCopy);
   if (d2) ctx.subscriptions.push(d2);
 
   // 初始化分组开关状态（localStorage -> state）
@@ -1299,21 +1313,18 @@ export function createConversationOutlineController(ctx, host, options = {}) {
           const panel = document.createElement("div");
           panel.className = "zion-toc-sidepanel";
           panel.style.display = "none";
-          panel.style.flex = "0 0 268px";
-          panel.style.width = "268px";
-          panel.style.minWidth = "240px";
-          panel.style.maxWidth = "480px";
+          panel.style.flex = `0 0 ${TOC_WIDTH.default}px`;
+          panel.style.width = `${TOC_WIDTH.default}px`;
+          panel.style.minWidth = `${TOC_WIDTH.min}px`;
+          panel.style.maxWidth = `${TOC_WIDTH.max}px`;
           panel.style.height = "100%";
           // Prevent horizontal scrolling in the TOC side panel; allow only vertical scrolling
           panel.style.display = "none";
           panel.style.flexDirection = "column";
-          panel.style.background = "var(--ext-toc-bg, var(--editor-bg, var(--bg)))";
-          // remove right border to avoid visual divider
-          panel.style.borderRight = "none";
-          // panel.style.boxShadow = "2px 0 8px rgba(0,0,0,0.15)";
 
           // 拖拽右侧边框调整宽度
           const resizer = document.createElement("div");
+          resizer.className = "zion-toc-resizer";
           resizer.style.position = "absolute";
           resizer.style.top = "0";
           resizer.style.right = "-3px";
@@ -1329,8 +1340,8 @@ export function createConversationOutlineController(ctx, host, options = {}) {
           let isResizing = false;
           let startX = 0;
           let startWidth = 0;
-          const minWidth = 240;
-          const maxWidth = 480;
+          const minWidth = TOC_WIDTH.min;
+          const maxWidth = TOC_WIDTH.max;
 
           resizer.addEventListener("mousedown", (e) => {
             isResizing = true;
@@ -1367,50 +1378,16 @@ export function createConversationOutlineController(ctx, host, options = {}) {
           // Insert panel before the real editor so TOC never becomes part of CodeMirror's DOM.
           wrapper.insertBefore(panel, edEl);
 
-          // Button toolbar (right-aligned, icons only)
+          // Icon-only toolbar; dimensions and states share one style.
           const toolbar = document.createElement("div");
-          toolbar.style.display = "flex";
-          toolbar.style.alignItems = "center";
-          toolbar.style.gap = "8px";
-          toolbar.style.padding = "10px 8px 8px";
-          toolbar.style.justifyContent = "flex-start";
-          toolbar.style.flexShrink = "0";
-          toolbar.style.flexGrow = "0";
-          // ensure toolbar spans full width and align buttons to the right
-          toolbar.style.width = "100%";
-
-          // 分组模式切换按钮
-          const groupBtn = document.createElement("button");
-          groupBtn.innerHTML = iconHtml("list-tree", 14);
-          groupBtn.setAttribute('aria-label', '按角色分组 TOC');
-          groupBtn.title = "按角色分组 TOC";
-          // Use the same base visual style as other toolbar buttons (icon-only, no border/background)
-          groupBtn.style.background = "transparent";
-          groupBtn.style.color = "var(--ext-toc-fg, var(--fg))";
-          groupBtn.style.border = "none";
-          groupBtn.style.borderRadius = "4px";
-          groupBtn.style.padding = "4px";
-          groupBtn.style.fontSize = "12px";
-          groupBtn.style.cursor = "pointer";
-          groupBtn.style.opacity = "0.7";
-          groupBtn.style.transition = "opacity 120ms ease";
-          ui.groupBtn = groupBtn;
-          groupBtn.onclick = () => host.commands.executeCommand("toc.toggleGroupByRole");
-          toolbar.appendChild(groupBtn);
-          syncGroupBtnUI(ui);
+          toolbar.className = "zion-toc-toolbar";
+          toolbar.setAttribute("role", "group");
+          toolbar.setAttribute("aria-label", t("ui.contents", "Contents"));
 
           const toggleAllBtn = document.createElement("button");
           toggleAllBtn.setAttribute('aria-label', '折叠全部');
           toggleAllBtn.title = "折叠全部";
-          toggleAllBtn.style.background = "transparent";
-          toggleAllBtn.style.color = "var(--ext-toc-fg, var(--fg))";
-          toggleAllBtn.style.border = "none";
-          toggleAllBtn.style.borderRadius = "4px";
-          toggleAllBtn.style.padding = "4px";
-          toggleAllBtn.style.fontSize = "12px";
-          toggleAllBtn.style.cursor = "pointer";
-          toggleAllBtn.style.opacity = "0.7";
-          toggleAllBtn.style.transition = "opacity 120ms ease";
+          toggleAllBtn.type = "button";
           toggleAllBtn.onclick = () => {
             try {
               const total = tocState.allCollapsibleIds.size;
@@ -1434,100 +1411,17 @@ export function createConversationOutlineController(ctx, host, options = {}) {
           ui.toggleAllBtn = toggleAllBtn;
           syncToggleAllBtn(ui);
 
-          // 复制按钮（内联 clipboard SVG）
-          const copyBtn = document.createElement("button");
-          copyBtn.innerHTML = iconHtml("copy", 14);
-          copyBtn.setAttribute('aria-label', '复制 TOC 到剪贴板');
-          copyBtn.title = "复制 TOC 到剪贴板";
-          copyBtn.style.background = "transparent";
-          copyBtn.style.color = "var(--ext-toc-fg, var(--fg))";
-          copyBtn.style.border = "none";
-          copyBtn.style.borderRadius = "4px";
-          copyBtn.style.padding = "4px";
-          copyBtn.style.fontSize = "12px";
-          copyBtn.style.cursor = "pointer";
-          copyBtn.style.opacity = "0.7";
-          copyBtn.style.transition = "opacity 120ms ease";
-          copyBtn.onclick = () => {
-            const ed = host.window.activeEditor;
-            if (!ed) return;
-            try {
-              const text = buildTOCText(ed);
-              navigator.clipboard.writeText(text);
-            } catch (e) {
-              // best-effort: fallback to simple flat TOC
-              try {
-                const maybeView = (ed && ed.core && ed.core.view) ? ed.core.view : null;
-                const headings = maybeView ? parseHeadingsFromView(maybeView) : parseHeadingsFromText(ed.getValue());
-                if (!headings || headings.length === 0) navigator.clipboard.writeText("<!-- TOC: no headings found -->\n");
-                else {
-                  const lines = headings.map(h => {
-                    const indent = "  ".repeat(Math.max(0, h.level - 1));
-                    const s = slugify(h.title);
-                    return `${indent}- [${h.title}](#${s})`;
-                  });
-                  const tocBlock = ["<!-- TOC start -->", ...lines, "<!-- TOC end -->"].join("\n") + "\n";
-                  navigator.clipboard.writeText(tocBlock);
-                }
-              } catch {}
-            }
-          };
-          toolbar.appendChild(copyBtn);
-
-          // 插入按钮（内联 plus SVG）
-          const insertBtn = document.createElement("button");
-          insertBtn.innerHTML = iconHtml("add", 14);
-          insertBtn.setAttribute('aria-label', '插入 TOC 到光标处');
-          insertBtn.title = "插入 TOC 到光标处";
-          insertBtn.style.background = "transparent";
-          insertBtn.style.color = "var(--ext-toc-fg, var(--fg))";
-          insertBtn.style.border = "none";
-          insertBtn.style.borderRadius = "4px";
-          insertBtn.style.padding = "4px";
-          insertBtn.style.fontSize = "12px";
-          insertBtn.style.cursor = "pointer";
-          insertBtn.style.opacity = "0.7";
-          insertBtn.style.transition = "opacity 120ms ease";
-          insertBtn.onclick = () => {
-            host.commands.executeCommand("toc.insert");
-          };
-          if (!options.readOnly) toolbar.appendChild(insertBtn);
-
           // 收起按钮（使用内联 chevron-left SVG）
           const collapseBtn = document.createElement("button");
           collapseBtn.innerHTML = iconHtml("chevron-left", 14);
           collapseBtn.setAttribute('aria-label', '收起目录');
           collapseBtn.title = "收起目录";
-          collapseBtn.style.background = "transparent";
-          collapseBtn.style.color = "var(--ext-toc-fg, var(--fg))";
-          collapseBtn.style.border = "none";
-          collapseBtn.style.borderRadius = "4px";
-          collapseBtn.style.padding = "4px";
-          collapseBtn.style.fontSize = "12px";
-          collapseBtn.style.cursor = "pointer";
-          collapseBtn.style.opacity = "0.7";
-          collapseBtn.style.transition = "opacity 120ms ease";
+          collapseBtn.type = "button";
           collapseBtn.onclick = () => {
             setTOCCollapsedMode("manual-collapsed");
             closeSideTOC(ui);
           };
           toolbar.appendChild(collapseBtn);
-
-          // Add hover effects for all buttons
-          const buttons = [groupBtn, toggleAllBtn, copyBtn, insertBtn, collapseBtn];
-          buttons.forEach(btn => {
-            btn.addEventListener('mouseenter', () => {
-              btn.style.opacity = '1';
-            });
-            btn.addEventListener('mouseleave', () => {
-              // For group button, keep higher opacity when active
-              if (btn === groupBtn && !!host?.state?.get?.('toc.groupByRole')) {
-                btn.style.opacity = '1';
-              } else {
-                btn.style.opacity = '0.7';
-              }
-            });
-          });
 
           panel.appendChild(toolbar);
 
@@ -1540,6 +1434,16 @@ export function createConversationOutlineController(ctx, host, options = {}) {
           list.style.maxWidth = "100%";
           list.style.boxSizing = "border-box";
           panel.appendChild(list);
+          ui.menu = mountEditorHeaderMenu(panel, {
+            list: () => [{
+              id: "toc.toggleGroupByRole",
+              title: t("ui.groupByRole", "按角色分组"),
+              kind: "toggle",
+              getChecked: () => !!host.state.get("toc.groupByRole"),
+              onClick: () => host.commands.executeCommand("toc.toggleGroupByRole")
+            }],
+            context: () => ({ panelId: ui.panelId || "", sessionId: getSessionIdFromEditor(editor) || "" })
+          }, { trigger: "contextmenu", label: t("ui.contents", "目录") });
 
           // Save refs
           ui.wrapper = wrapper;
@@ -1587,10 +1491,9 @@ export function createConversationOutlineController(ctx, host, options = {}) {
           applySideLayout(ui);
         }
       });
-      // 监听分组模式状态变化以同步按钮样式与列表
+      // 监听分组模式状态变化以同步列表
       const groupModeSub = host.state.onDidChange("toc.groupByRole", () => {
         try {
-          try { syncGroupBtnUI(ui); } catch {}
           if (ui.open) ui.debouncedUpdate?.();
         } catch {}
       });

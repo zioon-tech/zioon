@@ -1,145 +1,35 @@
-import { describe, expect, it, vi } from "vitest";
-import {
-  externalizedPluginIdForDevSession,
-  resolveExternalizedPluginServiceBaseUrl,
-  syncExternalizedBuiltinPlugins
-} from "../src/plugin/externalized";
-import type { HttpPluginInstaller } from "../src/plugin/http-installer";
-import type { PluginManager } from "../src/plugin/manager";
-import type { PluginInfo } from "../src/plugin/types";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { syncExternalizedBuiltinPlugins } from "../src/plugin/externalized";
 
-function identityPlugin(version: string, origin: "dev" | "external"): PluginInfo {
-  return {
-    id: "dev.identity",
-    name: "Identity",
-    version,
-    path: origin === "dev"
-      ? "http://127.0.0.1:8767/plugins/dev/dev-old"
-      : "http://127.0.0.1:8767/plugins/dev.identity/download",
-    manifest: {
-      name: "dev.identity",
-      version,
-      zion: {
-        id: "dev.identity",
-        name: "Identity",
-        version,
-        main: "./dist/main.js"
-      }
-    },
-    state: "installed",
-    dependencies: [],
-    peerDependencies: [],
-    createdAt: 1,
-    updatedAt: 1,
-    isLegacy: false,
-    enabled: true,
-    origin
-  };
+afterEach(() => vi.unstubAllGlobals());
+const entry = { id: "zion.identity", publisher: { origin: "official" }, artifact: { plugin: { id: "dev.identity" } } };
+function fixture(options: any = {}) {
+  const request = vi.fn(async () => Response.json({ entries: [entry], events: [], ...options.snapshot }));
+  vi.stubGlobal("fetch", request);
+  const catalog = { install: vi.fn(async () => ({})) };
+  const manager: any = { get: () => options.local, getPluginOrigin: (p: any) => p.origin,
+    getEnabledPreference: () => options.preference, removeDevSessionRecord: vi.fn() };
+  return { request, catalog, manager, run: (enabled = true) => syncExternalizedBuiltinPlugins({
+    pluginManager: manager, catalog, baseUrl: "https://runtime.test", enabled
+  }) };
 }
-
-describe("externalized plugin sync", () => {
-  it("recognizes externalized development sessions by plugin id or source directory", () => {
-    expect(externalizedPluginIdForDevSession({
-      pluginId: "dev.identity"
-    })).toBe("dev.identity");
-    expect(externalizedPluginIdForDevSession({
-      dir: "C:\\Users\\zion\\.zion-next\\plugins\\dev.identity\\"
-    })).toBe("dev.identity");
-    expect(externalizedPluginIdForDevSession({
-      dir: "/tmp/dev.other"
-    })).toBeNull();
+describe("application UI delivery through the account catalog", () => {
+  it("preserves the explicit hosted disable switch without contacting a service", async () => {
+    const f = fixture(); await f.run(false);
+    expect(f.request).not.toHaveBeenCalled(); expect(f.catalog.install).not.toHaveBeenCalled();
   });
-
-  it("uses the Runtime gateway only for a same-origin hosted Workbench", () => {
-    expect(resolveExternalizedPluginServiceBaseUrl({
-      configuredServiceBaseUrl: "http://127.0.0.1:8767",
-      runtimeServiceBaseUrl:
-        "http://127.0.0.1:8766/v1/device-services/plugin-service",
-      pageOrigin: "http://127.0.0.1:5177"
-    })).toBe("http://127.0.0.1:8767");
-
-    expect(resolveExternalizedPluginServiceBaseUrl({
-      configuredServiceBaseUrl: "http://127.0.0.1:8767",
-      runtimeServiceBaseUrl:
-        "https://zion.example/v1/device-services/plugin-service",
-      pageOrigin: "https://zion.example"
-    })).toBe("https://zion.example/v1/device-services/plugin-service");
+  it("migrates the released UI while preserving a disabled preference", async () => {
+    const f = fixture({ local: { origin: "external" }, preference: false }); await f.run();
+    expect(f.catalog.install).toHaveBeenCalledWith("zion.identity", { applicationDefault: true, enabled: false });
+    expect(f.manager.removeDevSessionRecord).not.toHaveBeenCalled();
+    expect(String(f.request.mock.calls[0][0])).toBe("https://runtime.test/v1/marketplace/snapshot");
   });
-
-  it("stops a stale server-side dev session before installing the ZIP package", async () => {
-    const installed = identityPlugin("0.1.3", "external");
-    const released = identityPlugin("0.1.7", "external");
-    const pluginManager = {
-      listDevSessionRecords: vi.fn(() => ({})),
-      get: vi.fn(() => installed),
-      getPluginOrigin: vi.fn((plugin) => plugin.origin),
-      removeDevSessionRecord: vi.fn(() => true),
-      getEnabledPreference: vi.fn(() => true),
-      installFromInfo: vi.fn(async () => released)
-    } as unknown as PluginManager;
-    const pluginInstaller = {
-      installFromService: vi.fn(async () => ({
-        success: true,
-        plugin: released,
-        warnings: []
-      }))
-    } as unknown as HttpPluginInstaller;
-    const fetchImpl = vi.fn(async (input: string | URL | Request) => {
-      const url = String(input);
-      if (url.endsWith("/plugins/dev/list")) {
-        return {
-          ok: true,
-          json: async () => ({
-            success: true,
-            data: {
-              sessions: [
-                {
-                  devId: "dev-identity",
-                  dir: "/Users/test/.zion-next/plugins/dev.identity"
-                },
-                {
-                  devId: "dev-other",
-                  dir: "/Users/test/.zion-next/plugins/dev.other"
-                }
-              ]
-            }
-          })
-        } as Response;
-      }
-      return {
-        ok: true,
-        text: async () => ""
-      } as Response;
-    });
-
-    const logger = { log: vi.fn(), warn: vi.fn() };
-    await syncExternalizedBuiltinPlugins({
-      pluginManager,
-      pluginInstaller,
-      serviceBaseUrl: "http://127.0.0.1:8767/",
-      logger,
-      fetchImpl
-    });
-
-    expect(fetchImpl).toHaveBeenCalledWith(
-      "http://127.0.0.1:8767/plugins/dev/stop",
-      expect.objectContaining({
-        method: "POST",
-        body: JSON.stringify({ devId: "dev-identity" })
-      })
-    );
-    expect(fetchImpl).not.toHaveBeenCalledWith(
-      "http://127.0.0.1:8767/plugins/dev/stop",
-      expect.objectContaining({
-        body: JSON.stringify({ devId: "dev-other" })
-      })
-    );
-    expect(pluginManager.removeDevSessionRecord).toHaveBeenCalledWith({
-      pluginId: "dev.identity"
-    });
-    expect(pluginInstaller.installFromService).toHaveBeenCalledWith("dev.identity");
-    expect(pluginManager.installFromInfo).toHaveBeenCalledWith(released, {
-      enabled: true
-    });
+  it("leaves a current development source and its records untouched", async () => {
+    const f = fixture({ local: { origin: "dev" } }); await f.run();
+    expect(f.catalog.install).not.toHaveBeenCalled(); expect(f.manager.removeDevSessionRecord).not.toHaveBeenCalled();
+  });
+  it("never restores a user's removed default after the bounded event log expires", async () => {
+    const f = fixture({ snapshot: { applicationDefaults: { "zion.identity": true } } }); await f.run();
+    expect(f.catalog.install).not.toHaveBeenCalled();
   });
 });

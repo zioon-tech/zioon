@@ -77,6 +77,7 @@ export function createSchedulerHttpHandler({
   availableModels,
   availableNodes,
   authorizeTask = null,
+  authorizeMutation = null,
   onTaskChanged = null,
   maxRequestBytes = DEFAULT_MAX_REQUEST_BYTES
 }) {
@@ -100,6 +101,10 @@ export function createSchedulerHttpHandler({
     try {
       const path = url.pathname;
       if (!path.startsWith("/v1/scheduler")) return false;
+      // Cancellation remains available for an execution that already started.
+      if (!["GET", "HEAD"].includes(request.method) && !matchRunPath(path, "/cancel")) {
+        await authorizeMutation?.(request.zionPrincipal);
+      }
 
       if (request.method === "GET" && path === "/v1/scheduler/tasks") {
         json(response, 200, { tasks: await scheduler.listTasks() });

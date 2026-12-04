@@ -105,7 +105,7 @@ export function forgetSharedWorkbenchDocument(id: string) {
   workbenchStorage.setItem("zion.sharing.documents", JSON.stringify([...documents.values()]));
 }
 
-const sessionKeys = new Set(["sessionId", "session_id", "workbenchSessionId", "documentId"]);
+const sessionKeys = new Set(["sessionId", "session_id", "workbenchSessionId", "documentId", "bodySessionId", "detailSessionId"]);
 function rewriteDocumentValue(value: any, document: SharedWorkbenchDocument, inbound = false): any {
   if (Array.isArray(value)) return value.map(entry => rewriteDocumentValue(entry, document, inbound));
   if (!value || typeof value !== "object") return value;
@@ -229,17 +229,20 @@ export function installWorkbenchSpaceTransport(baseUrl: string) {
     const session = url.pathname.match(/^\/v1\/(?:workbench-state\/)?sessions\/([^/]+)/);
     const run = url.pathname.match(/^\/v1\/runs\/([^/]+)/);
     const memory = /^\/v1\/plugins\/dev\.identity\/files\//.test(url.pathname);
+    const workflowCommand = /^\/v1\/plugins\/(?:dev\.goal|dev\.context-compression)\/commands$/.test(url.pathname) && method === "POST";
     const runSubmit = ["/v1/runs", "/v1/runs/preview", "/v1/plugins/dev.langchain-chat/commands"].includes(url.pathname);
+    const statusCommand = workflowCommand && body?.action === "status";
+    const cardDetailsRead = /^\/v1\/workbench-state\/sessions\/[^/]+\/card-details$/.test(url.pathname) && method === "POST";
     const asset = /^\/v1\/assets(?:\/|$)/.test(url.pathname);
     const selectedId = session ? decodeURIComponent(session[1])
-      : runSubmit ? body?.sessionId || body?.metadata?.workbenchSessionId || ""
+      : runSubmit || workflowCommand ? body?.sessionId || body?.metadata?.workbenchSessionId || ""
       : run ? documentForRun(decodeURIComponent(run[1]))
       : memory || asset ? url.searchParams.get("document") || currentWorkbenchDocument()
       : /^\/v1\/workbench-state\/events/.test(url.pathname) ? url.searchParams.get("session_id") || "" : "";
     const document = sharedWorkbenchDocument(selectedId);
     if (isSharedWorkbenchDocument(selectedId) && !document) throw new Error("请从分享侧边栏重新打开文档");
     if (document) {
-      if (!["GET", "HEAD"].includes(method) && document.role === "viewer") throw new Error("这篇分享文档仅可查看");
+      if (!["GET", "HEAD"].includes(method) && !statusCommand && !cardDetailsRead && document.role === "viewer") throw new Error("这篇分享文档仅可查看");
       headers.set("x-zioon-content-space", document.originSpaceId);
       headers.set("x-zioon-content-document", document.documentId);
       if (session) url.pathname = url.pathname.replace(session[1], encodeURIComponent(document.documentId));
@@ -263,7 +266,11 @@ export function installWorkbenchSpaceTransport(baseUrl: string) {
       if (value?.sharedContent) markSharedWorkbenchContent(selectedId);
     }
     if (document && [403, 404].includes(response.status)) {
-      (globalThis as any).window?.zion?.events?.emit?.("sharing/documentAccessChanged", { sessionId: document.localId });
+      const failure = await response.clone().json().catch(() => null);
+      const code = failure?.code || failure?.error;
+      if (["document_not_found", "share_access_revoked", "space_membership_required"].includes(code)) {
+        (globalThis as any).window?.zion?.events?.emit?.("sharing/documentAccessChanged", { sessionId: document.localId });
+      }
     }
     return document ? localDocumentResponse(response, document) : response;
   };

@@ -1,0 +1,2234 @@
+{
+  "version": 1,
+  "baseline": "zioon-recovery-20261126-r2",
+  "baselineSource": "verified served Workbench release, independently of Runtime",
+  "review": "workbench-preservation-review.json",
+  "files": [
+    {
+      "path": "extensions/dev.adc-studio/fixture.mjs",
+      "baselineSha256": "74a1de7bf97a0e76a4e74a9938f4a2ae08a95a23316334529bc5c04c37298a6d"
+    },
+    {
+      "path": "extensions/dev.adc-studio/manifest.json",
+      "baselineSha256": "56323a0477ad6450a8cf87cc860966f020e6053d54d8a402df7a025927a9cb96",
+      "reviewedSha256": "07446dcee8e75576a4bc513e53784c243e732c84a11b626de71d2c752e64ca72",
+      "reason": "Reviewed ADC migration: preserve the current execution, file, model or plugin integration."
+    },
+    {
+      "path": "extensions/dev.adc-studio/panel.mjs",
+      "baselineSha256": "42cbb9a1dddc313b56b1cb36eeb7977be8106f8f8a33c0086300c2a9d1189429",
+      "reviewedSha256": "5b53c90d54e3329243f1f67740f68a35cfaeaeac968fff0374f449578eac087b",
+      "reason": "Reviewed ADC migration: preserve the current execution, file, model or plugin integration."
+    },
+    {
+      "path": "extensions/dev.adc-studio/runtime-src.mjs",
+      "baselineSha256": "0e731241dc043d570f021f71520f7b60ae8968ba2645a4abe4991b24c89b291c",
+      "reviewedSha256": "3aed3f1ce612171a9dc8116015782b1cb20ee170458f518d4d9d1d60a91925fa",
+      "reason": "Reviewed ADC migration: preserve the current execution, file, model or plugin integration."
+    },
+    {
+      "path": "extensions/dev.adc-studio/runtime.mjs",
+      "baselineSha256": "a59a9924b510469440f434c5d0113cbbb31782df5f2012666d452800c15ed988",
+      "reviewedSha256": "942153bf9f7384d1bb94fbb1efd50f1c1c5c3fe1469490c9f74859039a7b9fdc",
+      "reason": "Reviewed ADC migration: preserve the current execution, file, model or plugin integration."
+    },
+    {
+      "path": "extensions/dev.adc-studio/schema-src.mjs",
+      "baselineSha256": "c909eb617c9ce4477393cba2c5ee6baa925707d2727bdfe94e62aa965367f8ac"
+    },
+    {
+      "path": "extensions/dev.adc-studio/schema.mjs",
+      "baselineSha256": "df364f0f6ecd7b644df32e078a4c7df861ac7110634b31247391f1c66c4e04c8"
+    },
+    {
+      "path": "extensions/dev.adc-studio/skills/adc-studio/SKILL.md",
+      "baselineSha256": "6eea4123ae3921280f9e43338ed46daa62e2d7248137356e3d4bd7e78e9e6a1a"
+    },
+    {
+      "path": "extensions/dev.adc-studio/styles.css",
+      "baselineSha256": "92fd516f905f29600fe8d92bf8dc97c3389c64b29e618cbf7b72619b4ad77b98"
+    },
+    {
+      "path": "extensions/dev.adc-studio/workbench-dev.mjs",
+      "baselineSha256": "c6b95a800c697fd97bd42cc0b0a430fc580fe3bdcaddead7b5e3e18ba0d391ae"
+    },
+    {
+      "path": "extensions/dev.adc-studio/workbench.mjs",
+      "baselineSha256": "39cd5b250b1d8a425b9dd79350b35decb0a932fe4a5315167e3b93cb06680d92",
+      "reviewedSha256": "ab2cd30be31bb5464cab215cdc2653491ba051f8e43488ec90c9d165c63a8558",
+      "reason": "Reviewed ADC migration: preserve the current execution, file, model or plugin integration."
+    },
+    {
+      "path": "extensions/dev.agent-device-cloud/README.md",
+      "baselineSha256": "ff1eee9c20067392ce1facb44e7e5c145b7a4d65011216da79f8e51776e4dcd8"
+    },
+    {
+      "path": "extensions/dev.agent-device-cloud/VALIDATION.md",
+      "baselineSha256": "f0695047f57e8fb968e34e5e08e6128269ec143f425aeb732b5afb82cd547f4f"
+    },
+    {
+      "path": "extensions/dev.agent-device-cloud/host-compat.patch",
+      "baselineSha256": "3ebb7ae1fe796e716b8b46d3c97d4ea4b23086e3697a0adad866f51ae4e08f88"
+    },
+    {
+      "path": "extensions/dev.agent-device-cloud/manifest.json",
+      "baselineSha256": "b2b0c2ce8452132cb7d203ad3f5d65ad119507c61d9b7c0b40e9d07f077829b9",
+      "reviewedSha256": "e1be7166c4e2632c15e85bcf9c1418421acd554a394641f1f3a9a9ba1bc94544",
+      "reason": "Reviewed terminal OAuth hotfix: bump the ADC integration to 0.1.5."
+    },
+    {
+      "path": "extensions/dev.agent-device-cloud/runtime.mjs",
+      "baselineSha256": "3976de84e1cecf4dc516bd6f9de873041b720d9d6febeb3aacf1608a542318d2",
+      "reviewedSha256": "3dd78d19b020b5414fd54a667f9be28b5f2c25ef04c5e91f8f25a3ae6310fe6b",
+      "reason": "Reviewed terminal OAuth hotfix: allow only the official Workbench callback through the authenticated Runtime proxy."
+    },
+    {
+      "path": "extensions/dev.agent-device-cloud/runtime/vendor.mjs",
+      "baselineSha256": "3d5a0f56178c32ab5a6018d77c2a69e39d27076f887f1cb528f9d3c6abcd8d30",
+      "reviewedSha256": "804358282a16e2423b8459b69f4ef69b761edde9e03810d2ee8398ded40c5b4c",
+      "reason": "Reviewed ADC migration: preserve the current execution, file, model or plugin integration."
+    },
+    {
+      "path": "extensions/dev.agent-device-cloud/skills/adc-setup/SKILL.md",
+      "baselineSha256": "643c4d4edc2b6fa4c58086f0289574a3d5466beeacf558c1ab189a70358910c7"
+    },
+    {
+      "path": "extensions/dev.agent-device-cloud/skills/adc/SKILL.md",
+      "baselineSha256": "38db61a54c83ebf2d2eb6599d2a1d03bed35235d7a60aab02090d2002bf128cb"
+    },
+    {
+      "path": "extensions/dev.agent-device-cloud/skills/agent-device-cloud/SKILL.md",
+      "baselineSha256": "a21f59a44baf816135851a63989d9bbacb32711be86dd53557c49b2fa1e013df"
+    },
+    {
+      "path": "extensions/dev.agent-device-cloud/skills/agent-device-cloud/references/account-and-device-management.md",
+      "baselineSha256": "7c3f3f73e28ffa9d90adb8b962855bdd1e52f65b7ad7a9f7859f20df16ab3bca"
+    },
+    {
+      "path": "extensions/dev.agent-device-cloud/skills/agent-device-cloud/references/getting-started.md",
+      "baselineSha256": "7f74cc49fa5fcb45d5f89bf30ef6ede4a7792452c965626caefae827d761a7f9"
+    },
+    {
+      "path": "extensions/dev.agent-device-cloud/skills/agent-device-cloud/references/tool-invocation.md",
+      "baselineSha256": "f5c60314b9f8a6d4be31fd2d3516dc00ae813d79912f6d26f794975fcef9aa3b"
+    },
+    {
+      "path": "extensions/dev.agent-device-cloud/styles.css",
+      "baselineSha256": "9b264f0d91f215c4b751fdfe8166d8bbd514dd8ba09f137668daa69b14d41604"
+    },
+    {
+      "path": "extensions/dev.agent-device-cloud/workbench.mjs",
+      "baselineSha256": "6926f491406fbf4214202f6e07e246c696938aacecb35730b4fb78f25b9c61fd",
+      "reviewedSha256": "94815e5beb04c5686c5cea1c4b568f1153e013cd845f0413f895ebfdb7d0200f",
+      "reason": "Move OAuth completion into authenticated Workbench startup so optional ADC activation cannot skip login."
+    },
+    {
+      "path": "extensions/dev.agents/agents-runtime-shared.js",
+      "baselineSha256": "c2f92da98a318eeb393879c858b16ac6a342c2d2b96e0e86b47c0b1579676fa1"
+    },
+    {
+      "path": "extensions/dev.agents/agents-runtime-state.js",
+      "baselineSha256": "d40563b0d2ab981292263300e19850c8516a15fcdd1ee0475239c3f537755f8a"
+    },
+    {
+      "path": "extensions/dev.agents/main.js",
+      "baselineSha256": "17f498a2066a265a1b1d9d6b290d529c02f14cff6ccf7063990af96518bc7f59"
+    },
+    {
+      "path": "extensions/dev.agents/manifest.json",
+      "baselineSha256": "fe81f7e7a4d7d12e60dd937ba9a50b5fbe90f773c7a5ad3e0d6285d44a14760a"
+    },
+    {
+      "path": "extensions/dev.agents/programmatic-task-core.js",
+      "baselineSha256": "b4e4773697848b13270caf916982a86a3bf267a2ce1080a5d9fe0157f067217f"
+    },
+    {
+      "path": "extensions/dev.agents/runtime.js",
+      "baselineSha256": "b3729ae7d564e2854bd701e4efba88f683dc8d19e1f47377a7ca7dab5adb1fe0",
+      "reviewedSha256": "69c63226e99e305c2249b8ffacdda7e9dbf0ac7ad941357dcd2f4cb8e200a6a3",
+      "reason": "Reviewed ADC migration: preserve the current execution, file, model or plugin integration."
+    },
+    {
+      "path": "extensions/dev.agents/styles.css",
+      "baselineSha256": "be23d89b9a6a84e6d53e460a2de90ea91ae66b31538ae60f6dee7c239a25e53e"
+    },
+    {
+      "path": "extensions/dev.autocompletion/main.js",
+      "baselineSha256": "6cfc8694b733ccdacd1ee2dd14ab591671c9a0d2678a2878b18adf1be35ef9e9"
+    },
+    {
+      "path": "extensions/dev.autocompletion/manifest.json",
+      "baselineSha256": "273811cb4d50c6ff566a4f15272f4c305be178c4ef8c65a45744d5d3fa1f878a"
+    },
+    {
+      "path": "extensions/dev.byteintl-model/README.md",
+      "baselineSha256": "63ef17f116df441352cf6f1f55c59baefbd92ddfbb6d420ac1221a5ffd550a7f"
+    },
+    {
+      "path": "extensions/dev.byteintl-model/byteintl-adapter.js",
+      "baselineSha256": "908d767b1f9522df173adb723e65b88fe84ae0ad7d7c072cde241eea655398c7",
+      "reviewedSha256": "4c95ff63b9ec6872929f239da19335916b8c767f99e26d60e9f733f52ebd25a5",
+      "reason": "Reviewed ADC migration: preserve the current execution, file, model or plugin integration."
+    },
+    {
+      "path": "extensions/dev.byteintl-model/install-profile.mjs",
+      "baselineSha256": "2c2084028316266fd72b8921d5cb819ef558587bed567857cc9e5d64ea351e39"
+    },
+    {
+      "path": "extensions/dev.byteintl-model/manifest.json",
+      "baselineSha256": "42a05f157844da757e6ec5380e6057dbcc5750758246238c366223c5beb3e8b2"
+    },
+    {
+      "path": "extensions/dev.byteintl-model/model-provider.js",
+      "baselineSha256": "8b4f56dccc91ac573cb036b952b1f0e148d7edb14fc1ae14207c2c969a881ece",
+      "reviewedSha256": "228ddd5a9e797676f2187143e247afcec1b056bc580d4f95fb5b1c1c6707b63d",
+      "reason": "Reviewed ADC migration: preserve the current execution, file, model or plugin integration."
+    },
+    {
+      "path": "extensions/dev.byteintl-model/package.json",
+      "baselineSha256": "d98f299fbdc8b18cf5e2eea9cd8704ab6bd06ea52da1e27987d27686b2af288f"
+    },
+    {
+      "path": "extensions/dev.byteintl-model/runtime.js",
+      "baselineSha256": "7ba66ac83d1dbe556a8a95856c258e914c0117b4c29df916337528ae164aba9f"
+    },
+    {
+      "path": "extensions/dev.comments/main.js",
+      "baselineSha256": "8c27fab0f6db8dfb6c39fe4136f8d352c42e4a5902ba546ac1298b4631b6d510"
+    },
+    {
+      "path": "extensions/dev.comments/manifest.json",
+      "baselineSha256": "5ed47aa6f44a85406afc95c21bcdae041aa0e355f8a6c16a213dcac776b3a2de"
+    },
+    {
+      "path": "extensions/dev.comments/styles.css",
+      "baselineSha256": "893470e111b14d5b2b7db5317fe465a1a4d8ba5d4d6d38ab83c10bde94f38c1b"
+    },
+    {
+      "path": "extensions/dev.context-compression/README.md",
+      "baselineSha256": "3ae8825d86d4bd5fd9e65450fc50222bdb20c151f8306a9cb80b3a6a23143265"
+    },
+    {
+      "path": "extensions/dev.context-compression/compression-core.js",
+      "baselineSha256": "ff0e1f8309fcbd72485bcc5033c873ef0079ea10438fe7621f61dd1b97c5489b"
+    },
+    {
+      "path": "extensions/dev.context-compression/compression-runtime-shared.js",
+      "baselineSha256": "20fa558e65cfc153b4359b5012d98a7c7c5af3ec22b95a6649880cd8e80cbb60"
+    },
+    {
+      "path": "extensions/dev.context-compression/compression-runtime-state.js",
+      "baselineSha256": "078c6e29ac3d14035e1b47f934b2c70c04457a501397af91c9845f04b0a8bca4"
+    },
+    {
+      "path": "extensions/dev.context-compression/kv-cache-optimizer.js",
+      "baselineSha256": "424badc8d3f2005c72a6d1ec39041917fa8cdac178f32b8d937ab7c2657b82f3"
+    },
+    {
+      "path": "extensions/dev.context-compression/main.js",
+      "baselineSha256": "a53e957c697e398b7b635d8c614a4a41e95a00f9c0d417d0e0a054b8adc1f241"
+    },
+    {
+      "path": "extensions/dev.context-compression/manifest.json",
+      "baselineSha256": "1cce08a1120193f9342fb9d97c63dd1ea9e3d14e979206ccebe0b69b4d968a31"
+    },
+    {
+      "path": "extensions/dev.context-compression/runtime.js",
+      "baselineSha256": "4c30a7ce36fa19827e71c1d62b82fa78e0b6183ba54fc480bee92b00ceca5f78",
+      "reviewedSha256": "cd4843756b74a09918a1484ec3205c3ff55351633033b5826db5c9dc9d0e1daa",
+      "reason": "Reviewed ADC migration: preserve the current execution, file, model or plugin integration."
+    },
+    {
+      "path": "extensions/dev.context-compression/scripts/benchmark.js",
+      "baselineSha256": "ba13818f0dc3d1a86c06352e8348b95f9abd71c478644c6b3c01c04b740bdfac"
+    },
+    {
+      "path": "extensions/dev.context-compression/scripts/smoke-test.js",
+      "baselineSha256": "3e3ddeeaba8efb9dfd3eac8915dd79f927bb3ce72608eee968a20b77a400deb8"
+    },
+    {
+      "path": "extensions/dev.context-compression/strategies/claude-code.js",
+      "baselineSha256": "5f3e4819bfdf435d5568eed268c69396c1c3f6af7a577fe0f313363828391bb1"
+    },
+    {
+      "path": "extensions/dev.context-compression/strategies/cursor.js",
+      "baselineSha256": "1e89b0c65e80de9c891884207951927785315db8acb7a1641e1dcddda6b8e3da"
+    },
+    {
+      "path": "extensions/dev.context-compression/strategies/focus-agent.js",
+      "baselineSha256": "6f0076b9cbdcbf9a5dda7e6804fdf265202611d15535cc0d91a144b2632e2a1d"
+    },
+    {
+      "path": "extensions/dev.context-compression/strategies/manus.js",
+      "baselineSha256": "23f8e4b3b465698c9ba57f108cbef7b33e8f3ad9dd488c285cef1a5a85be9425"
+    },
+    {
+      "path": "extensions/dev.context-compression/strategies/opencode.js",
+      "baselineSha256": "12d7a04c2d6fbfeb859d91efa1ad2182bd230934ec0ee45a226e2018492428a9"
+    },
+    {
+      "path": "extensions/dev.context-compression/strategies/progressive.js",
+      "baselineSha256": "45df63b6e9936c373979442ab4f672ed96d16b332829564da17c9f588512dcfc"
+    },
+    {
+      "path": "extensions/dev.context-compression/token-counter.js",
+      "baselineSha256": "6f3f2676c877704bd12d59ae465a39ade0a779545fa93ab94606e7df155d50cc"
+    },
+    {
+      "path": "extensions/dev.context-compression/ui/compression-status.js",
+      "baselineSha256": "8ff483e063dc0f50eae3bdc5eb64ae71233230c6afd729e8cd5043888705e809"
+    },
+    {
+      "path": "extensions/dev.context-compression/ui/settings-panel.js",
+      "baselineSha256": "b27a31f530e8cd8d688486bcfebb75935a27152ba045df1a592a48129d484976"
+    },
+    {
+      "path": "extensions/dev.editor-config/editor-config-tools.js",
+      "baselineSha256": "714d96ffc8a113eb5d6a366214ad6c8764a01f780f4daf5b776ef8116ea34607"
+    },
+    {
+      "path": "extensions/dev.editor-config/main.js",
+      "baselineSha256": "5e903434a21d4f4b50e67c8dae4a4a2c8426e03bb9da9e7607fa4a7b54d1015d"
+    },
+    {
+      "path": "extensions/dev.editor-config/manifest.json",
+      "baselineSha256": "e962a0b841d0e17d2fa41177c818dad213a625545180bc0fd6e9faaf7443c307"
+    },
+    {
+      "path": "extensions/dev.export-editor/main.js",
+      "baselineSha256": "c5ec7e557ee5f1253743026d3846396bed3ed8146c95704d42ba9881afc78876"
+    },
+    {
+      "path": "extensions/dev.export-editor/manifest.json",
+      "baselineSha256": "05194769aa421c4fe3f64af61eea0fe11529d9a35e7e1be4581884cf154d4173"
+    },
+    {
+      "path": "extensions/dev.fs-manager/fs-tools.js",
+      "baselineSha256": "e04bf1ed974943399c7d03a93b9bb9171822833feec3779480c90781d81e344f"
+    },
+    {
+      "path": "extensions/dev.fs-manager/main.js",
+      "baselineSha256": "87a166f4ff4a2580088bb3f16fc34ac6e142989e116ec757003ef943b42e3be7"
+    },
+    {
+      "path": "extensions/dev.fs-manager/manifest.json",
+      "baselineSha256": "19e9ea5f8e86526b98b093d0236804caf322e6f8e5e813d3c4403fac3ed5fcaf"
+    },
+    {
+      "path": "extensions/dev.goal/editor.js",
+      "baselineSha256": "e9db0afffc05d31c9abf30a4e3ae3d5c49b7a266594f30eb041177151e3f4082"
+    },
+    {
+      "path": "extensions/dev.goal/inspector.js",
+      "baselineSha256": "b6ac8b98ce4b8d20d29644dd755a853a2a5d9c4ec41a92e947682b27e12a6f26"
+    },
+    {
+      "path": "extensions/dev.goal/main.js",
+      "baselineSha256": "83124a9b9e197445431ff9b73c4f6184c51f269f1c5f9bd8fe24f2acf5684765"
+    },
+    {
+      "path": "extensions/dev.goal/manifest.json",
+      "baselineSha256": "2b76ee687b2c2cfe8b104282b745d5a628f129808f409d7175bf07249e370aea"
+    },
+    {
+      "path": "extensions/dev.goal/runtime.js",
+      "baselineSha256": "fbc9befb996f323d953fc21bab3759b46c7f652220cc92f7519e27d2e738f733"
+    },
+    {
+      "path": "extensions/dev.gutter-actions/gutter-actions.js",
+      "baselineSha256": "f9368b9a88096d7ebb3ea8290a9825b818ae33caecf1c12637a4117d39cd2c8a"
+    },
+    {
+      "path": "extensions/dev.gutter-actions/main.js",
+      "baselineSha256": "aa84ec44a884907bc2fcaf5142e17dcb8c96adb5d3b76376f39bee84f0c21896"
+    },
+    {
+      "path": "extensions/dev.gutter-actions/manifest.json",
+      "baselineSha256": "d2627c831167336e05d20d359a9c12838d590bbf8a6c8d5ed20f063e0f726853"
+    },
+    {
+      "path": "extensions/dev.gutter-actions/styles.css",
+      "baselineSha256": "c6cdc495b53f47b47061a83cc141f2d9968be252d94a9013e509a86779faf904"
+    },
+    {
+      "path": "extensions/dev.identity/identity-context-loader.js",
+      "baselineSha256": "c7d32510e75aff2401e5a4ac2416a034e65b6a3cbf0b18eef35f6efaf5395813"
+    },
+    {
+      "path": "extensions/dev.identity/identity-core.js",
+      "baselineSha256": "e0339ec60e29d84524be8b37cf6e228b9800cfcd18b9b6d8b2a8ba87a4ea9c36"
+    },
+    {
+      "path": "extensions/dev.identity/identity-files.js",
+      "baselineSha256": "a5b330251119b9413e8901e23be89027cca7b6737fcd3aa48b87a9796e4b62f4"
+    },
+    {
+      "path": "extensions/dev.identity/identity-runtime-shared.js",
+      "baselineSha256": "bbfa3d22e4dd2a6650ebbbac38462c14507464d94d3e0b07abd8c41d9090edd3"
+    },
+    {
+      "path": "extensions/dev.identity/identity-runtime-state.js",
+      "baselineSha256": "1724e5fa30f8f8c9c93ec72da5142e9464107195c2301e4b9a1016239c49be1b"
+    },
+    {
+      "path": "extensions/dev.identity/main.js",
+      "baselineSha256": "62def0a0bb9f80928f2a17c5554957a6b34d8d049977d2a38d269284d6607b2e"
+    },
+    {
+      "path": "extensions/dev.identity/manifest.json",
+      "baselineSha256": "6d9c4eb7711f9d0678b2e55810b2d97a2fcb5cf857ef6d8753a6cb0f6cac8f89"
+    },
+    {
+      "path": "extensions/dev.identity/project-automation-core.js",
+      "baselineSha256": "b81e22ffd36d2f8023e8dc339c6afb08bd5d9c517962b26a4c7606ec68712c79",
+      "reviewedSha256": "0c266a7ae0f380503fe6eb8ce84109458166d8497b43b94ae1d316ef894d0731",
+      "reason": "Reviewed ADC migration: preserve the current execution, file, model or plugin integration."
+    },
+    {
+      "path": "extensions/dev.identity/project-automation-runtime-service.js",
+      "baselineSha256": "a1e9961c49954fa1c3e5def387d48d68ed7fd55375d40ef1997a5aa09bd71920",
+      "reviewedSha256": "c3ce7cd1ae8bfcd90fd0ae643a9c37e791f5e65d902597cc39c34faf58c2e21b",
+      "reason": "Reviewed ADC migration: preserve the current execution, file, model or plugin integration."
+    },
+    {
+      "path": "extensions/dev.identity/projects-core.js",
+      "baselineSha256": "d8db266c11d544af79b7e540aaef7a8d4125457c346e8b61286b84b4093f8572"
+    },
+    {
+      "path": "extensions/dev.identity/runtime.js",
+      "baselineSha256": "35329d7a21fef4ec84689c02c474d1b2ccd71d690322d1d5f2aa0dc90c2cedfb"
+    },
+    {
+      "path": "extensions/dev.identity/skills/agentfs-memory/SKILL.md",
+      "baselineSha256": "025e5676043a9a4fc5f8d83838e6ed331bbd572bfe3a2cfa1c01f4b21d0029a5"
+    },
+    {
+      "path": "extensions/dev.identity/skills/agentfs-memory/scripts/agentfs-login.mjs",
+      "baselineSha256": "42fe9077750dfa4274fba567a6e2e66fda6cd57445a10060c8a759770b708353"
+    },
+    {
+      "path": "extensions/dev.identity/skills/agentfs-memory/scripts/install-agentfs-login.mjs",
+      "baselineSha256": "defcdf1eb16186bad585d7fff70720dd8ced127a51f914d5f1652a53f7fca327"
+    },
+    {
+      "path": "extensions/dev.identity/skills/biography-memory/SKILL.md",
+      "baselineSha256": "28d4d4fc8b4daf5044755b7a7a56fd8ffa365fd9c946c5112cedd107d9e34fa0"
+    },
+    {
+      "path": "extensions/dev.identity/skills/biography-memory/scripts/query-biography.py",
+      "baselineSha256": "414273eaad51b74d83ec17fbc098a0bbcd878953cd599f6845a478559e336bc0"
+    },
+    {
+      "path": "extensions/dev.identity/styles.css",
+      "baselineSha256": "bba7ada027caa0ccf22240cc58fcfee957decf503f90d1dd59e9358bdeaf1df6"
+    },
+    {
+      "path": "extensions/dev.image-enhanced/main.js",
+      "baselineSha256": "7ae4a04dc93ceb10aeedcff6d38a7cade3e0da7f92a1bb5ef35f4d529d6fd02d"
+    },
+    {
+      "path": "extensions/dev.image-enhanced/manifest.json",
+      "baselineSha256": "6ae1f2bd06dfac9a806f815ae5c441cea84098c737cc117a1b71b22d1d639a60"
+    },
+    {
+      "path": "extensions/dev.langchain-chat/ModelsSettingsPage.jsx",
+      "baselineSha256": "f3fca0bae785faf1605c5117cc59577192f1102897a2ef93d0f7cbc95ff984e6"
+    },
+    {
+      "path": "extensions/dev.langchain-chat/account-model-stream.js",
+      "baselineSha256": "ee7e6ba902826e809985cea05d3f949ca4adb02639a145e3680caabd448bd0ab"
+    },
+    {
+      "path": "extensions/dev.langchain-chat/chat-service.js",
+      "baselineSha256": "f769320efe16ff8f1bb62f78a7d94be3daaf31a7cb6e80897e0161d3fbb3ce89"
+    },
+    {
+      "path": "extensions/dev.langchain-chat/claude-provider.js",
+      "baselineSha256": "74cb8ec46c7df9188b8956780ffc3eb19eac16b2640ea58a54f27c6b87674d3f"
+    },
+    {
+      "path": "extensions/dev.langchain-chat/context-health.js",
+      "baselineSha256": "d129a2c34e4aee125fff48cd3989f04b55e4dfa6d13c5e433a9c62d01f9d67b5"
+    },
+    {
+      "path": "extensions/dev.langchain-chat/deepseek-provider.js",
+      "baselineSha256": "5471951eba5c16fc51c208deb3ad694aea8f9ac39509ba8d9012ab0e9c3448e1"
+    },
+    {
+      "path": "extensions/dev.langchain-chat/gemini-provider.js",
+      "baselineSha256": "9a45ff55c1288b849a203530e020fcc9f2d0d9979e21fd650477c2b2e076a35f"
+    },
+    {
+      "path": "extensions/dev.langchain-chat/img-db.js",
+      "baselineSha256": "c292ed8165a30fa2f3e7f9c845a2347038d2d391d2f42fb077250e9cc229ba2c"
+    },
+    {
+      "path": "extensions/dev.langchain-chat/llm-proxy.ts",
+      "baselineSha256": "f6b7010f038e47416f6171fc0c399adacd374c0b2993662ee4ad8e25845a7159"
+    },
+    {
+      "path": "extensions/dev.langchain-chat/main.js",
+      "baselineSha256": "aa80428dd56055be68c1c7ef0833ea7c65a0c7450891a3aa132b28e4dadcfb39",
+      "reviewedSha256": "357f9ef61a5c33c76b76e29134fb3ecc35908a1e3d5f63787f7589b1c33183e7",
+      "reason": "Reviewed ADC migration: preserve the current execution, file, model or plugin integration."
+    },
+    {
+      "path": "extensions/dev.langchain-chat/manifest.json",
+      "baselineSha256": "c94a05d065e06fd99c9cdcbd3ec3e48a0223d328d1629e058dc6a10d1240d5e4"
+    },
+    {
+      "path": "extensions/dev.langchain-chat/model-catalog.js",
+      "baselineSha256": "390974a8eadbac7a506d83c29e24ddfd74a98b50bde5c05d450b771a6f853c47",
+      "reviewedSha256": "7e3b8cae6444baa171763b34ea586cb6e8f58d9848c932cbff4bef516bbe20bb",
+      "reason": "Reviewed ADC migration: preserve the current execution, file, model or plugin integration."
+    },
+    {
+      "path": "extensions/dev.langchain-chat/model-config-fields.js",
+      "baselineSha256": "bc8d469dff045cc950eca427d1a85f458a06147c82dfda46ca9a4e5065ac5389"
+    },
+    {
+      "path": "extensions/dev.langchain-chat/model-health.js",
+      "baselineSha256": "c84752308b2164a2978c38caa6e1c2c40a19750f703ae844e181315364e763f6"
+    },
+    {
+      "path": "extensions/dev.langchain-chat/model-limits.js",
+      "baselineSha256": "83f97cdf1843dee882ef641f13596977afe8813f0af9731cca99ffc162543459"
+    },
+    {
+      "path": "extensions/dev.langchain-chat/model-menu-preferences.js",
+      "baselineSha256": "6b66ffa5f88d913d29541297fe047bfa6e27aa16044fb3ffa9141cfb4941b70e"
+    },
+    {
+      "path": "extensions/dev.langchain-chat/model-switcher.js",
+      "baselineSha256": "fd85fb90cc6855959f1dcc1ffffeb416360ffdb5efabdec87246f705d5a3f45e",
+      "reviewedSha256": "4ccf895b099099e8105246c0d4732abf6fad9377f4d57c9b0d69aac2468630f0",
+      "reason": "Reviewed ADC migration: preserve the current execution, file, model or plugin integration."
+    },
+    {
+      "path": "extensions/dev.langchain-chat/models-runtime-shared.js",
+      "baselineSha256": "457d5c526fe6265d2a3eeb0dea9395e5e963782b0cf453d73fdd46f62c9d0fc1"
+    },
+    {
+      "path": "extensions/dev.langchain-chat/models-tools.js",
+      "baselineSha256": "a6aa2926bc0d0258068ca9dd586581b6b21e21e93d413b4168c70aef2db33b79"
+    },
+    {
+      "path": "extensions/dev.langchain-chat/overview-rail.d.ts",
+      "baselineSha256": "2c95f2ac306ad237219286e2526eb043a9460c142beae8417f5520f69cce3698"
+    },
+    {
+      "path": "extensions/dev.langchain-chat/overview-rail.js",
+      "baselineSha256": "9d3239af075d0473bff72b416f35c2333f89057b6e5160a6e652654160523d10"
+    },
+    {
+      "path": "extensions/dev.langchain-chat/package-lock.json",
+      "baselineSha256": "8a66279b3ac2b2867042edfeb101a57b97e5fdfba135d0b8fbc50425a8e42220"
+    },
+    {
+      "path": "extensions/dev.langchain-chat/package.json",
+      "baselineSha256": "f1e7ee7d1db60d1f621468726a86f3f2caaf5306f966f36c48b477047e1345a0"
+    },
+    {
+      "path": "extensions/dev.langchain-chat/programmatic-runner.js",
+      "baselineSha256": "f43ddd1cc99806cef7219a317c399b7ffca8867bd483745789c48e2de3096e39"
+    },
+    {
+      "path": "extensions/dev.langchain-chat/programmatic-session.js",
+      "baselineSha256": "74f3ebb5bea7f64f8a929070d47b8dd6e76f807b9f6056d6e68c96bf3e414486",
+      "reviewedSha256": "f3ca9ab2a8059a907a8357c0ea6ba31f62475f6cc71bdf5972a560ebdd386f2b",
+      "reason": "Reviewed ADC migration: preserve the current execution, file, model or plugin integration."
+    },
+    {
+      "path": "extensions/dev.langchain-chat/provider-config-storage.js",
+      "baselineSha256": "83bee5addfc7398c9ff234f498a2bf8414c5435fdd6adc2d909c7f347d0128b3"
+    },
+    {
+      "path": "extensions/dev.langchain-chat/provider-model-discovery.js",
+      "baselineSha256": "24fe5149a80e4eb3c3ee8a792a9be765ce2928869ccbd0ba5e37f617da831724"
+    },
+    {
+      "path": "extensions/dev.langchain-chat/reasoning-policy.js",
+      "baselineSha256": "beb9bc2a46dbfc7ac5baa695bb699f7891257a163c54cb21453b08e75120d498"
+    },
+    {
+      "path": "extensions/dev.langchain-chat/runtime-backend.js",
+      "baselineSha256": "7f0bc97377d54a4d79890da64f6f497c21c597ea672b13091b5cfe283dbb380e",
+      "reviewedSha256": "f8adc509d8651f24ea772eecc6dd0d1216de7106e1c409026206de123ca1ac1c",
+      "reason": "Reviewed ADC migration: preserve the current execution, file, model or plugin integration."
+    },
+    {
+      "path": "extensions/dev.langchain-chat/runtime-user-model-store.js",
+      "baselineSha256": "5d573214a9afac880b98fd2be5c7cd03f92eef3ab9007b3cd677c56ab2e5589b",
+      "reviewedSha256": "af3d062d9aae474d6a1f0fe1f7534bd2ab1037f411b027f41ce46fc303f0aaf3",
+      "reason": "Reviewed ADC migration: preserve the current execution, file, model or plugin integration."
+    },
+    {
+      "path": "extensions/dev.langchain-chat/runtime.js",
+      "baselineSha256": "5ed0ff2118dd6fe22b90fe3d2c106c3f095e866f9e47b136db340d9972b44713"
+    },
+    {
+      "path": "extensions/dev.langchain-chat/session-model-selection.js",
+      "baselineSha256": "22fb815753d434977804d642aaba259e2a9ff3778aaa4caa4e3c3924844bce18"
+    },
+    {
+      "path": "extensions/dev.langchain-chat/tool-result-diagnostics.js",
+      "baselineSha256": "7fdb8f11391e27fab2c77a7970e17dffe3f7d8bc3cb1983b72a920dd0d940ef7"
+    },
+    {
+      "path": "extensions/dev.langchain-chat/user-models-provider.js",
+      "baselineSha256": "f524da67cb0dbb5bca5ee2b0192851c5d628bc1bc36f6f80c12f9fb059db43f0"
+    },
+    {
+      "path": "extensions/dev.langchain-chat/workbench-model-selection.js",
+      "baselineSha256": "16df6af94fec1d608c00e721aebe91136817503097279e02fe735a93c5d631cf"
+    },
+    {
+      "path": "extensions/dev.llm-payloads/main.js",
+      "baselineSha256": "a547aeadcdeda1e0fc90e084474c1e5c8a2fd58f2f4c2a9ef5d4d647118ac9e3"
+    },
+    {
+      "path": "extensions/dev.llm-payloads/manifest.json",
+      "baselineSha256": "aed48c737bf2962298e4d14a48b813a614e4848327c07c5257a2906667021e83"
+    },
+    {
+      "path": "extensions/dev.llm-payloads/request-messages.js",
+      "baselineSha256": "a0c77dc1aff8863b8c4cb790ef688bce99518c330f6a724d6c55aa59f8c352cb"
+    },
+    {
+      "path": "extensions/dev.llm-payloads/styles.css",
+      "baselineSha256": "244c2d7f2df0aa47303c40f62670f97183091d630c11a14e4433fdaebab41896"
+    },
+    {
+      "path": "extensions/dev.mail/mail-config.js",
+      "baselineSha256": "ca3ae5c9f4f846d6aea00e71c0c06f35b6a3cf18f1c7dd6fb222b833c7a964a8",
+      "reviewedSha256": "afe9d40c862bf283b645dbe2292b227996e164b57d1bf182250e173a1fd217ad",
+      "reason": "Reviewed ADC migration: preserve the current execution, file, model or plugin integration."
+    },
+    {
+      "path": "extensions/dev.mail/mail-runtime-shared.js",
+      "baselineSha256": "ec47708e170f2eb7e11bb1ce7577b6283fd25903bac3ae4bb0ef8ea5819f1a15"
+    },
+    {
+      "path": "extensions/dev.mail/mail-settings-store.js",
+      "baselineSha256": "b642adbd94b7e545c3ae721dc563701b77cebdad971d173242a4495f0ba16a11",
+      "reviewedSha256": "7a2e75655e35cb81b0977da68df04c80e7553c6cfd357e55f8f844c286dfbee6",
+      "reason": "Reviewed ADC migration: preserve the current execution, file, model or plugin integration."
+    },
+    {
+      "path": "extensions/dev.mail/main.js",
+      "baselineSha256": "22b5f9c35d5bafaa29eb012b9ea708241effb16afcd7d37d0ffdcf2202eb210e",
+      "reviewedSha256": "2d476a183dd07682db779ade793820acb03025cbe4c50a066767015f70d59b3a",
+      "reason": "Reviewed ADC migration: preserve the current execution, file, model or plugin integration."
+    },
+    {
+      "path": "extensions/dev.mail/manifest.json",
+      "baselineSha256": "764fcd86a8e4b61ad9b715423062cde714e68ac31d23e1219386ade0803d53be"
+    },
+    {
+      "path": "extensions/dev.mail/runtime.js",
+      "baselineSha256": "e7ebd83d45385850232144971e79a07db5c0454283ab666959049b0036d2ed60",
+      "reviewedSha256": "f31a0b2437f44e9105dc5b2285604561b3750592350e031a31777ff0bdcce41a",
+      "reason": "Reviewed ADC migration: preserve the current execution, file, model or plugin integration."
+    },
+    {
+      "path": "extensions/dev.mail/settings.js",
+      "baselineSha256": "bea70e2f88bbaab05e3584e77e982d88e6d2ca58ec8df7231884959a9d03ff2a",
+      "reviewedSha256": "e3ab59cee4fab3438c23e1a1a39919eae386ef418092f01fa7734ec2fdf47416",
+      "reason": "Reviewed ADC migration: preserve the current execution, file, model or plugin integration."
+    },
+    {
+      "path": "extensions/dev.memory/main.js",
+      "baselineSha256": "cdcd10806d8c1448c79d41fa5953b89ea5ced5c0d9555fa195aa82be308ef4e3",
+      "reviewedSha256": "e37e61be65ca67550302e149028e4016708013c56e0fff5dcf1558940c17ce62",
+      "reason": "Reviewed ADC migration: preserve the current execution, file, model or plugin integration."
+    },
+    {
+      "path": "extensions/dev.memory/manifest.json",
+      "baselineSha256": "15fed502d757065f817c85224e119c3e4e6db054ec2fee2795df319aef69c093"
+    },
+    {
+      "path": "extensions/dev.memory/memory-runtime-shared.js",
+      "baselineSha256": "5d9424ed01e14b64d16ddcacce1115c521c3f078598219d90d819c42f6886892"
+    },
+    {
+      "path": "extensions/dev.memory/memory-runtime-state.js",
+      "baselineSha256": "d9ab38d518979a7b248b9b26155064f4d6ea04d385b0ac771ecea5572443e868"
+    },
+    {
+      "path": "extensions/dev.memory/runtime.js",
+      "baselineSha256": "18f8315d13ff99be236eb72d6e6dfb81f4bf5af3048e5a0eef4d7fb9a02247c2"
+    },
+    {
+      "path": "extensions/dev.memory/styles.css",
+      "baselineSha256": "d614c36992d82278906e64b9300a6a47b6b47e171080248ae5df85be0814b497"
+    },
+    {
+      "path": "extensions/dev.observability/manifest.json",
+      "baselineSha256": "432b488adff8d09459e8011a006ac5a21b0227de5886e2ab9b8af9abea63b339"
+    },
+    {
+      "path": "extensions/dev.observability/runtime.js",
+      "baselineSha256": "144ec37ecdacb482140349a470225960c6e097601512320bfaba7fc3d0a552d6"
+    },
+    {
+      "path": "extensions/dev.observability/skills/run-diagnostics/SKILL.md",
+      "baselineSha256": "251e9b9601d3a19a0fcb1521a19a7d1c2aa6441a3c26f37b93a12497913cbb03"
+    },
+    {
+      "path": "extensions/dev.observability/skills/run-diagnostics/scripts/obs.mjs",
+      "baselineSha256": "f033d83cf1310effe317f7b0f4bfd151370ebb6fb47859c446d0969c400af7a8"
+    },
+    {
+      "path": "extensions/dev.paste-image/main.js",
+      "baselineSha256": "4f417a4ed6780b5d26204fa7555725ee3c71512b430ba7345d1551a315f22a0d"
+    },
+    {
+      "path": "extensions/dev.paste-image/manifest.json",
+      "baselineSha256": "93a55542b5ac9962ac5d528fba5073ec395a7f4a3748f2404341380e20faf180"
+    },
+    {
+      "path": "extensions/dev.plugins/main.js",
+      "baselineSha256": "740e7fb50a39a8733eea72a15173ab3a4efefb0f4383f9a406dbf9b32e1a232d",
+      "reviewedSha256": "0d7193d6b82daf61ba9cb9615fb67830f178571df103263914bfed9f5a23c2ed",
+      "reason": "Reviewed ADC migration: preserve the current execution, file, model or plugin integration."
+    },
+    {
+      "path": "extensions/dev.plugins/manifest.json",
+      "baselineSha256": "e74a2df2d598f27472df70aa916035a24a6b9a7b9d39564dda8567797ce94bcb"
+    },
+    {
+      "path": "extensions/dev.plugins/marketplace.css",
+      "baselineSha256": "23fe0c44fd1a75a4742976fe927e49327dd64776c40b4d45bfbaf596398213fa"
+    },
+    {
+      "path": "extensions/dev.plugins/marketplace.js",
+      "baselineSha256": "70e38d8e239e959de1bdd90304641bf5d4b11f307fb07ac549fb2939775f7d88",
+      "reviewedSha256": "d3999a97f2df58c4381453417b0f4f4b22e7e4b94983da518de33e15adaa86e6",
+      "reason": "Reviewed ADC migration: preserve the current execution, file, model or plugin integration."
+    },
+    {
+      "path": "extensions/dev.plugins/plugin-details.js",
+      "baselineSha256": "f40e34d107c399710f14dbf997a46ddc8e62750ace0e31a9f01db1a5d51346d0"
+    },
+    {
+      "path": "extensions/dev.plugins/plugins-runtime-shared.js",
+      "baselineSha256": "b1784f2097de77842887e15ddebe6de20ee3fe6d2a4aa3d06337d59d9859d9fc",
+      "reviewedSha256": "8ae6b467cc3e1013409edb9da67f6bcd5b7772c98c4eb9076060879b7faa8e3a",
+      "reason": "Reviewed ADC migration: preserve the current execution, file, model or plugin integration."
+    },
+    {
+      "path": "extensions/dev.plugins/runtime.js",
+      "baselineSha256": "ab6a4b9e467d9b662bb6b089d4d4e59c3b246c079f5d0ff31a4a484ec5cf4e00",
+      "reviewedSha256": "3170e52127f325f8b3d0562feee81206f0f5657b5146bba9d700ce1227409477",
+      "reason": "Reviewed ADC migration: preserve the current execution, file, model or plugin integration."
+    },
+    {
+      "path": "extensions/dev.plugins/styles.css",
+      "baselineSha256": "e32f96f6dca37a20704831d56bab9a0edede0041a62795d11a8fbabda94222be"
+    },
+    {
+      "path": "extensions/dev.roles/main.js",
+      "baselineSha256": "c031ca22f799a99c03230f61e02252445cb2611e688d59326f85f0b11205df88"
+    },
+    {
+      "path": "extensions/dev.roles/manifest.json",
+      "baselineSha256": "57ebf3efbfc0a4ee9e54899e035f089d64ea0ab388d1a8f9bbde01cd73502952"
+    },
+    {
+      "path": "extensions/dev.roles/roles.d.ts",
+      "baselineSha256": "48de55f2637e409be92558d5ded98fb2e4daab59310b12fe0ca0ff9a7d0c982f"
+    },
+    {
+      "path": "extensions/dev.roles/roles.js",
+      "baselineSha256": "8ce9e0723c71e7cbcc68676c0ff452d6578f95aac109e203814adb9cce531bde"
+    },
+    {
+      "path": "extensions/dev.roles/styles.css",
+      "baselineSha256": "05c7cdc4f1883b8b0b1e3f40a36587035f4d5affefb922e165645190e841f21a"
+    },
+    {
+      "path": "extensions/dev.scheduler/controller.js",
+      "baselineSha256": "d4f8ef20060a55b5ef93a22aca72762bb7580eb0f8142e7e489a77fe990a7fb7"
+    },
+    {
+      "path": "extensions/dev.scheduler/engine.js",
+      "baselineSha256": "dae803efea5134ddcfd18df4d9854edce409fbb10dbbbb3ad24fc4390fb5c4cf"
+    },
+    {
+      "path": "extensions/dev.scheduler/main.js",
+      "baselineSha256": "8456cb702a8baf9d01cde85a61c17ba876b31cae6e3c9fa7a2969e0daec7bfd3"
+    },
+    {
+      "path": "extensions/dev.scheduler/manifest.json",
+      "baselineSha256": "21affa9e700e78d48bf9de46110802f0c001ab356d1c117ecdc9b9f0adfd3c5a"
+    },
+    {
+      "path": "extensions/dev.scheduler/runtime-backend.js",
+      "baselineSha256": "c3389ca05d01d7aec3747f48bb8cb81e5f46b5c2706d3e44d429f301c6346e8c",
+      "reviewedSha256": "6582a1ee1d9a29a222322871c5f88e708b5eea3e288cc30d0b270577888d22fe",
+      "reason": "Reviewed ADC migration: preserve the current execution, file, model or plugin integration."
+    },
+    {
+      "path": "extensions/dev.scheduler/runtime.js",
+      "baselineSha256": "f2461b79a65558882d47abeaaf13bb3b1b4248b8f8e028be4b2760406c1d4af9"
+    },
+    {
+      "path": "extensions/dev.scheduler/schedule.js",
+      "baselineSha256": "6c542b73677fb4941833afde2d87f8e3354b5de7a462adfb1eeea0d212b9f42a"
+    },
+    {
+      "path": "extensions/dev.scheduler/scheduler-tool-shared.js",
+      "baselineSha256": "6a3991dc9b9902e960ed7c64608b6f4bf263c13de0283e6ee81066084ed98a5c",
+      "reviewedSha256": "31a1cd5efeee181918983bcae4a347fcc8332898b8c23db3268823bed6c2eb6b",
+      "reason": "Reviewed ADC migration: preserve the current execution, file, model or plugin integration."
+    },
+    {
+      "path": "extensions/dev.scheduler/scheduler-tools.js",
+      "baselineSha256": "1001459ce1f12825d6ce1365a276884d568a44bc59ab58039ca9350beeab1b21"
+    },
+    {
+      "path": "extensions/dev.scheduler/service-api.js",
+      "baselineSha256": "7b050a3327e5f16ed0bfa780cfd922b0ef426b58275efe7d601f34148f94c349",
+      "reviewedSha256": "92eff40ce458cb470efa064ad7c18590831cc3d92f46c214a2ec13579ce3cb4c",
+      "reason": "Reviewed ADC migration: preserve the current execution, file, model or plugin integration."
+    },
+    {
+      "path": "extensions/dev.scheduler/session-archive.js",
+      "baselineSha256": "2d26799d5d6a173964052aeeae22bf05b79f64ac23855e3d34bcea21675784ea"
+    },
+    {
+      "path": "extensions/dev.scheduler/store.js",
+      "baselineSha256": "d7294dc1070ff042b61170d8c799b552f963e95f0042b34d6a64a1385ed33686"
+    },
+    {
+      "path": "extensions/dev.scheduler/styles.css",
+      "baselineSha256": "937b27e95d5dd828bb327b4d58f2fbfa9089cad97a3324080438223357cbb778"
+    },
+    {
+      "path": "extensions/dev.search-replace-plus/diff-blocks.js",
+      "baselineSha256": "1707bcabd2b846ca872f2475e39402b5d1ae2b36bc380dd062b584d204ed150b"
+    },
+    {
+      "path": "extensions/dev.search-replace-plus/main.js",
+      "baselineSha256": "7700327ca5f0a1b94f9d584611d0e43d524789bc29db129212920731a190d24e"
+    },
+    {
+      "path": "extensions/dev.search-replace-plus/manifest.json",
+      "baselineSha256": "1715549e792655c4db2e1186170e92d06d4a716a611fbc531a1be8640bf8de6d"
+    },
+    {
+      "path": "extensions/dev.search-replace-plus/styles.css",
+      "baselineSha256": "afc60171e979580a7bba30ada1b372237813cc8228da542b27ff38fc4cb27932"
+    },
+    {
+      "path": "extensions/dev.search-replace/main.d.ts",
+      "baselineSha256": "d26e2ed886c44cabee81f63a6978c7ff2407e6b9aeecc4c31194430abfc1f0f7"
+    },
+    {
+      "path": "extensions/dev.search-replace/main.js",
+      "baselineSha256": "2e9ca39e992e78c5f4bdfe5e62c935e17e234751f9ab2d8c992499f4eba6d43a"
+    },
+    {
+      "path": "extensions/dev.search-replace/manifest.json",
+      "baselineSha256": "5a1c81dcba8ca8c57c284eab0764a38a9bf53c243f7ec9e08c57fc65afa53107"
+    },
+    {
+      "path": "extensions/dev.service-baseurl/main.js",
+      "baselineSha256": "7180599260c03986f82c3e7b54106d5749cb43e111c57095edc2621302ac67e1",
+      "reviewedSha256": "6d8aa7bbf39aad153e01bc9c880b975e17f0919e24678708d01760927db2c08a",
+      "reason": "Reviewed ADC migration: preserve the current execution, file, model or plugin integration."
+    },
+    {
+      "path": "extensions/dev.service-baseurl/manifest.json",
+      "baselineSha256": "2eb1a1e7551ade57f8be69720cd69f9f17ccc661c8fe16c6ef0d3aaa5395c0e2"
+    },
+    {
+      "path": "extensions/dev.session-manager/collaboration-client.js",
+      "baselineSha256": "f59b39b760dd1b4910ad3de7af852279e5cf1937a25872556379159ae8df39ca"
+    },
+    {
+      "path": "extensions/dev.session-manager/commands/auto-rename.js",
+      "baselineSha256": "91ae00f399335cf7e6866716aa5e64f194fecd24551fa2b88452f4dd21570529"
+    },
+    {
+      "path": "extensions/dev.session-manager/commands/delete-selected.js",
+      "baselineSha256": "7f9c749b105fa769ccd4384ec5b794d8e448bf77112d9def021c77e01f65b52e"
+    },
+    {
+      "path": "extensions/dev.session-manager/commands/doc-apis.js",
+      "baselineSha256": "22944764ef8d04eb38e2ea7f067b2d0dfb108b8d4b9099a6125862b5827fcd3d"
+    },
+    {
+      "path": "extensions/dev.session-manager/commands/flush.js",
+      "baselineSha256": "48d0842e0d6a8c815da94888882193000aaeb2a2a0839aa76259b39d0e0d4e15"
+    },
+    {
+      "path": "extensions/dev.session-manager/commands/folder-create.js",
+      "baselineSha256": "eb8b6023f4add44ef89059bd1c24fbc92167376d95f6f4d8785c59c55b3195eb"
+    },
+    {
+      "path": "extensions/dev.session-manager/commands/prepare-reload.js",
+      "baselineSha256": "71e2e0524ed8a26e95e4de83a1adeeb8475502e326a85b3c21d3b1c7ca269d7a"
+    },
+    {
+      "path": "extensions/dev.session-manager/commands/sidebar.js",
+      "baselineSha256": "f24a095156fd1c26e91663d043430e29d3935128410aae32ff72decae3673d84"
+    },
+    {
+      "path": "extensions/dev.session-manager/commands/tag-exclusions.js",
+      "baselineSha256": "7265f388effb2a480f980ceec02f6c2ddb99397c873c3e54de6335a9c25da1ee"
+    },
+    {
+      "path": "extensions/dev.session-manager/commands/tree-apis.js",
+      "baselineSha256": "1eec9919545691acdad22e0d30434863656a227b0bb40ec35e132bd060c9834e"
+    },
+    {
+      "path": "extensions/dev.session-manager/editor/autosave-plugin.js",
+      "baselineSha256": "fec666537cbf5361201a6c96b5f82873b428e1e56be665ba79ac4f0cc534b03b"
+    },
+    {
+      "path": "extensions/dev.session-manager/editor/pending-assistant-plugin.js",
+      "baselineSha256": "126969613e2b92d95b424dcc48fc6ea64d5282f3e88eb160de27929c7e77b432"
+    },
+    {
+      "path": "extensions/dev.session-manager/features/annotation-persistence-key.js",
+      "baselineSha256": "45c169f0b893dc8e9b59b5790062cd7f2ecf0780644db080a2b3d1b6ce6b1076"
+    },
+    {
+      "path": "extensions/dev.session-manager/features/annotations-apply.js",
+      "baselineSha256": "37c23af7d0eae3b48ba4c6abda613a746734e68969901cd7a51a55b21cce6472"
+    },
+    {
+      "path": "extensions/dev.session-manager/features/annotations-lifecycle.js",
+      "baselineSha256": "8b674ec296258d23eaf147e0a8d1a0e8e667c3ef619c5f5f6b78dd59465d28a3"
+    },
+    {
+      "path": "extensions/dev.session-manager/features/assistant-block.js",
+      "baselineSha256": "795c69ce3fd1500ab6660da41d5901fb4eea52e4c569922d3fb473298bae01fa"
+    },
+    {
+      "path": "extensions/dev.session-manager/features/chat-auto-rename.js",
+      "baselineSha256": "34ac29b4f932ad89c9e6dc3dcddb429672c1f9183ae91f83792facb4ffa45363"
+    },
+    {
+      "path": "extensions/dev.session-manager/features/chat-card-writer.js",
+      "baselineSha256": "241bd19b69c446f3af8350ee43f7a7a0d693d556e0ae80f5e7da00aaca73af68"
+    },
+    {
+      "path": "extensions/dev.session-manager/features/deleted-sessions.js",
+      "baselineSha256": "6dcba9aa874b8dabbf011b70731e5a60e22806d0e433bd33d521110bbdfa833d"
+    },
+    {
+      "path": "extensions/dev.session-manager/features/deletion-controller.js",
+      "baselineSha256": "66d8804df71939ea3586d019f662a29090752b7dbef0d8afb178c6cfb4e731cb"
+    },
+    {
+      "path": "extensions/dev.session-manager/features/page-title.js",
+      "baselineSha256": "ad0589566751dfa91ca8a104d07e16ded1b5d6cda26513aef9d77e27e4efa707"
+    },
+    {
+      "path": "extensions/dev.session-manager/features/run-state.js",
+      "baselineSha256": "a2069c45ad0aee91dfd87407c34e16ae1f1407674863beec7b302255fe1c5f3e"
+    },
+    {
+      "path": "extensions/dev.session-manager/features/tag-mutations.js",
+      "baselineSha256": "1194b3672ea5828315348f6425be352bf57a52533228594f18aa037d19e73384"
+    },
+    {
+      "path": "extensions/dev.session-manager/main.js",
+      "baselineSha256": "3962964944bd0a3645b4a5bb5db08cac6882428a276d4e185d1a794842629a32"
+    },
+    {
+      "path": "extensions/dev.session-manager/main.js.backup",
+      "baselineSha256": "da82a3becdee81359c3da63d38315c49a30fd1dff87cc5a45fa99fed8fe9a246"
+    },
+    {
+      "path": "extensions/dev.session-manager/manifest.json",
+      "baselineSha256": "73a3ef555534b8d067c5bdd64b024eba05827288e4eb3a327c462e17b930f1f2"
+    },
+    {
+      "path": "extensions/dev.session-manager/model/session-tag-index.js",
+      "baselineSha256": "5a0bf3e50567acf6b073194011a3ee02fd3ca8c2e29d5816feb9283ced68f3a4"
+    },
+    {
+      "path": "extensions/dev.session-manager/model/shared-move.js",
+      "baselineSha256": "092fe89e6b960740712c507d40af140da4e0b150601d2412ef94699b651ab2e6"
+    },
+    {
+      "path": "extensions/dev.session-manager/model/shared-view.js",
+      "baselineSha256": "e47d436ddb772c620ba3d50f29e2b0ce2721f019ba06fa5e82e495d961257018"
+    },
+    {
+      "path": "extensions/dev.session-manager/model/tag-catalog.js",
+      "baselineSha256": "23e64774e6a2953e5ebfeff75e1ea2c348d4cc5637e322b9caec7d291c63a177"
+    },
+    {
+      "path": "extensions/dev.session-manager/model/tree.js",
+      "baselineSha256": "8e6fc07f7e1394af167424879d275958fd0fd366e76fab0cf08757ab8ae6b4e0"
+    },
+    {
+      "path": "extensions/dev.session-manager/model/ui-state.js",
+      "baselineSha256": "b7631093c8ae9ea341fc5f7e3ba5eff343f27df80631f6c3bff5f50fd2d8fddf"
+    },
+    {
+      "path": "extensions/dev.session-manager/model/url.js",
+      "baselineSha256": "44fbb67b8492168d5daa206589f51966c92e230f0943ab4ba9542630e347a683"
+    },
+    {
+      "path": "extensions/dev.session-manager/runtime.js",
+      "baselineSha256": "f26ac063b52bba06968c6145c9698b429bbc47d85644b1eb6c9ff3b8992c8034"
+    },
+    {
+      "path": "extensions/dev.session-manager/session-document-projector.js",
+      "baselineSha256": "fe52fccf9cfb55767eac7ccdc3558d805e8fa12c3e378fe8c1f0ea392364e290",
+      "reviewedSha256": "67213be2fe3d8c94633b935d44ceace0678ab4545fad66d1a6170d542f88e610",
+      "reason": "Reviewed ADC migration: preserve the current execution, file, model or plugin integration."
+    },
+    {
+      "path": "extensions/dev.session-manager/session-runtime-shared.js",
+      "baselineSha256": "c7821a958e24caabfefa372a0199260a92dccfa3d177bfe1b2f2890e65cfa35e"
+    },
+    {
+      "path": "extensions/dev.session-manager/session-tools.js",
+      "baselineSha256": "f7122ca54d51adb8b3f8a15de4f93a8cc81e98bf70b9679bacb94acfa6652be8"
+    },
+    {
+      "path": "extensions/dev.session-manager/storage/browser-migration.js",
+      "baselineSha256": "5da1c1a2b70224521388714874fdec1ba2395de4f16168095e8f6af2d2a9a273"
+    },
+    {
+      "path": "extensions/dev.session-manager/storage/catalog.js",
+      "baselineSha256": "64cd97bc0a073604d7f14def531d040a2b4c6f19dbf59901ad757ff0be0bc504"
+    },
+    {
+      "path": "extensions/dev.session-manager/storage/collaboration-draft.js",
+      "baselineSha256": "6a861dc2bebe9f948d132f91ce81c4dcf102db0df35a35413d67cc360a405377"
+    },
+    {
+      "path": "extensions/dev.session-manager/storage/conflict-notifications.js",
+      "baselineSha256": "da9e0b2c8a47b9e4017af8597ad0769356e190adbdda8cde407867f8d55283fe"
+    },
+    {
+      "path": "extensions/dev.session-manager/storage/docs.js",
+      "baselineSha256": "305944a851603f0f8db89202c96fb8bfc3782e1a5706462aa5ed337d3e4c2b07"
+    },
+    {
+      "path": "extensions/dev.session-manager/storage/errors.js",
+      "baselineSha256": "4a149adc139719f3cb8e044290079f3e36da891f85dd904f00435f08c5823299"
+    },
+    {
+      "path": "extensions/dev.session-manager/storage/idb.js",
+      "baselineSha256": "9bb754ec9af3a3e0e763e15e8247cf8058cb93e6127565dac73a44df3a7395a5"
+    },
+    {
+      "path": "extensions/dev.session-manager/storage/mutation-queue.js",
+      "baselineSha256": "e266e8b9449b40349b2ee047cc272257497e02abd3029731b9b2ac27fbd33c78"
+    },
+    {
+      "path": "extensions/dev.session-manager/storage/read-scheduler.js",
+      "baselineSha256": "acd7832a3e33a3218216a1313c738bb83707f947b9c0f512b8d8e6dec0483cb0"
+    },
+    {
+      "path": "extensions/dev.session-manager/storage/realtime.js",
+      "baselineSha256": "77d2b6d8bfeb5cad262dd0ba5293204698383883a227786c165723efc42431e8"
+    },
+    {
+      "path": "extensions/dev.session-manager/storage/remote.js",
+      "baselineSha256": "fb15e0e6c11a21906d83f13723414944880354e1b29865be6dad135fe347d7ca",
+      "reviewedSha256": "f2744fdd2335e6266b6211aa9a0b9ea0ea1162597f0beb61472e976cf9686ad1",
+      "reason": "Restore original legacy file requests through server-owned connector-instance aliases."
+    },
+    {
+      "path": "extensions/dev.session-manager/storage/tag-catalog.js",
+      "baselineSha256": "8eb0c37de5342fd8d6df2ac4e74e9ac501a21897550cb744cb8125865ab2b090"
+    },
+    {
+      "path": "extensions/dev.session-manager/styles.css",
+      "baselineSha256": "f9d31691470262ee9cabe8b78a4d754b04c8d5ede72a9922d2451316f892d858"
+    },
+    {
+      "path": "extensions/dev.session-manager/test-tree-migration.js",
+      "baselineSha256": "c1bfd1bff9c342f8e86c3db41154a9884a12bfa53c1e79cf9cae0c1faf1c53e8"
+    },
+    {
+      "path": "extensions/dev.session-manager/ui/coalesced-refresh.js",
+      "baselineSha256": "45e1e1d193c8616a12a34ec26f57f92280c00f93f9c3c268a24e93b87b8d23e6"
+    },
+    {
+      "path": "extensions/dev.session-manager/ui/list-renderer.js",
+      "baselineSha256": "aa240ed24ae6c530b7dda802674b05ef0c93fd57320092537f31626849988c49"
+    },
+    {
+      "path": "extensions/dev.session-manager/ui/panel.js",
+      "baselineSha256": "fa319a24aad35c6e5f2f0641470eba001d03cbed64cb79e8f3d2a22e2e215eaf"
+    },
+    {
+      "path": "extensions/dev.session-manager/ui/sidebar-header.js",
+      "baselineSha256": "48543d8c5273cd2d033137fd0029f2a2d843f6f4948e3a8cc353c9da8df9f345"
+    },
+    {
+      "path": "extensions/dev.session-manager/ui/sidebar-view.js",
+      "baselineSha256": "00eb2f861216be2e0dccc585c0c725bc44314628db9131b49822218112c744f4"
+    },
+    {
+      "path": "extensions/dev.session-manager/ui/tag-tree.js",
+      "baselineSha256": "85e94aad19d60ad6e6b6e5580f59b3c22650b7155993d989ba0389e884f3810f"
+    },
+    {
+      "path": "extensions/dev.settings/styles.css",
+      "baselineSha256": "09dace51e1292fbef3bb08fc55102a0c6c730b5ba71ea5326014ffa0430daa6c"
+    },
+    {
+      "path": "extensions/dev.settings/ui.js",
+      "baselineSha256": "b901c05614e9b92db2bb0b8ecc90612db0c44a1aea1409f56d37a9ca2ae3976c",
+      "reviewedSha256": "16a3c867a049581f816978eee52f59a5efacc2a6ca090e9137896d37822d3dd3",
+      "reason": "Reviewed ADC migration: preserve the current execution, file, model or plugin integration."
+    },
+    {
+      "path": "extensions/dev.skills/main.js",
+      "baselineSha256": "7f399eae6276796ecfb0b1643b1d94bb449bf7139d68d1fc4f4076d4c7079c3a",
+      "reviewedSha256": "9d20ba0fcd139beca77a4b80d084a637f0901b181efb9f65f364a7c3279da850",
+      "reason": "Reviewed ADC migration: preserve the current execution, file, model or plugin integration."
+    },
+    {
+      "path": "extensions/dev.skills/manifest.json",
+      "baselineSha256": "5ff8d602294eaa25e4b1c771a0f34cb5a49005cc7d69ca8180e764d66cc13ec8"
+    },
+    {
+      "path": "extensions/dev.skills/plugin-skills.js",
+      "baselineSha256": "edd7ff00c7771caffba6f51ea44b95940ba2d4cd4fa5879035468992ee7e0d72",
+      "reviewedSha256": "2630fb7248eed37568b5389fd7a2bba648533252572d4dedb66045ff56a25d91",
+      "reason": "Reviewed ADC migration: preserve the current execution, file, model or plugin integration."
+    },
+    {
+      "path": "extensions/dev.skills/runtime.js",
+      "baselineSha256": "cbd8efa45dd197962c6d4f7d3e2feb9a37c36faabdc0d9e290f35e102f4ffb77"
+    },
+    {
+      "path": "extensions/dev.skills/scan-selection.js",
+      "baselineSha256": "fcbe772160b5644e4a3576d1bf953e1884d1cc3cdfecfd75a5970b695470e2c7"
+    },
+    {
+      "path": "extensions/dev.skills/skill-bundle.js",
+      "baselineSha256": "1fb9276e5f7d31a888b87445793ecbb3d7273dcc9bd5f3625ba17f9018808316"
+    },
+    {
+      "path": "extensions/dev.skills/skills-runtime-shared.js",
+      "baselineSha256": "8cef4d3fdba96bc1fcbc8b1350bbc71737b8418200555fd629ed2000679f26c6"
+    },
+    {
+      "path": "extensions/dev.skills/skills-runtime-state.js",
+      "baselineSha256": "e73e9075db30f60daed38a8393f829a639cbda9710896144951fe6fee1b188c9"
+    },
+    {
+      "path": "extensions/dev.slash-commands/main.js",
+      "baselineSha256": "8f2b91546d153bd7b617cfd041d824881af24ec8089196631bbc2f0b19a0ee53"
+    },
+    {
+      "path": "extensions/dev.slash-commands/manifest.json",
+      "baselineSha256": "2e62253012e22fb1fb0cb1c92b01349180c530c002306352add2ef8563161507"
+    },
+    {
+      "path": "extensions/dev.slash-commands/style.css",
+      "baselineSha256": "9eade50a4fad9c12e56a71fe08ac33ee53e302bb1b010be1a0f8a61fdda6dc7b"
+    },
+    {
+      "path": "extensions/dev.slash-commands/styles.css",
+      "baselineSha256": "7cd3c4508f9845e7f13b5661437a01f165565ceffd5314a142786cc58acb75b9"
+    },
+    {
+      "path": "extensions/dev.sticky-header/main.js",
+      "baselineSha256": "5329f35ba6405e4db2c865d717fe5b4894aa5745a23180f9af7e2af60dfd61e9"
+    },
+    {
+      "path": "extensions/dev.sticky-header/manifest.json",
+      "baselineSha256": "67d7cc20b81339be57a51c7f52abb78fa6daa926c9bd49fb9676adcb30fca9fb"
+    },
+    {
+      "path": "extensions/dev.sticky-user-header/README.md",
+      "baselineSha256": "ff6d7f6a125843a06294cada9621231b7ad68a51076ca0e282c02dc8506792d5"
+    },
+    {
+      "path": "extensions/dev.sticky-user-header/main.d.ts",
+      "baselineSha256": "eacce6a226dc07e0b4e068bd8a95affe6d9cb1ebc9a16a75ce04cedddad695df"
+    },
+    {
+      "path": "extensions/dev.sticky-user-header/main.js",
+      "baselineSha256": "a752fd1714367dd282d3d25ad107da119ea52f958ab2fe2e82a69f8492df2ab3"
+    },
+    {
+      "path": "extensions/dev.sticky-user-header/manifest.json",
+      "baselineSha256": "5b814757e03b2c5a9dc5438d00ed400f0bb7056977c17e81e34fcdb79293a579"
+    },
+    {
+      "path": "extensions/dev.sticky-user-header/styles.css",
+      "baselineSha256": "3ce106b474d5f7c8352ee0138c33318a1487acec21d061a71dd00f602df8fa75"
+    },
+    {
+      "path": "extensions/dev.task-panel/main.js",
+      "baselineSha256": "cdb79087d20afd276598a551e36630e2d719f9ab1fc3ba650ef5d1660c5fd8bc"
+    },
+    {
+      "path": "extensions/dev.task-panel/manifest.json",
+      "baselineSha256": "a30a1c1fd4c20081efcb1d2c588d3aa2174776839210a232ce785c2e291b6190"
+    },
+    {
+      "path": "extensions/dev.task-panel/styles.css",
+      "baselineSha256": "07f678dbf6ba45b711d1d7c57159d10330de8bf6bfe2130da72aaf6221b7dfae"
+    },
+    {
+      "path": "extensions/dev.task-panel/task-runtime-state.js",
+      "baselineSha256": "df140cb6c6523952f10a63b92fe24ed33746f21410521123a8c5f4cd2acb6560"
+    },
+    {
+      "path": "extensions/dev.task-panel/task-tools.js",
+      "baselineSha256": "a42add0027097fa097cc4073a649ff5c73de7941f80e1da6182e58944e827478"
+    },
+    {
+      "path": "extensions/dev.terminal-enhanced/main.js",
+      "baselineSha256": "48b9716a2accb52afa7b3ac123cb854f25b7eb51f466ee11cc68d571ef574cc6",
+      "reviewedSha256": "62b1deacfd85748acef7caf99a6ee0b7e747295fd770c26db140eeca2278c415",
+      "reason": "Reviewed ADC migration: preserve the current execution, file, model or plugin integration."
+    },
+    {
+      "path": "extensions/dev.terminal-enhanced/manifest.json",
+      "baselineSha256": "838b76b19b53633445f224a2b1b310457c7767719ec03fb13f3b2b16f6c9b8e8"
+    },
+    {
+      "path": "extensions/dev.terminal-enhanced/panel.js",
+      "baselineSha256": "49c64beacecada101a5e61fa5f3fadcda5c2253d1498fa33c90f08b1e9861bc6",
+      "reviewedSha256": "d7a675e67ec99a85503dbd92502d118b0e48bae9ccabc55e0f25c50779602b99",
+      "reason": "Reviewed ADC migration: preserve the current execution, file, model or plugin integration."
+    },
+    {
+      "path": "extensions/dev.terminal-manager/main.js",
+      "baselineSha256": "19e2fb376551977dd9724a26b83bf93b842abb23faa5204332dcff2cea107843",
+      "reviewedSha256": "83c3722be3e56b254b4bf02ed1b5c341d980e94922518d939d16094172c99c99",
+      "reason": "Reviewed ADC migration: preserve the current execution, file, model or plugin integration."
+    },
+    {
+      "path": "extensions/dev.terminal-manager/manifest.json",
+      "baselineSha256": "e39e84f408f0c819d8b734b1d10d3a9dbc51d4d55502b438643412139f8aa253",
+      "reviewedSha256": "0b10f132ea02dad7201af4041fa586e46f0f7dbe19910cd2887da4fd2202b33a",
+      "reason": "Reviewed ADC migration: preserve the current execution, file, model or plugin integration."
+    },
+    {
+      "path": "extensions/dev.terminal-manager/runtime.js",
+      "baselineSha256": "df153096dce29941be934108fe4a1e086be6ea3a5678c9671e979f3106536e09",
+      "reviewedSha256": "a307ef9b007ac8da55e7b490de1db5d834d97a988ef88c800d2a1b42210d5883",
+      "reason": "Reviewed ADC migration: preserve the current execution, file, model or plugin integration."
+    },
+    {
+      "path": "extensions/dev.terminal-manager/session-tools.js",
+      "baselineSha256": "dd1fdd73b42bec3362ab57045ac9b1ad631f4909d72261f328954496b0e0c18e",
+      "reviewedSha256": "df627aee1be7573d1e3c1f8188d3086f35d2899b3b3bda5a9941ed7317fea357",
+      "reason": "Reviewed device consolidation: retain ADC and managed cloud targets; remove legacy Connector and SSH creation controls."
+    },
+    {
+      "path": "extensions/dev.terminal-manager/styles.css",
+      "baselineSha256": "c08a6e0855f4a1c3e5da91770d11483c1e7e256bd6c6af80e5dc4492c1f66cde",
+      "reviewedSha256": "d75d59035b2e25fe4d258c9f04b4b40c6b6a655c4dbbd7de118fc0526e7b0117",
+      "reason": "Reviewed ADC migration: preserve the current execution, file, model or plugin integration."
+    },
+    {
+      "path": "extensions/dev.terminal-manager/terminal-inventory.js",
+      "baselineSha256": "bbe91079cb2c6d657cbd62b8d1f473fb35060365f5e36a64834d9dc51f604b1d",
+      "reviewedSha256": "6d1c25dc69b193ebecbac5fb6d2cbfaa12a44220022193cf218ed0dead535193",
+      "reason": "Reviewed device consolidation: project only authorized ADC directories and managed cloud; preserve cached legacy records."
+    },
+    {
+      "path": "extensions/dev.terminal-manager/terminal-service.js",
+      "baselineSha256": "57d7c4cc74c6cfe16770347c877b14fd4a0953ac5ff0480cfa4c1ffea686e427",
+      "reviewedSha256": "65654ac335b24f5ff72bede3c027c672d1e7b1eff73da6c884fbeebacd2ccb2a",
+      "reason": "Reviewed terminal OAuth hotfix: start the existing human login only when terminal permission is explicitly missing, preserve legacy creation guard."
+    },
+    {
+      "path": "extensions/dev.theme-demo/main.js",
+      "baselineSha256": "613880a42bb6b9317de0ccb70a8b17ffab5d54b2756c3b810574c71cac30f3e5"
+    },
+    {
+      "path": "extensions/dev.theme-demo/manifest.json",
+      "baselineSha256": "3dace0aba14116cda45c5c6877700ac0820d5026e09b18a522b699924b2ddbcc"
+    },
+    {
+      "path": "extensions/dev.theme-demo/theme.css",
+      "baselineSha256": "dfd78a1b3cd52d0940e485135391f5f9b9a4c334e74d06c2bf334034dc74c0df"
+    },
+    {
+      "path": "extensions/dev.thinking/main.js",
+      "baselineSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "extensions/dev.thinking/manifest.json",
+      "baselineSha256": "0e98b5f98504190c7863c695247c377b5188924877dd3e6ed873c4dd1efc9533"
+    },
+    {
+      "path": "extensions/dev.thinking/styles.css",
+      "baselineSha256": "11f7d9217c8d0056b0f82f91679104c4f81191ee2316fb030439ad7852261922"
+    },
+    {
+      "path": "extensions/dev.thinking/thinking-cards.d.ts",
+      "baselineSha256": "5b4fa111ac625a2932e37225a956f0277c7d32f6500dd6eef9bf1d85504303e9"
+    },
+    {
+      "path": "extensions/dev.thinking/thinking-cards.js",
+      "baselineSha256": "57a0cae4ced364dedebb6de774942af19e89ac094075b317b542a17761b6c35a"
+    },
+    {
+      "path": "extensions/dev.thinking/thinking-main.js",
+      "baselineSha256": "b09261fb88dd3d022e655fd83ad3fb60ed12b23aa50a2a5a61efb2183b36742e"
+    },
+    {
+      "path": "extensions/dev.toc/main.d.ts",
+      "baselineSha256": "608dd77d9a434b1e6e72ca664c178af27faf561df0d2d63909fb902cfabb2ad3"
+    },
+    {
+      "path": "extensions/dev.toc/main.js",
+      "baselineSha256": "98d852aa6774d7b959b93313e66bd6202bcf044ccc4e10204255907340f0aad0"
+    },
+    {
+      "path": "extensions/dev.toc/manifest.json",
+      "baselineSha256": "0c45a00680b5dc86c64c100f08f16951284cdd5b728a520705c17da8e19cdae8"
+    },
+    {
+      "path": "extensions/dev.toc/styles.css",
+      "baselineSha256": "b4b96e313766ee9f2faf7606756927696f1f06544215779cc6e51537f4bda5b7"
+    },
+    {
+      "path": "extensions/dev.tools/ToolsSettingsPage.jsx",
+      "baselineSha256": "9274eeb8136559d36fab25f3ea1cbb141141919007774e2e93c72b8d0ad0ae68"
+    },
+    {
+      "path": "extensions/dev.tools/artifact-model.js",
+      "baselineSha256": "f79a634374bdd2eeedaa74e7aa805624bf6438de62198c8d166b2da57c450652"
+    },
+    {
+      "path": "extensions/dev.tools/changes-panel.js",
+      "baselineSha256": "712d0d8c0d135cd4c2f9d5ee8153ceb5d5c8340bf71c365ee626c414b2f682c0",
+      "reviewedSha256": "c4d8116e0e87daaf1a6ad356f725cf195b7017fa02acd42c8811d796b972b44a",
+      "reason": "Reviewed ADC migration: preserve the current execution, file, model or plugin integration."
+    },
+    {
+      "path": "extensions/dev.tools/context-biography-cache.js",
+      "baselineSha256": "6d5a07f8a5fa447030002a8def2a48cc6e90e1dacf4094a7639c3247be13120c"
+    },
+    {
+      "path": "extensions/dev.tools/context-file-resources.js",
+      "baselineSha256": "3089ede9795de37593099694aa68280702dce2a2ab41df1ae42b4e5cdac7899f",
+      "reviewedSha256": "35f8e3e34c117e9d907787a7496b944473f44462a7521028143326cfadf17023",
+      "reason": "Reviewed ADC migration: preserve the current execution, file, model or plugin integration."
+    },
+    {
+      "path": "extensions/dev.tools/context-panel.js",
+      "baselineSha256": "80b5ea90b2ba1d91bd2692ae285e44a341575e9e70a95e5854ada449f0f85708",
+      "reviewedSha256": "a008cd5beb341496b074dd3adaa26e4e34cd677ac47d15d49343a8c38f465e68",
+      "reason": "Repair legacy absolute Local and Terminal previews using original file provenance while preserving browser handles."
+    },
+    {
+      "path": "extensions/dev.tools/editor-core.js",
+      "baselineSha256": "d483d81b604634ca8e9c4c91957928baa8ccc062c40f107c5ca7ae30c442a07d"
+    },
+    {
+      "path": "extensions/dev.tools/files-panel.js",
+      "baselineSha256": "125300b1274b99890260c8a19e0ce9dd8bf4a33669891fed8031836867d7f1e1",
+      "reviewedSha256": "9718601cce1964d7dfd3984f4285ee7d946c3123f6ae58f6de0c9dbd1a8c660b",
+      "reason": "Reconnect expired file and terminal workspace references using their durable resource binding."
+    },
+    {
+      "path": "extensions/dev.tools/main.js",
+      "baselineSha256": "b7e1fc5960b611e2722adfb9ce71170dce8ac23404106789332f886755709fcd",
+      "reviewedSha256": "b657184e1ac846a1bdc42cdf5b9329c7609fdcbfd47e0e36003ab14743c1a0e6",
+      "reason": "Reviewed ADC migration: preserve the current execution, file, model or plugin integration."
+    },
+    {
+      "path": "extensions/dev.tools/manifest.json",
+      "baselineSha256": "1a017b624e8ec2562588f44926ce7d747147aebd39c01d19e963537c2be28115"
+    },
+    {
+      "path": "extensions/dev.tools/runtime-artifact-state.js",
+      "baselineSha256": "ac50b8da65034fb085905005989fd57688b6c6e3aadcd8b588bab75635a8895a"
+    },
+    {
+      "path": "extensions/dev.tools/runtime.js",
+      "baselineSha256": "b6c0f0a699797c7684cd675cec24376ccbcce504456c65df970c10f6370d2f0f"
+    },
+    {
+      "path": "extensions/dev.tools/session-change-state.js",
+      "baselineSha256": "6424339868a6c42c5a4af640bc64271e64d29dc4ad0c9abf891c892ec7a0ee9d"
+    },
+    {
+      "path": "extensions/dev.tools/styles.css",
+      "baselineSha256": "2a6cff09bf296bde1a473f121a68e4a13e916ee9a3c9604e1f942d57c90ff4bf",
+      "reviewedSha256": "75076a750e7af48dffa304e9e81c8db6b2dac74a6627d80ed8390a4f6438ff55",
+      "reason": "Reviewed ADC migration: preserve the current execution, file, model or plugin integration."
+    },
+    {
+      "path": "extensions/dev.tools/syntax-highlight.js",
+      "baselineSha256": "8a377cee26d0092692dff68b2ca1ed5465f765809daf1b361cfa87bd9c525137"
+    },
+    {
+      "path": "extensions/dev.tools/terminal-tool-context.js",
+      "baselineSha256": "d9f28bd90f5b3b86117c030e9564955170c87270c28cbd3241d494d728016bf6",
+      "reviewedSha256": "4c8491c20a06c96b7160fabb0fade4daf9017ec65200081b2853776d348121d1",
+      "reason": "Reviewed ADC migration: preserve the current execution, file, model or plugin integration."
+    },
+    {
+      "path": "extensions/dev.tools/tool-calls.d.ts",
+      "baselineSha256": "a702cdf49ff3123ef9006bf857f80e60767d7701172a5d9a34cbc8e38cb4e973"
+    },
+    {
+      "path": "extensions/dev.tools/tool-calls.js",
+      "baselineSha256": "1d9ef29e915efc6b881517cc91d01f46308262164f1de30dfdc707dac49a6622",
+      "reviewedSha256": "927172a86eaccbc18f6447d7c42ec485c2b678dbdf782c5ffab81257b737b351",
+      "reason": "Reviewed ADC migration: preserve the current execution, file, model or plugin integration."
+    },
+    {
+      "path": "extensions/dev.tools/tool-switcher.js",
+      "baselineSha256": "7af6a6e3fa9560411df76756642eea415a64566fddfeafb636ae70957d0569e0"
+    },
+    {
+      "path": "extensions/dev.tools/tools-runtime-shared.js",
+      "baselineSha256": "6cb75efa7eeb6496dcde463ebd4244d134b000a0a0c570961aec4fca4068563b"
+    },
+    {
+      "path": "extensions/dev.wysiwyg-toggle/main.js",
+      "baselineSha256": "06c4eb8b298e38e0753cd665a3d99ac89e6e8856ad2e6fbba202116f0bc2484d"
+    },
+    {
+      "path": "extensions/shared/card-details.js",
+      "baselineSha256": "681f6c582eefb1eed4900a07b76ebe30ac9c165b2e02650ed65bad5f40a95661"
+    },
+    {
+      "path": "extensions/shared/obsidian-metadata.js",
+      "baselineSha256": "74ad386cf26688a19112ebd7333804cd65d920d68bda3bbcba2541c5ff24e11a"
+    },
+    {
+      "path": "extensions/shared/session-derived-tags.js",
+      "baselineSha256": "247bbb2ecf9f950df1e97c388e7b0328efb2b3183af41628a2826b64eabbd6b4"
+    },
+    {
+      "path": "extensions/shared/session-preview.js",
+      "baselineSha256": "6d4dade6efe50e3ca42f64e2a0d8c1855ba684379d1b1faa7ae36bf08ba20257"
+    },
+    {
+      "path": "extensions/shared/session-tag-exclusions.js",
+      "baselineSha256": "3e29feb617bd8c6860084b9dcd37703643162c9944de20bc6d35ec8a30647b1a"
+    },
+    {
+      "path": "index.html",
+      "baselineSha256": "fe0e68ace746c3bb2bf1545b97642fe7caf0d92aed4eb6fe8c4305ea4b45113b"
+    },
+    {
+      "path": "package-lock.json",
+      "baselineSha256": "7e0e8705e6f1bb09b9365da99beea2d20d214a19d678fe6a5b4103bd25451693"
+    },
+    {
+      "path": "package.json",
+      "baselineSha256": "766312e6e0fbe46f30cde5772c78079f73d651de6761e8b926acf052d92de9d5",
+      "reviewedSha256": "44de59eaa172aa22722dbb9a320def8f2ef2d473f7efde47143e948e75c54532",
+      "reason": "Reviewed ADC migration: preserve the current execution, file, model or plugin integration."
+    },
+    {
+      "path": "packages/runtime-client/README.md",
+      "baselineSha256": "6d191bcd262ee756f71936eff5e2fcbeeab28f285b4dd14f509bc96a32109c04"
+    },
+    {
+      "path": "packages/runtime-client/package.json",
+      "baselineSha256": "8c40d833dac0e0c3cdcc594570706a9d442f646c64f8d152c71f236ce97afd48",
+      "reviewedSha256": "896341523c5d1bb0a843903138024e86afa7755a85e64e1d9f6813a4c357ef43",
+      "reason": "Reviewed ADC migration: preserve the current execution, file, model or plugin integration."
+    },
+    {
+      "path": "packages/runtime-client/src/development-build.mjs",
+      "baselineSha256": "799a751cf8d110cb450cf38f184c095f533bc63836a28c2168bf5c5930ef737c"
+    },
+    {
+      "path": "packages/runtime-client/src/document-display-identity.d.mts",
+      "baselineSha256": "c5e256052d4bf8eb68cd07e3a53e176e2c48823037c301c4b4ccc83639239978"
+    },
+    {
+      "path": "packages/runtime-client/src/document-display-identity.mjs",
+      "baselineSha256": "60fc206f2e3df2af2bc449b0655a813a592f633aec7420c2fbff22f6e5c3185e"
+    },
+    {
+      "path": "packages/runtime-client/src/extension-package.mjs",
+      "baselineSha256": "278d04f5524544a21defd68e91a8322667d0db6454aedf97d4f08f1648bf32dd",
+      "reviewedSha256": "72b1ec197d6e8c1e5eb185ecb4eb517a7d5923ce6c9aa8ac99c118a299337535",
+      "reason": "Reviewed ADC migration: preserve the current execution, file, model or plugin integration."
+    },
+    {
+      "path": "packages/runtime-client/src/extensions.d.mts",
+      "baselineSha256": "a977b05aff0867388625b17117b40905ae575aa6e0bdb8f55fc682aefb301d91"
+    },
+    {
+      "path": "packages/runtime-client/src/extensions.mjs",
+      "baselineSha256": "683a5897a6df3d7487ff51fbdda4064ef06f031689890834e1a32cdaf720a5e3"
+    },
+    {
+      "path": "packages/runtime-client/src/package-files.mjs",
+      "baselineSha256": "2c32d652e22112472cc65087b36dda6ff314d046ffaacaa71289f991de131138"
+    },
+    {
+      "path": "packages/runtime-client/src/plugin-development.mjs",
+      "baselineSha256": "ade68ef6e3d2465552d9c731377033354c2074afd36c227261b544f12729ec79",
+      "reviewedSha256": "5379161b50c26ab3d2a4e49b6a6571ae283341e5cfd560d37a675bcd52442bbd",
+      "reason": "Reviewed ADC migration: preserve the current execution, file, model or plugin integration."
+    },
+    {
+      "path": "packages/runtime-client/src/request-signal.d.mts",
+      "baselineSha256": "ea324fd3222165542ec7af9cd2b09b7a07174b09e980b2879fd968c3928160db"
+    },
+    {
+      "path": "packages/runtime-client/src/request-signal.mjs",
+      "baselineSha256": "1e66d718b6eaf731c493fbe8976df02331d538eb626fc9e5290641ef319e10fb"
+    },
+    {
+      "path": "packages/runtime-client/src/run-stream.mjs",
+      "baselineSha256": "8206884bd10aca11f6b30cc74337de18cd29987c8f19e3c52a53b94c9afc1672"
+    },
+    {
+      "path": "packages/runtime-client/src/runs.mjs",
+      "baselineSha256": "a0ba8eacfafc5290a336e3b72a54ea255ec57450ff1b3836aac382c5b06470f4"
+    },
+    {
+      "path": "packages/runtime-client/src/session-annotations.mjs",
+      "baselineSha256": "d0eb4c7c195bc77cdfe930ef49cb57d3ba662695c9a8b0b1518488cb73dbc1dd"
+    },
+    {
+      "path": "packages/runtime-client/src/session-card-bodies.mjs",
+      "baselineSha256": "81b1feaef4eb79d41ce279db19e3f0dc0b915d32037db1711c3d1a357b70885e"
+    },
+    {
+      "path": "packages/runtime-client/src/session-metadata.mjs",
+      "baselineSha256": "540a97cb8d7a4a540ba44c3eebf7beee12a4ef76407a76f257d9a32cc07a2bae"
+    },
+    {
+      "path": "packages/runtime-client/src/session-title.mjs",
+      "baselineSha256": "8a705719a05cd3bec3bf460c38258f6a5368073b35a66f22d59842f0f0252b71"
+    },
+    {
+      "path": "packages/runtime-client/src/sharing.d.mts",
+      "baselineSha256": "ce434117864d849150de183855729bdbccb0687e5a3cab8b8f79d91604568641"
+    },
+    {
+      "path": "packages/runtime-client/src/sharing.mjs",
+      "baselineSha256": "1ea9940001e23e9f5f048e27c587a5d9aea0889ae1a7363ca03a022de949a1cd"
+    },
+    {
+      "path": "packages/runtime-client/src/skill-package.mjs",
+      "baselineSha256": "0dfd89f73a6da0396c8088f0b3ff038b0f3c3fa5e96bd9bcc6db52eda33aa29a"
+    },
+    {
+      "path": "packages/runtime-client/src/spaces.d.mts",
+      "baselineSha256": "4492f061fec6fc7b186a6c4a3e43afbd11cff58f2c13bc8f086b7309681194c0"
+    },
+    {
+      "path": "packages/runtime-client/src/spaces.mjs",
+      "baselineSha256": "30f6bce9385a2b619691c5534245198fd59de65639eebc9307d0780e3c7985e8"
+    },
+    {
+      "path": "packages/runtime-client/src/sse.mjs",
+      "baselineSha256": "72acb348957e73c50c841e1575c9df1514ea8d3a0b1d28e961cce173fc2a7bbe"
+    },
+    {
+      "path": "packages/runtime/README.md",
+      "baselineSha256": "e44ff94bc6e0073f0b49149ebb345d8e2369ce573b51ca57487165d7f2ead519"
+    },
+    {
+      "path": "packages/runtime/package.json",
+      "baselineSha256": "b1ac07f3ef04f7410a37b6d4d728c20627ef7a4af8575cf75e4c3dcbc513b07f"
+    },
+    {
+      "path": "packages/runtime/src/agent-engine.ts",
+      "baselineSha256": "b198b429359c77f1b354989279fefc0fb12f56b28435a4f2559f0cb1ca5a1e46",
+      "reviewedSha256": "2929aea09560eb38faf40cd190497c6cbf119b48249c9946a8531d1b6a0c2847",
+      "reason": "Reviewed ADC migration: preserve the current execution, file, model or plugin integration."
+    },
+    {
+      "path": "packages/runtime/src/async-queue.ts",
+      "baselineSha256": "636bda495d89fffa4162abb9c026286e807625e0cc041b1bc6a9b9684188b306"
+    },
+    {
+      "path": "packages/runtime/src/cancellation.ts",
+      "baselineSha256": "3c87fd2647ad5c261842c4f4b8c68cdb34b469c75d308a5409cd37c5cf9527a7"
+    },
+    {
+      "path": "packages/runtime/src/capability-policy.ts",
+      "baselineSha256": "cb3db72e5816a1542eb55ecbcb0739836d815e6d130ccf09e22ed6d2a526d78e"
+    },
+    {
+      "path": "packages/runtime/src/index.ts",
+      "baselineSha256": "75c7329ccb973e7b2d75a85fa16a9ad988cc57ce5ce243f88b767a3d0c07046d"
+    },
+    {
+      "path": "packages/runtime/src/memory-run-store.ts",
+      "baselineSha256": "b3ce33975a2b0ba249a14c56c3f3f88263e1c03abcd2768b3b4cb18c25a8696e"
+    },
+    {
+      "path": "packages/runtime/src/openai-compatible-engine.ts",
+      "baselineSha256": "15e0c4367a6d4d2753fcdcd82d40ceed03f75c885033f52d9647c38602a38a91",
+      "reviewedSha256": "3d1042a90068e2ec6b4fb331b7b3e47f3b8689c9b53ab97250e3ec4434573b21",
+      "reason": "Reviewed ADC migration: preserve the current execution, file, model or plugin integration."
+    },
+    {
+      "path": "packages/runtime/src/protocol.ts",
+      "baselineSha256": "b443a6f364a31bc894925d9a7410b7a5f03800c4d84d54ce64b52aacd1dc5336",
+      "reviewedSha256": "6b1e6e7f83209a354257af6ba1e582de844fdc8de25d9db8898df359593cdfdd",
+      "reason": "Reviewed ADC migration: preserve the current execution, file, model or plugin integration."
+    },
+    {
+      "path": "packages/runtime/src/run-hooks.ts",
+      "baselineSha256": "1672f174121e0a5c7fc9723ecdd1a197f994fb08fa1f898fe716407327d3660a",
+      "reviewedSha256": "232f39392de0eccb7845a10fc8abe9f1729c67f84b1b8040c071849eb4eceaa1",
+      "reason": "Reviewed ADC migration: preserve the current execution, file, model or plugin integration."
+    },
+    {
+      "path": "packages/runtime/src/telemetry.ts",
+      "baselineSha256": "2cd5312b9249dab0ad34ea336421d0f7a119e4746c39b5d540e38fee81a5d68c"
+    },
+    {
+      "path": "packages/runtime/tests/agent-engine.test.ts",
+      "baselineSha256": "83edb318f33d7590e18ba7dd9522c466478d7f0d6f5b4fb20f732b4d60a22548"
+    },
+    {
+      "path": "packages/runtime/tests/agent-telemetry.test.ts",
+      "baselineSha256": "10b2cc74c86f4ed6a811d0804506820eb60116e9f265b8722e556f6fa9aa8b17"
+    },
+    {
+      "path": "packages/runtime/tests/genai-telemetry.test.ts",
+      "baselineSha256": "48654af32fade60b0a499272e922416b9c22efd1cfa4b665e4503d7039d284a9"
+    },
+    {
+      "path": "packages/runtime/tests/memory-run-store.test.ts",
+      "baselineSha256": "f936a66aaa937c27cf4eb239e03b0a7946e5651ba099509debbfcab88106f132"
+    },
+    {
+      "path": "packages/runtime/tests/openai-compatible-engine.test.ts",
+      "baselineSha256": "ab2409251025c58ef0d6b9d49669a17abdd00c38b2707acd65e3ca0b9fb40531",
+      "reviewedSha256": "f5b573bde58bb3683f2b2783b6ff353aa64391ceb07bb971427aeffb1d246906",
+      "reason": "Reviewed ADC migration: preserve the current execution, file, model or plugin integration."
+    },
+    {
+      "path": "packages/runtime/tests/run-hooks.test.ts",
+      "baselineSha256": "0a79cc9b1bbdbba3e56eb97d69134e09da29a92edc9203dcc874e0ce4ddd8e72"
+    },
+    {
+      "path": "packages/runtime/tests/telemetry-fixtures.ts",
+      "baselineSha256": "4fbeabf331305e2f23bf0200c3c4c8e3aec6bd6bd6c205911f90b1b6d805289c"
+    },
+    {
+      "path": "packages/runtime/tsconfig.json",
+      "baselineSha256": "fe3937a609ff26e4290e434cb088f051317c922ead9947e836884358f248a688"
+    },
+    {
+      "path": "packages/runtime/vitest.config.ts",
+      "baselineSha256": "f73c551208eeefe45722edf76371ec845bc2c09b50513c499c5250669ccd225b"
+    },
+    {
+      "path": "src/chat/annotations.ts",
+      "baselineSha256": "d4796d8573ffe6b3647654fbd9b02c0c61d78f6f5c42b50a3c1fb3986c263773",
+      "reviewedSha256": "394ff6122a577f34ecf929f45f9b955fc11cf7dda947fde5950963801575bcd4",
+      "reason": "Keep the reviewed ADC integration while restoring all prior Workbench UI behavior."
+    },
+    {
+      "path": "src/chat/card-markers.ts",
+      "baselineSha256": "06ca62ebde8a1151c0be4206a946e56584a2003a7d96cfc2b44eb4a04598c383"
+    },
+    {
+      "path": "src/chat/card-runtime.ts",
+      "baselineSha256": "b8b970c8e57246717025a85192e0b70f23127ecf434c29eb698f5f21ad206b54"
+    },
+    {
+      "path": "src/chat/conversation-draft.js",
+      "baselineSha256": "9f8824ad3de5957ee42d5479999e632895b56ddaa262646fd9bbd0515d3967b5"
+    },
+    {
+      "path": "src/chat/conversation-viewport.js",
+      "baselineSha256": "8c32579dd1f6ea2a7c399ba62989616431e974ed01a5f60f578e05221fd9c9d6"
+    },
+    {
+      "path": "src/chat/doc.ts",
+      "baselineSha256": "9d81e5684f404d92ddaf7f46be1666907465ca190b3fd613ec146fa3676c07ef"
+    },
+    {
+      "path": "src/chat/document-input.ts",
+      "baselineSha256": "e18b2bb0d3fe79631213bcd84d01a94a6fbec368cd7517d72e9ed83a6923d881"
+    },
+    {
+      "path": "src/chat/markdown-dom.js",
+      "baselineSha256": "564c1f5d172d34486b43952f1aa9bb81fb709ec7ef258eb3db155ea903bc418a"
+    },
+    {
+      "path": "src/chat/message-order.ts",
+      "baselineSha256": "e927cdda2272c8fdae16f476f8230ebbbcc0f155ee410587c3e1ee13ab1f1857"
+    },
+    {
+      "path": "src/chat/public-document.d.mts",
+      "baselineSha256": "f37c53f29fa4f7ff04559b028f45fe8152e01bbcca0e26a70aa9e9e179a02c6c"
+    },
+    {
+      "path": "src/chat/public-document.mjs",
+      "baselineSha256": "9500e246c100302044f612302b3854f83c9ea0b63f9b6a7425e64e627e20a9d1"
+    },
+    {
+      "path": "src/chat/restore.ts",
+      "baselineSha256": "fbd1df1a4522d535b0976d1ad5b06ec07492e3bfb135df1946667575dcc2fdcf"
+    },
+    {
+      "path": "src/chat/runtime.ts",
+      "baselineSha256": "e9daa3e5740972fc231868fada48b6fa4adbf701a3f73b9fb8e19aec51f4e9b6"
+    },
+    {
+      "path": "src/chat/session-document-format.js",
+      "baselineSha256": "91404ef1dcebc54af6be18bf733b6c1477991e525686f6859dd624a0991c43fa"
+    },
+    {
+      "path": "src/chat/tool-card-id.ts",
+      "baselineSha256": "fc8a51ee7f25436f2ccc985238cd160e6be8619c813d50356be5213e25bdc2ea"
+    },
+    {
+      "path": "src/chat/types.ts",
+      "baselineSha256": "46825a18445415853e3466480236b1c97e4cec43497d52a80d959db75af577ef"
+    },
+    {
+      "path": "src/chat/usage.ts",
+      "baselineSha256": "ca14b7faea2f4d569d7ca0b33c3c049cc111a3a92de74bb8a848251b6930f9a3"
+    },
+    {
+      "path": "src/chat/widget-history.ts",
+      "baselineSha256": "3c621053ba2b6f7e35ec7b5cbc3688fbeec381613eeeef246223086d2d3240d7"
+    },
+    {
+      "path": "src/core/event-bus.ts",
+      "baselineSha256": "d25af6424fa93b7ab097e14297d143dc90c7254412bb8eadce29dbc7166df3aa"
+    },
+    {
+      "path": "src/core/run-health.ts",
+      "baselineSha256": "835e12494c35c7934f9f81e44dc2dbf0884699f4d2cc174f24d20e7da2c5b377"
+    },
+    {
+      "path": "src/core/run-ledger.ts",
+      "baselineSha256": "27607d5b33793b0c168eb086e45d32baf2f2f4961e9f69bbb6f5b1769afd7b23"
+    },
+    {
+      "path": "src/core/run-log-projection.ts",
+      "baselineSha256": "2a4daf9038b03bd9ecca130bd4d561d85e9ec287985e35351f9347dbd8c3335f"
+    },
+    {
+      "path": "src/core/run-policy.ts",
+      "baselineSha256": "ce0f837266ab6ebd7443657c7b76330e0c2b737ca54c3a48f10a05901e509fb2"
+    },
+    {
+      "path": "src/core/state-bus.ts",
+      "baselineSha256": "a847270fe85c2751e22c30717fd007e1099d5ec10056d93c29835c3e863c9dca"
+    },
+    {
+      "path": "src/editor/EditorCore.ts",
+      "baselineSha256": "513f42d5f2baa3e38b20ee3b74908f0a798edb47ee0ba34a3a25b89eee2d5375"
+    },
+    {
+      "path": "src/editor/EditorProxy.ts",
+      "baselineSha256": "5cd03094c841956f8db12223b6e1365ce3030832fb8500f7fed5bb608c5a03b4"
+    },
+    {
+      "path": "src/editor/conversation-layout.ts",
+      "baselineSha256": "55a89c7dc1e176e74643b48a8f46dd57dfa9545918bb86d9482f7a440780d3f5"
+    },
+    {
+      "path": "src/editor/conversation-outline.ts",
+      "baselineSha256": "e49910beb0dbf3a821f5f4fe00d7743e8a7d2705b0881059c4094645cf2fa011"
+    },
+    {
+      "path": "src/editor/display-preferences.ts",
+      "baselineSha256": "503e4c67eb3997f998aa6d90b7c072aa8e39f5025422f871b9eea12214cb31b0"
+    },
+    {
+      "path": "src/editor/editor-panel-surface.ts",
+      "baselineSha256": "0222a394de4eee393f397923d603bd10de2e6602808016228db9f0023fe1b62d"
+    },
+    {
+      "path": "src/editor/extensions/autocompletion/AutocompleteTheme.ts",
+      "baselineSha256": "97ac1cc7d3e91286c764b2a0f42629931d70d9acf004b49ad748550f0a14b9a7"
+    },
+    {
+      "path": "src/editor/extensions/autocompletion/chinese-completion.ts",
+      "baselineSha256": "80a7a242d5c16d8e91752f22de868bd06ba061bb2caf7e4afe50b384682edb80"
+    },
+    {
+      "path": "src/editor/extensions/autocompletion/index.ts",
+      "baselineSha256": "77dbd84026f027def597f80b181282f3b859d9fe2488c5bf1d3f848d971a2aae"
+    },
+    {
+      "path": "src/editor/extensions/obsidian/completion.ts",
+      "baselineSha256": "01f26f4387cb7844e72e082fe078881c1858890bc1e768ac9914d9d22c0bf34e"
+    },
+    {
+      "path": "src/editor/extensions/obsidian/index.ts",
+      "baselineSha256": "5eae6f5908ddaee219d6a163353a25c270913710217bdf4bea75e425ea7b939f"
+    },
+    {
+      "path": "src/editor/extensions/obsidian/parser.ts",
+      "baselineSha256": "7e1a9d8a02a7e6dc828e7c343f1fd4a43c68d49fcd2a6dcfb921d82596acf9c1"
+    },
+    {
+      "path": "src/editor/extensions/selection-match-layer.ts",
+      "baselineSha256": "13526dc72fdbd7d0a36e36eab94dbedc1fd2e7e5ae415f60f6202a5d435e604e"
+    },
+    {
+      "path": "src/editor/extensions/selection-toolbar/index.ts",
+      "baselineSha256": "f0ae21f9704f4ede3a556ea3ade357129eae84fc7ffb08a8972fbc25fe3e7753"
+    },
+    {
+      "path": "src/editor/image-model.ts",
+      "baselineSha256": "fba4f4839009e27b712fcacb64d4131fc72671605ec50f369f726d98a3d66089"
+    },
+    {
+      "path": "src/editor/image-transactions.ts",
+      "baselineSha256": "0870af7883fb968d10715b7ba65588ba99d271f005eef5a02f310f77b6b0da42"
+    },
+    {
+      "path": "src/editor/inlineWidgets.ts",
+      "baselineSha256": "eb83c287ab0db4e160bc81dfe8df5aa7f36406164eeb7a39c65873748e6394fb"
+    },
+    {
+      "path": "src/editor/link-detector.ts",
+      "baselineSha256": "738f64bbfeacb499682433b579a0ff44e3420998872c549cb7066061496a5173"
+    },
+    {
+      "path": "src/editor/public-content-security.ts",
+      "baselineSha256": "f924921e09830fdbe906c6cc8ccf69f632c05e9a8babbb228df36120a7d98ec4"
+    },
+    {
+      "path": "src/editor/roleScopedMarkdown.ts",
+      "baselineSha256": "361c43bfc794affa40717297ccd49c0f887a45aab222907b50a466c99e160c61"
+    },
+    {
+      "path": "src/editor/search-panel.ts",
+      "baselineSha256": "82786f2d87d2fb49e4a86889a14d212ea0b7086fd8f44604d2786673dab6fe72"
+    },
+    {
+      "path": "src/editor/vim-coordination.ts",
+      "baselineSha256": "b43371ff50128d0b29362df176e382592343b6a40c395626baf2e029b547fc0c"
+    },
+    {
+      "path": "src/editor/wysiwyg.ts",
+      "baselineSha256": "bdf24aa47ffb32ed4c06741bf5b991be18c383e475693405a14c286c70344a85"
+    },
+    {
+      "path": "src/ext/registry.ts",
+      "baselineSha256": "f07086548639fac4868544fb0bb2e28cbe70e5c14cb313debe3694286fb1c447"
+    },
+    {
+      "path": "src/i18n/i18nManager.ts",
+      "baselineSha256": "7473525fd0b65c298587fcc665bd20330513a68c98168c1ae74a213e06f10e93"
+    },
+    {
+      "path": "src/main.ts",
+      "baselineSha256": "cf84d7d26b86e99fc9c73d3f2a10bf2f6498b23ac058756fdf29de72bf71ea0d",
+      "reviewedSha256": "2c93f896fb65c044ceda5d22c0131c1e940451927325c8138d42c0e5941bb036",
+      "reason": "Complete ADC OAuth after account access and before optional plugins, retaining prior Workbench behavior."
+    },
+    {
+      "path": "src/main.ts.backup",
+      "baselineSha256": "fe44d7f6b0b18291fb3caa805726956fa3eb289b7adf2424ce688177c12ef212"
+    },
+    {
+      "path": "src/media/image-assets.ts",
+      "baselineSha256": "735e374ddaffd93361fec1672c0b99654902de3610f326d681c8675f1a32e6da"
+    },
+    {
+      "path": "src/notification/manager.ts",
+      "baselineSha256": "729ba109acc7e90f5e77e80eae8822b5154251abbc86b35a5719bb6889b81bfe"
+    },
+    {
+      "path": "src/panel/PanelManager.ts",
+      "baselineSha256": "dd3fdad8e46a8357c2d695e2efec7c998f44cec3cec41587fed32cf830baaa47"
+    },
+    {
+      "path": "src/panel/SessionSync.ts",
+      "baselineSha256": "81c97c2315801fb6df379e6bf3f64c4997dadd9120ed592de3bc9f6b566d9b20"
+    },
+    {
+      "path": "src/panel/SplitLayout.ts",
+      "baselineSha256": "2bf4620e019efea44ade8e27ccfb67ac264cf0ee36d87c5905d1ad3415a06423"
+    },
+    {
+      "path": "src/panel/index.ts",
+      "baselineSha256": "ed275b942d2f60a25408d84fa60b7e06afcb94ddd66bac3295cc98b975f5ea5d"
+    },
+    {
+      "path": "src/panel/types.ts",
+      "baselineSha256": "b56454cae2ae3b68411dbcc4ed87f849f2e0cbfec857e534c9b33eb68ce5cf02"
+    },
+    {
+      "path": "src/plugin/account-sync.ts",
+      "baselineSha256": "56b7ca57f9e04bd9354e33b3ffa302665373521e5f883de43a1c5612eed71aff",
+      "reviewedSha256": "c555d66927a54e29b4d1dbce60ee0e50aecfb1d757c5ed979569ac15b1529c3b",
+      "reason": "Reviewed ADC migration: preserve the current execution, file, model or plugin integration."
+    },
+    {
+      "path": "src/plugin/data-locations.ts",
+      "baselineSha256": "7ff8e3100b37eea01b32228ea83a376e1e9bceec52e2b506c45b59b8c70678e1"
+    },
+    {
+      "path": "src/plugin/development-sync.ts",
+      "baselineSha256": "897fcaf2c945b66be2bb944609b281f4afce2f8e7c1cc7ea7658f7f1fdcd3d06",
+      "reviewedSha256": "e0766485e4936405303391f6bddd79634df2e333884367bca4e0b8ef759ea8d7",
+      "reason": "Reviewed ADC migration: preserve the current execution, file, model or plugin integration."
+    },
+    {
+      "path": "src/plugin/externalized.ts",
+      "baselineSha256": "f17b591bdef73aa88b69b185a74a9ddad5fddc941ce71a83d728fb6096a3b86c",
+      "reviewedSha256": "75aaa80e037dcb24c20f965d7decf8947e0de40f99c74a1fadc2367071d6d31d",
+      "reason": "Reviewed ADC migration: preserve the current execution, file, model or plugin integration."
+    },
+    {
+      "path": "src/plugin/http-installer.ts",
+      "baselineSha256": "6d6520610eefeda0b981bb8fd045750000f13cc1dce5516b4e3900a1cc6365bc",
+      "reviewedSha256": "b19a336adc8be2486492d2dd7f20156e3746fc5c1f1bd3e6c37bf15ac0abbc6a",
+      "reason": "Reviewed ADC migration: preserve the current execution, file, model or plugin integration."
+    },
+    {
+      "path": "src/plugin/index.ts",
+      "baselineSha256": "5f6ad327e65cc652bf2799ac445226bd86800d01ffb563056a9e6cd3653ad0f3"
+    },
+    {
+      "path": "src/plugin/loader.ts",
+      "baselineSha256": "8880356bd297c2706f3681c610f6deeb386a97eb37bfeda8e3cbf023871f933d",
+      "reviewedSha256": "55d0c2f449ae6b47d2298f44f12acaaf71e9f560a317ed996b7012f025ee6ca9",
+      "reason": "Reviewed ADC migration: preserve the current execution, file, model or plugin integration."
+    },
+    {
+      "path": "src/plugin/manager.ts",
+      "baselineSha256": "4fc1bffabb159493bafed6d644117fd0c54a5f3043e281fab2c4606983e8712b"
+    },
+    {
+      "path": "src/plugin/module-urls.ts",
+      "baselineSha256": "62b2139852328a07ef54afaac4108f9c42ad434c48e108641213efac45352ad9"
+    },
+    {
+      "path": "src/plugin/script-store.ts",
+      "baselineSha256": "5e6e3c0522e1c54d8e151385297ef9a97f18333e762a37686688e77c79e233f2"
+    },
+    {
+      "path": "src/plugin/sync-lock.ts",
+      "baselineSha256": "84c1c86f822af112f6381d9e99460b09b7df2bc4ed8c6224236fbeb029583c63"
+    },
+    {
+      "path": "src/plugin/types.ts",
+      "baselineSha256": "f910f1410d288b2c4e926b867af7cf3dd3c3fa5683914e7d7d75c3cd2bb1e1ae"
+    },
+    {
+      "path": "src/plugin/utils.ts",
+      "baselineSha256": "2ea1e426b6350f5642003cb0193514b6907552a0902884d32a742e9494f35d80"
+    },
+    {
+      "path": "src/public-reader/main.ts",
+      "baselineSha256": "426a798e3650182f27cb96d82756ba7ab6ed796aaec60d3ba74ff660124cdfc8"
+    },
+    {
+      "path": "src/public-reader/participants.ts",
+      "baselineSha256": "aacd14d37d35e25121596f92e73daf43a30ebd6e042eedfe43ec16bb3ba84258"
+    },
+    {
+      "path": "src/public-reader/reader.css",
+      "baselineSha256": "b833f6a2e0dcd36331e51a1cf882cc4a64efe2e2aa23a6836456aec151acf87f"
+    },
+    {
+      "path": "src/public-reader/reader.ts",
+      "baselineSha256": "9b1ad2031f3c79f6a8ca7a2a23078989d67c54b99660dcaab99cd8d1003b0b3b"
+    },
+    {
+      "path": "src/pwa-navigation.ts",
+      "baselineSha256": "8e951309765afa1496a5e7be0493e86d8421444f816568552a6678d4698bc0f7"
+    },
+    {
+      "path": "src/pwa-test.ts",
+      "baselineSha256": "f646d46be296ae9847c898f3bc8882eb7bdab943b9cc5fe902c435d2317ce46d"
+    },
+    {
+      "path": "src/runtime/conversation-submission.js",
+      "baselineSha256": "ed3aec6988f05b8e554c9383f3db900cddcf3fad7dbf13a67341f2415b113b98"
+    },
+    {
+      "path": "src/runtime/http-runtime-client.ts",
+      "baselineSha256": "a9d501653c6ed6e43ac5149326f15077d3801f5aac171bc90715cbcc9f8c862e"
+    },
+    {
+      "path": "src/runtime/llm-request-observability.ts",
+      "baselineSha256": "77b1d90d40523bf9ab3997c1a69c078b6a36ec1992603a204cb9c56f325e5645"
+    },
+    {
+      "path": "src/runtime/runtime-plugin-commands.ts",
+      "baselineSha256": "c63909817205fa95ec21bd4d98141c369d4abcae049709585f7acb7baba40918"
+    },
+    {
+      "path": "src/runtime/workbench-access.ts",
+      "baselineSha256": "f0ca9386b1a49ab5ef15d35b2cd5c1ea7df6ceb84d0dbc4456006ca9821b6f50"
+    },
+    {
+      "path": "src/runtime/workbench-identity-monitor.ts",
+      "baselineSha256": "149e472d12c35d9a7cc1d2a528bf8de9bbdf740be83da1593755fa9e0149a3a9"
+    },
+    {
+      "path": "src/runtime/workbench-performance.ts",
+      "baselineSha256": "1957df549437f6a3d1203fbf06ef913ed758c1249944958599c1b653cc58bab7"
+    },
+    {
+      "path": "src/runtime/workbench-plugin-policy.ts",
+      "baselineSha256": "346e27b69787b759ae0c9c7327967e0d7b924963b74f1855e4892dc43f745d62"
+    },
+    {
+      "path": "src/runtime/workbench-pwa-upgrade.ts",
+      "baselineSha256": "3a24861c7e236eae748dfb52d5596bfe294b176f392ca158793d83705a2ce632"
+    },
+    {
+      "path": "src/runtime/workbench-reload.ts",
+      "baselineSha256": "611c7f9824f1ab43aaf959d36391a599dda2c38daf6c97958ac320050773fa2b"
+    },
+    {
+      "path": "src/runtime/workbench-runtime-config.ts",
+      "baselineSha256": "19d135792135ae9be054d20fb75a2476ecde7b7f545fafd62907080e7d849e96",
+      "reviewedSha256": "cfdee846d48f665bf3523916f4591c0b3af17dfc472e301743c25373fd4d4d99",
+      "reason": "Reviewed ADC migration: preserve the current execution, file, model or plugin integration."
+    },
+    {
+      "path": "src/runtime/workbench-space.ts",
+      "baselineSha256": "f17a9e994f510f9276d8156a521d427202b2661c9e61614701903cec1ff02b41"
+    },
+    {
+      "path": "src/runtime/zion-next-compatibility.ts",
+      "baselineSha256": "7dd8f674b7a5c4cf3adeabf4dcad2a38fd5cf4ff69a981ae1a45dba191bfbed3"
+    },
+    {
+      "path": "src/session/cached-tags.ts",
+      "baselineSha256": "59f7d92474f23938845eccb9d1b46248a51bd055e4f78b689f6355072d186348"
+    },
+    {
+      "path": "src/session/derived-tags.ts",
+      "baselineSha256": "c148984ad758085c8228ec52e86bc56e30a3b9c8008361e9cf2129e9162dbc1e"
+    },
+    {
+      "path": "src/session/document-runtime.ts",
+      "baselineSha256": "bae7abf4e8f4e0e6f1e72e376f63e764605211249f98664ef0948cf9d60fdf5a"
+    },
+    {
+      "path": "src/session/presentation.css",
+      "baselineSha256": "8fe80186c383f8b8995360a0f924ba51452d477ecfee996816f32a8da7fad079"
+    },
+    {
+      "path": "src/session/presentation.ts",
+      "baselineSha256": "5f2d7dde346c08120a22f40aeafd279dc78be28f8d6c9bcae7bdd2bca39c4ccc"
+    },
+    {
+      "path": "src/session/runtime.ts",
+      "baselineSha256": "2668445c6a6331fa7fc6f9cbc340d085ce1ddd8edc81a37090c63bef9fdd75f4"
+    },
+    {
+      "path": "src/settings/AccountSettings.tsx",
+      "baselineSha256": "751536695bd0828f1bc36904fd69c6c072c5862e95b841280a990c14a1340430"
+    },
+    {
+      "path": "src/settings/RemoteAccessSettings.tsx",
+      "baselineSha256": "634373f54f9d1eadebf05a51402d8352fe1dd99c0c996d4b2670225db0141eac"
+    },
+    {
+      "path": "src/settings/SettingsPanel.ts",
+      "baselineSha256": "0ecb07d0db67defbab5a4483e444dc50d8c2bc48dde821e74c2e56ae80892279"
+    },
+    {
+      "path": "src/settings/SettingsShell.tsx",
+      "baselineSha256": "28e8260aedd8c8cbf4f3e3822bf31978540c92b4641d3cd5bafa7c5520d67a82"
+    },
+    {
+      "path": "src/settings/editor-appearance.ts",
+      "baselineSha256": "2d6504bfac018353bb4ebaff301dc5f023b7dd7e17417b12805396a79293d1ed"
+    },
+    {
+      "path": "src/settings/index.ts",
+      "baselineSha256": "900af1b1ae10ddcd673b1b476d0051dd70babb62767a06fa300e05257b44a507"
+    },
+    {
+      "path": "src/settings/registry.ts",
+      "baselineSha256": "655c2575b5e9b45712205c7c80f6889a4be666884500676994e69ac082d2a0e6"
+    },
+    {
+      "path": "src/settings/serviceBaseUrl.test.ts",
+      "baselineSha256": "aa6bde2ee8adc2ad52d49953c3d1c735ad50af4a3fb79ff7712f2f0cad500af9",
+      "reviewedSha256": "6f586ab88c3854a74b7ff1dc03e7e9f81ab1997dbd1c510b7bc74f9c3d8e3ca1",
+      "reason": "Reviewed ADC migration: preserve the current execution, file, model or plugin integration."
+    },
+    {
+      "path": "src/settings/serviceBaseUrl.ts",
+      "baselineSha256": "5e57279a4771bd50e90e6b0466a3cc1ab0f97272901495b12874ffb36cea2f31",
+      "reviewedSha256": "d8f7b4eb7d513948843a12b5c031adb6dbbba49a7111bc746f6ee8eadb9f030c",
+      "reason": "Reviewed ADC migration: preserve the current execution, file, model or plugin integration."
+    },
+    {
+      "path": "src/styles.css",
+      "baselineSha256": "345262489a56debc136661cd94c06724f09e488ddc4e32c7d220872a1d5b626e"
+    },
+    {
+      "path": "src/theme/pwa.ts",
+      "baselineSha256": "0ad1c32579351be22b0a0c7c41c2276555b8662da93bde16d8364af11c4af5b4"
+    },
+    {
+      "path": "src/theme/themeManager.ts",
+      "baselineSha256": "0ce4ed4f84f1861b70f641fbc6ec2eee240a2f31926ce38e634e6618da58e845"
+    },
+    {
+      "path": "src/theme/themes.ts",
+      "baselineSha256": "14509f77387d30613b53c18e448bd789126a23eb0b4ef1f903b6977ecdcd4050"
+    },
+    {
+      "path": "src/types/vendor.d.ts",
+      "baselineSha256": "ca0611ab0aaf2df508c65e4a42aa6064aa767c1e67bb28e05fee2f1a81d1b5f7"
+    },
+    {
+      "path": "src/types/zion.d.ts",
+      "baselineSha256": "eadcaf1d53eb41150303d586b6a79dee9e0f66e2e07c4bfce249f2aa9f320932",
+      "reviewedSha256": "1aa1034ecd207382b8a545750ee4391859021918f832c403f2897e48486b1d3b",
+      "reason": "Reviewed ADC migration: preserve the current execution, file, model or plugin integration."
+    },
+    {
+      "path": "src/ui/context-menu.css",
+      "baselineSha256": "ee8026d23980a3f40e5288200fe39c85ac1021c522a50ccfb636e858433610cb"
+    },
+    {
+      "path": "src/ui/editor-appearance-controls.tsx",
+      "baselineSha256": "068d377ab8a506af3acded819fd9a3cc00d0256b7945807bb091eecdfafbd81d"
+    },
+    {
+      "path": "src/ui/editor-config-panel.d.ts",
+      "baselineSha256": "bd4fbac592b47cd21ada4fbba4618ef16d4dfb0535f0d68ca799586a9ea16821"
+    },
+    {
+      "path": "src/ui/editor-config-panel.js",
+      "baselineSha256": "d98bff014752bd38bb0665d899136be2f039e711a56ba683584dc537dd786e48"
+    },
+    {
+      "path": "src/ui/editor-display-contributions.d.ts",
+      "baselineSha256": "7f53b0d89321fd2cbf5497abbb1e1673c742ee2367232c0138373669c7e3fe55"
+    },
+    {
+      "path": "src/ui/editor-display-contributions.js",
+      "baselineSha256": "bfacc9b1ddf0f94ddd71056b9d6c11fac9aedda071db7c217881e1d8433a9b77"
+    },
+    {
+      "path": "src/ui/editor-display-menu.ts",
+      "baselineSha256": "c8321bb786ce01dacef7f852e096c0c1a099e693315f1c43c235ecefba909fc3"
+    },
+    {
+      "path": "src/ui/editor-header-menu.ts",
+      "baselineSha256": "0e6bd8f0e42c09bda1764749b3dc45f9962c9e02f8096d1be7814d49cc42a3d0"
+    },
+    {
+      "path": "src/ui/editor-header.ts",
+      "baselineSha256": "725fbfc6ab1cf6cba408685e4502441a83d6b9d2a1cb2634da97727e90f3e3b8"
+    },
+    {
+      "path": "src/ui/icons.ts",
+      "baselineSha256": "e9a248325983e2651a89730ee25ba72e8657bea6cdae4260e8c0c280139466f3"
+    },
+    {
+      "path": "src/ui/keyed-elements.ts",
+      "baselineSha256": "a4b6df84efd4d35afe58f8f1ed1523904860be6a3aad950a16cceca634add546"
+    },
+    {
+      "path": "src/ui/run-log-view.ts",
+      "baselineSha256": "44ac4c31c1c643f253b09b30d07fecfc2ec24898c66b09a99892c6bfc9f0a5ed"
+    },
+    {
+      "path": "src/ui/workbench/DocumentAccess.tsx",
+      "baselineSha256": "689ff67733c3251abfdde919705e24bc116baedcdc4bdc3392d1d6d080270fcf"
+    },
+    {
+      "path": "src/ui/workbench/DocumentLinkControls.tsx",
+      "baselineSha256": "40c1f9192d8ce34a9b5efba27190dbc90aa56d9d9085a2ef63da331f9efb6cac"
+    },
+    {
+      "path": "src/ui/workbench/EditorParticipants.tsx",
+      "baselineSha256": "dfb6d0799306f1e4445ec9d921cbe1d5f2b267800b5259bc97379f74936e24ba"
+    },
+    {
+      "path": "src/ui/workbench/SharedDocument.tsx",
+      "baselineSha256": "ca71b326083e179f1cfedada2258a9a63247d6d523ead71f2739caf1e45256fd"
+    },
+    {
+      "path": "src/ui/workbench/SharingDialog.tsx",
+      "baselineSha256": "d2e5647811b5b7f4bc4569d341bf4cc1f2404a8955fc6194810e068bc423c072"
+    },
+    {
+      "path": "src/ui/workbench/SharingWorkbench.tsx",
+      "baselineSha256": "374b5f9f34776028e70956cba1cef56cd42b33049b6d73304237c88e0828c516"
+    },
+    {
+      "path": "src/ui/workbench/SpacesWorkbench.tsx",
+      "baselineSha256": "5f2ba15d366f14a8f92dc114ede5c95d31a4da1df43ab10d18672b95f22cc1bf"
+    },
+    {
+      "path": "src/ui/workbench/access-change-dialog.css",
+      "baselineSha256": "7707b45c37dad8acf25a89684455d5e2c915507d22939a762faacd91e879dfd5"
+    },
+    {
+      "path": "src/ui/workbench/access-change-dialog.ts",
+      "baselineSha256": "d3d2431be9f4de0eddfbce48c5870d59eaa6cbf0214e9cba292eaaa6fe3996b8"
+    },
+    {
+      "path": "src/ui/workbench/commandPalette.ts",
+      "baselineSha256": "c9dfc680e6f3eb0f2d54eaa3be62b09edc73316a2ff5e7566811583f4d210083"
+    },
+    {
+      "path": "src/ui/workbench/editor-participants-view.tsx",
+      "baselineSha256": "83612c1cb228b24cb824f792bda34efa5bc76015e9ca932a6e5957655aa79279"
+    },
+    {
+      "path": "src/ui/workbench/editor-participants.css",
+      "baselineSha256": "80f446213b5509ea7b78b4ee84504c954cd99f703df9610c4621147e5210f174"
+    },
+    {
+      "path": "src/ui/workbench/inspectorContent.ts",
+      "baselineSha256": "33a8f8018746aef0638ea7b6f1256ab16ff1ad2ae070fb0fb5c523f62d6dedec"
+    },
+    {
+      "path": "src/ui/workbench/runtime.ts",
+      "baselineSha256": "63d05322318eb02397a036d7cf0359d67b3eb0045441e5dac7eaee94dd136025",
+      "reviewedSha256": "b6d6accf474c4d4bd872bb75478823c344797a364476cfa41c723bdf790dd41b",
+      "reason": "Keep the reviewed ADC integration while restoring all prior Workbench UI behavior."
+    },
+    {
+      "path": "src/ui/workbench/shared-resource-marker.css",
+      "baselineSha256": "01c14946d0d49a766d279ac48fb6c19efa9d4bfd4ad2434ff3fb0bfc134675b9"
+    },
+    {
+      "path": "src/ui/workbench/shared-resource-marker.ts",
+      "baselineSha256": "e1dc77bf28ea07b905a080387c9ff87b061a95e0708e82c68c2f75fd942f3d8c"
+    },
+    {
+      "path": "src/ui/workbench/sharing-refresh.ts",
+      "baselineSha256": "6ba9a4ed8748f9a78650137b413a72fe00e726e0dee068143a24305f482e3fa7"
+    },
+    {
+      "path": "src/ui/workbench/sharing-workbench.css",
+      "baselineSha256": "8164746be95186a87e4af82dc551402cd166d8a7f8ae04b5e66541ea30eb314d"
+    },
+    {
+      "path": "src/ui/workbench/spaces-workbench.css",
+      "baselineSha256": "992ff1a79d521c018d821f8a568cc87006be04c243a8c8b07b8e604fcc196cf0"
+    },
+    {
+      "path": "src/ui/workbench/workbench.ts",
+      "baselineSha256": "0677ae91ece09f12750678013957bb9f869d858b0f48e53f120a90cea85d9007",
+      "reviewedSha256": "7760ea93c0aa8d5dd0ea3742c644ce9b820393f5c9964020fccc3d8910b94196",
+      "reason": "Keep the reviewed ADC integration while restoring all prior Workbench UI behavior."
+    },
+    {
+      "path": "src/vite-env.d.ts",
+      "baselineSha256": "65996936fbb042915f7b74a200fcdde7e410f32a669b1ab9597cfaa4b0faddb5"
+    },
+    {
+      "path": "vite.config.ts",
+      "baselineSha256": "8a749b3b70eb5b7d4e50d66759609331e5b808440aa305cee6f29210c6d27f00"
+    }
+  ]
+}

@@ -96,7 +96,10 @@ export async function dispatchRunHook(
       })
     ]);
     // Preserve the existing accepted input ranges of built-in legacy controllers.
-    const decision = validateRunHookDecision(result, context.stage, controller.handle ? 64 * 1024 : Infinity);
+    const maximumBytes = controller.maxDecisionBytes ?? 64 * 1024;
+    if (!Number.isSafeInteger(maximumBytes) || maximumBytes < 1 || maximumBytes > 12 * 1024 * 1024)
+      throw new Error(`Invalid hook decision size: ${controller.id}`);
+    const decision = validateRunHookDecision(result, context.stage, controller.handle ? maximumBytes : Infinity);
     await observe?.("hook.completed", { ...facts, action: decision.action, durationMs: Date.now() - started });
     return decision;
   } catch (error) {

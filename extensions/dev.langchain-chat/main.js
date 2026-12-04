@@ -22,6 +22,7 @@ import { claudeProvider } from "./claude-provider.js";
 import { geminiProvider } from "./gemini-provider.js";
 import { userModelsProvider } from "./user-models-provider.js";
 import { installModelSwitcher } from "./model-switcher.js";
+import { captureExecutionTarget, installExecutionSelector } from "../../src/runtime/workbench-execution-selection.js";
 import { installWorkbenchModelSelection, normalizeWorkbenchModel } from "./workbench-model-selection.js";
 import { createHttpRuntimeClient } from "../../src/runtime/http-runtime-client.ts";
 import { registerModelsTools } from "./models-tools.js";
@@ -60,6 +61,7 @@ import { createChatRuntime } from "../../src/chat/runtime";
 import { captureDocumentInput } from "../../src/chat/document-input";
 import { reconstructWidgetHistoryMessages } from "../../src/chat/widget-history";
 import { createToolCardId } from "../../src/chat/tool-card-id";
+import { conversationLineRanges } from "../../src/chat/session-document-format.js";
 import { createProgrammaticExecutor } from "./programmatic-runner.js";
 import {
   finalizeProgrammaticSession,
@@ -1008,6 +1010,7 @@ export async function activate(ctx) {
     return next;
   };
   initStoredBool(RUN_FINISHED_SOUND_STATE_KEY, RUN_FINISHED_SOUND_LS_KEY, true);
+  ctx.subscriptions.push(installExecutionSelector());
 
   // 模型切换器装饰器（挂载面板）
   let modelSwitcher = null;
@@ -1671,7 +1674,8 @@ export async function activate(ctx) {
           transformMessages: (prepared) =>
             reconstructHistory(prepared, selectedModelConfig)
         }),
-        reconstructHistory(messages, selectedModelConfig)
+        reconstructHistory(requestSource === "comments"
+          ? parseMessages(preparation.inputSnapshot.content) : messages, selectedModelConfig)
       ]);
       preparation?.signal.throwIfAborted();
       preparation?.mark?.("messagesReady");
@@ -1687,13 +1691,14 @@ export async function activate(ctx) {
         runtimeCatalog: runtimeProfiles ? { profiles: runtimeProfiles } : undefined,
         signal: preparation?.signal,
         expectedAccount: preparation?.expectedAccount,
+        target: preparation?.executionTarget,
         title: opts?.title || resolveSessionTitleForRun(sid),
         workbenchSessionId: sid,
         projectId: opts?.projectId || opts?.metadata?.projectId,
         metadata: {
           ...(opts?.metadata && typeof opts.metadata === "object" ? opts.metadata : {}),
           chatSubmission: preparation?.timings,
-          requestSource: "interactive",
+          requestSource: requestSource || "interactive",
           panelId,
           workbenchContributorsApplied: true,
           includeTerminalContext: includeTerminalContextForRuntime(
@@ -1704,11 +1709,12 @@ export async function activate(ctx) {
             ...(opts?.metadata?.skills || {})
           },
           documentProjection: {
-            mode: "live",
+            ...(requestSource !== "comments" ? {
+              mode: "live", anchor: documentAnchor || null
+            } : {}),
             includeReasoning:
               window.zion?.state?.get?.("chat.thinkingVisible") !== false,
-            appendUserPrompt: !!appendUserPrompt,
-            anchor: documentAnchor || null
+            appendUserPrompt: !!appendUserPrompt
           },
           workbenchClientId: String(
             window.zion?.state?.get?.("sessions.clientId") || ""
@@ -1776,13 +1782,13 @@ export async function activate(ctx) {
     const runDisplayName = resolveRunDisplayName(opts, sid);
     const runMetadata = {
       ...(opts?.metadata && typeof opts.metadata === "object" ? opts.metadata : {}),
-      requestSource: "interactive",
+      requestSource: requestSource || "interactive",
       backend: "runtime",
       runtimeBaseUrl: runtimeConfig.baseUrl,
       runtimeRunId: runId,
       runtimeAttemptId: handle.attemptId,
       runtimeModel: handle.model || null,
-      documentProjectionMode: "live",
+      documentProjectionMode: requestSource === "comments" ? "comment" : "live",
       assistantBlockId: runAnchorPayload.assistantBlockId
     };
     if (runDisplayName && !runMetadata.displayName) runMetadata.displayName = runDisplayName;
@@ -1846,6 +1852,22 @@ export async function activate(ctx) {
     }
 
     let terminalProjected = false;
+    let commentProjection = null;
+    try {
+    commentProjection = requestSource === "comments"
+      ? await window.zion.commands.executeCommand("comments.createRuntimeProjection", {
+          runRecord: {
+            ...window.zion?.runs?.get?.(runId),
+            id: runId, sessionId: sid, panelId, status: "running",
+            title: opts?.title || runDisplayName || "",
+            source: opts?.source || { pluginId: "dev.comments", kind: "comment", id: sid.slice("comment:".length) },
+            trigger: opts?.trigger || "user", executionMode: "interactive-runtime",
+            startedAt: window.zion?.runs?.get?.(runId)?.startedAt || startedAt,
+            metadata: runMetadata, model: handle.model || null
+          },
+          documentAnchor
+        })
+      : null;
     const projectionOptions = {
       requestSource: requestSource || "interactive",
       backend: "runtime",
@@ -1892,7 +1914,8 @@ export async function activate(ctx) {
             });
           }
           recordRemoteEvent(event);
-          await projectRunEventToSession(
+          if (commentProjection) await commentProjection.project(event);
+          else await projectRunEventToSession(
             window.zion,
             sid,
             event,
@@ -1903,13 +1926,15 @@ export async function activate(ctx) {
             preparation?.mark?.("terminalApplied");
           }
         }
+      } catch (error) {
+        handle.detach();
+        throw error;
       } finally {
         interactiveRuntimeOwnerRuns.delete(runId);
       }
     })();
 
-    const result = await handle.completion;
-    await consuming;
+    const [result] = await Promise.all([handle.completion, consuming]);
     preparation?.mark?.("streamClosed");
     window.zion?.state?.set?.(`chat.latency.${sid}`, { runId, ...preparation?.timings });
     if (result.status === "aborted" && result.reason === "detached") {
@@ -1938,7 +1963,8 @@ export async function activate(ctx) {
         }
       };
       recordRemoteEvent(terminalEvent);
-      await projectRunEventToSession(
+      if (commentProjection) await commentProjection.project(terminalEvent);
+      else await projectRunEventToSession(
         window.zion,
         sid,
         terminalEvent,
@@ -1946,10 +1972,10 @@ export async function activate(ctx) {
       );
     }
 
-    preparation?.clearFeedback({ waitForDocument: result.status === "completed" });
+    preparation?.clearFeedback({ waitForDocument: !commentProjection && result.status === "completed" });
     if (result.status === "waiting") {
       runtime.markWaiting(sid, runId, result.waiting);
-      window.zion?.notification?.show?.(`${result.waiting?.reason || "等待回复"}。在输入区填写回复并发送，可用停止按钮取消。`, { type: "info", duration: 12000 });
+      if (requestSource !== "comments") window.zion?.notification?.show?.(`${result.waiting?.reason || "等待回复"}。在输入区填写回复并发送，可用停止按钮取消。`, { type: "info", duration: 12000 });
     } else if (result.status === "completed") {
       runtime.markAwaiting(sid, runId);
     } else if (result.status === "aborted") {
@@ -1962,7 +1988,7 @@ export async function activate(ctx) {
       );
     }
     runtime.syncGlobalStreamingForActiveSession();
-    if (result.status === "completed") {
+    if (result.status === "completed" && requestSource !== "comments") {
       window.zion.commands.executeCommand("zion.sessions.bumpUpdatedAt", sid);
     } else if (result.status === "failed") {
       window.zion?.notification?.show?.(
@@ -1975,6 +2001,24 @@ export async function activate(ctx) {
       ...result,
       durationMs: Date.now() - startedAt
     };
+    } catch (error) {
+      handle.detach();
+      preparation?.clearFeedback();
+      runtime.markError(sid, error, runId);
+      runtime.syncGlobalStreamingForActiveSession();
+      window.zion?.runs?.start?.({
+        ...window.zion?.runs?.get?.(runId),
+        id: runId, sessionId: sid, panelId, status: "interrupted",
+        error: error?.message || String(error),
+        terminalReason: "runtime-projection-failed",
+        metadata: runMetadata
+      });
+      window.zion.events.emit("chat/runError", { error, runId, sessionId: sid, panelId });
+      return { status: "failed", error: error?.message || String(error) };
+    } finally {
+      commentProjection?.dispose();
+      interactiveRuntimeOwnerRuns.delete(runId);
+    }
   };
 
   const pendingRecoveryRuns = new Map();
@@ -1982,6 +2026,17 @@ export async function activate(ctx) {
   const recoveryReady = () => window.zion?.state?.get("sessions.ready") === true
     && window.zion?.state?.get("workbench.pluginsReady") === true;
   const recoverInteractiveRuntimeRun = async (runRecord) => {
+    const existing = window.zion?.runs?.get?.(runRecord?.id);
+    runRecord = {
+      ...existing, ...runRecord,
+      metadata: { ...existing?.metadata, ...runRecord?.metadata }
+    };
+    if (String(runRecord.sessionId || "").startsWith("comment:") && !runRecord.source) {
+      runRecord.source = {
+        pluginId: "dev.comments", kind: "comment",
+        id: runRecord.sessionId.slice("comment:".length)
+      };
+    }
     const metadata = runRecord?.metadata && typeof runRecord.metadata === "object"
       ? runRecord.metadata
       : {};
@@ -2013,7 +2068,8 @@ export async function activate(ctx) {
       || readInteractiveRuntimeConfig().baseUrl
     );
     // The persisted receive ledger is not an acknowledgement from UI consumers.
-    const afterSequence = projectedSequences.get(runId) || 0;
+    let afterSequence = projectedSequences.get(runId) || 0;
+    let commentProjection = null;
     const observer = new AbortController();
     const deferToSubmitter = () => {
       if (!interactivePreparations.has(sid) && !interactiveRuntimeOwnerRuns.has(runId)) return false;
@@ -2025,7 +2081,12 @@ export async function activate(ctx) {
     let terminalProjected = false;
 
     try {
-      await window.zion.commands.executeCommand("zion.sessions.getDocAsync", sid);
+      if (metadata.requestSource === "comments") {
+        commentProjection = await window.zion.commands.executeCommand("comments.createRuntimeProjection", { runRecord });
+        afterSequence = commentProjection.afterSequence;
+      } else {
+        await window.zion.commands.executeCommand("zion.sessions.getDocAsync", sid);
+      }
       if (observer.signal.aborted || deferToSubmitter()) return null;
       const observed = await observeInteractiveRuntimeRun({
         runtimeRunId: runId,
@@ -2037,6 +2098,7 @@ export async function activate(ctx) {
           metadata.documentProjectionMode = remoteRun.metadata?.documentProjection?.mode || metadata.documentProjectionMode;
           const active = ["queued", "running", "waiting"].includes(remoteRun.status);
           window.zion?.runs?.start?.({
+            ...window.zion?.runs?.get?.(runId),
             ...runRecord,
             status: remoteRun.status === "aborted" ? "stopped" : remoteRun.status,
             completedAt: active ? undefined : remoteRun.completedAt,
@@ -2067,7 +2129,7 @@ export async function activate(ctx) {
               }).catch(() => {});
             }
           }, runId);
-          if (afterSequence > 0) {
+          if (afterSequence > 0 && !commentProjection) {
             await projectRunEventToSession(window.zion, sid, {
               runId,
               type: "run.started",
@@ -2089,7 +2151,8 @@ export async function activate(ctx) {
             sequence: event.sequence,
             data: event.data || {}
           });
-          await projectRunEventToSession(window.zion, sid, event, {
+          if (commentProjection) await commentProjection.project(event);
+          else await projectRunEventToSession(window.zion, sid, event, {
             requestSource: "interactive",
             backend: "runtime",
             runtimeRunId: runId,
@@ -2134,7 +2197,8 @@ export async function activate(ctx) {
           }
         };
         window.zion?.runs?.recordEvent?.(terminalEvent);
-        await projectRunEventToSession(window.zion, sid, terminalEvent, {
+        if (commentProjection) await commentProjection.project(terminalEvent);
+        else await projectRunEventToSession(window.zion, sid, terminalEvent, {
           requestSource: "interactive",
           backend: "runtime",
           runtimeRunId: runId,
@@ -2148,7 +2212,7 @@ export async function activate(ctx) {
         runtime.markWaiting(sid, runId, remoteRun.waiting);
       } else if (remoteRun.status === "completed") {
         runtime.markAwaiting(sid, runId);
-        window.zion.commands.executeCommand("zion.sessions.bumpUpdatedAt", sid);
+        if (!commentProjection) window.zion.commands.executeCommand("zion.sessions.bumpUpdatedAt", sid);
         window.zion?.events?.emit?.("chat/runFinished", {
           sessionId: sid,
           runId,
@@ -2188,6 +2252,7 @@ export async function activate(ctx) {
       }
       return null;
     } finally {
+      commentProjection?.dispose();
       if (interactiveRuntimeObservers.get(runId) === observer) {
         interactiveRuntimeObservers.delete(runId);
       }
@@ -2196,7 +2261,7 @@ export async function activate(ctx) {
 
   const recoverInteractiveRuntimeRuns = () => {
     const candidates = window.zion?.runs?.list?.({
-      status: ["queued", "running", "interrupted"]
+      status: ["queued", "running", "waiting", "interrupted"]
     }) || [];
     for (const runRecord of candidates) {
       if (runRecord?.metadata?.backend === "runtime") {
@@ -2226,7 +2291,7 @@ export async function activate(ctx) {
           runtimeRunId: event.runId,
           runtimeBaseUrl: readInteractiveRuntimeConfig().baseUrl,
           assistantBlockId: event.runId,
-          requestSource: "interactive"
+          requestSource: String(event.sessionId).startsWith("comment:") ? "comments" : "interactive"
         }
       });
     }
@@ -2264,7 +2329,25 @@ export async function activate(ctx) {
       const autoScrollAssistant = opts?.autoScrollAssistant !== false;
       const moveSelectionToAssistant = opts?.moveSelectionToAssistant !== false;
     await defaultModelReady;
-    const selected = await modelSelection.resolveModel(sid);
+    preparation?.signal.throwIfAborted();
+    let selected;
+    try {
+      selected = await modelSelection.resolveModel(sid);
+    } catch (error) {
+      // Comment drafts live outside the session repository. Register their
+      // document before retrying metadata resolution and Runtime admission.
+      if (!sid.startsWith("comment:") || error?.status !== 404
+        || !["document_not_found", "HTTP_404"].includes(error?.code)) throw error;
+      preparation?.signal.throwIfAborted();
+      const registered = await window.zion?.commands?.executeCommand?.("comments.ensureRuntimeSession", {
+        sessionId: sid,
+        model: modelSelection.getModel(opts?.metadata?.parentSessionId || opts?.usageSessionId),
+        signal: preparation?.signal
+      });
+      if (!registered) throw error;
+      preparation?.signal.throwIfAborted();
+      selected = await modelSelection.resolveModel(sid);
+    }
     const runModel = getResolvedModelSnapshot(
       runThinkingEffort === "auto" ? selected : { ...selected, thinkingEffort: runThinkingEffort }
     );
@@ -2752,12 +2835,6 @@ export async function activate(ctx) {
       const editorShowingSession = isEditorShowingSession(ed, sid);
       if (editorShowingSession) {
         try {
-          const finalized = finalizeAssistantBlock(ed, {
-            anchor,
-            startLineHint: insertLine,
-            autoInsertUserPrompt: !!autoInsert,
-            autoFocusUserPrompt: !!autoFocus
-          });
           const followLatest = isConversationViewportFollowing(
             ed?.getView?.(),
             {
@@ -2765,7 +2842,13 @@ export async function activate(ctx) {
               state: window.zion?.state
             }
           );
-            if (autoScrollAssistant && followLatest) {
+          const finalized = finalizeAssistantBlock(ed, {
+            anchor,
+            startLineHint: insertLine,
+            autoInsertUserPrompt: !!autoInsert,
+            autoFocusUserPrompt: !!autoFocus && followLatest
+          });
+          if (autoScrollAssistant && followLatest) {
             if (typeof finalized?.userLine === "number") {
               scheduleDocLineVisible(ed, finalized.userLine, {
                 sessionId: sid,
@@ -3184,6 +3267,9 @@ export async function activate(ctx) {
     if (!ed || !sid || getRunState(sid)?.streaming || interactivePreparations.has(sid)) return;
     const current = getRunState(sid);
     if (current?.waiting?.id && current.runId) {
+      if (window.zion?.state?.get?.("workbench.accessChanged")) {
+        throw new Error("账户或访问权限已变化，请重新进入工作台");
+      }
       let text;
       try {
         text = captureDocumentInput(ed, opts).content;
@@ -3191,7 +3277,19 @@ export async function activate(ctx) {
         window.zion?.notification?.show?.(error?.message || "请在输入区填写回复。", { type: "error" });
         return { status: "invalid-input", error };
       }
-      const last = parseMessages(text).filter((message) => message.role === "user").at(-1);
+      let last = parseMessages(text).filter((message) => message.role === "user").at(-1);
+      if (opts.requestSource === "comments") {
+        const markerId = String(current.runId).replace(/-->/g, "").replace(/\s+/g, "_");
+        const lines = conversationLineRanges(text);
+        const assistantIndex = lines.findIndex(line => !line.literal
+          && line.line.startsWith(`assistant <!-- zion-assistant:id=${markerId} -->`));
+        const replyLine = assistantIndex < 0 ? null : lines.find((line, index) => index > assistantIndex
+          && !line.literal && /^(?:system|user|assistant|tool)(?:\s|$)/.test(line.line));
+        if (!replyLine || !/^user(?:\s|$)/.test(replyLine.line)) {
+          throw new Error("请在本轮回答后的输入区填写回复。");
+        }
+        last = parseMessages(text.slice(replyLine.start))[0];
+      }
       if (!last?.content?.trim()) throw new Error("请在输入区填写回复。");
       let input = last.content;
       try { input = JSON.parse(last.content); } catch {}
@@ -3205,6 +3303,7 @@ export async function activate(ctx) {
     }
     const id = `preparing-${crypto.randomUUID()}`;
     const expectedAccount = captureInteractiveRuntimeAccount();
+    const executionTarget = captureExecutionTarget(sid);
     const controller = new AbortController();
     const submittedAt = Date.now();
     const timings = { submittedAt, clientRequestId: id, stages: {} };
@@ -3281,17 +3380,40 @@ export async function activate(ctx) {
       if (window.zion?.state?.get?.("workbench.accessChanged")) {
         throw new Error("账户或访问权限已变化，请重新进入工作台");
       }
-      inputSnapshot = { ...inputSnapshot, annotations: await hydrateRemoteAnnotations(inputSnapshot.annotations) };
+      if (typeof opts.prepareContextMessages === "function") {
+        let onAbort;
+        let contextMessages;
+        try {
+          contextMessages = await Promise.race([
+            opts.prepareContextMessages(),
+            new Promise(resolve => {
+              onAbort = () => resolve(null);
+              controller.signal.addEventListener("abort", onAbort, { once: true });
+            })
+          ]);
+        } finally {
+          if (onAbort) controller.signal.removeEventListener("abort", onAbort);
+        }
+        if (controller.signal.aborted) return { status: "aborted" };
+        if (Array.isArray(contextMessages)) {
+          opts = { ...opts, contextMessages: structuredClone(contextMessages) };
+          inputSnapshot = { ...inputSnapshot, messages: [...opts.contextMessages, ...inputSnapshot.messages] };
+        }
+      }
+      inputSnapshot = { ...inputSnapshot, annotations: await hydrateRemoteAnnotations(inputSnapshot.annotations, { sessionId: sid }) };
       if (controller.signal.aborted) return { status: "aborted" };
       // Keep the submission bound to its captured pane and document. Changing
       // focus to another pane is safe; replacing this pane's document cancels.
-      if ((panelId ? getPanelSessionId(panelId) : getSessionId(opts)) !== sid) {
+      const capturedSession = opts.editor
+        ? (ed.sessionId || ed.getSessionId?.() || ed.getView?.()?.dom?.dataset?.sessionId)
+        : (panelId ? getPanelSessionId(panelId) : getSessionId(opts));
+      if (capturedSession !== sid || ed.isDisposed?.() || ed.getView?.() !== view) {
         clearFeedback();
         window.zion?.notification?.show?.("会话已切换，本次发送已取消，请返回原会话重试。", { type: "info" });
         return { status: "cancelled", reason: "session-changed" };
       }
       return await performRun({ ...opts, editor: ed, sessionId: sid, panelId }, {
-        id, signal: controller.signal, clearFeedback, release, timings, mark, expectedAccount,
+        id, signal: controller.signal, clearFeedback, release, timings, mark, expectedAccount, executionTarget,
         inputSnapshot, documentAnchor,
         accept(runId) {
           window.zion.events.emit("chat/preparing", {
@@ -3309,7 +3431,11 @@ export async function activate(ctx) {
       clearFeedback();
       if (controller.signal.aborted) return { status: "aborted" };
       runtime.markError(sid, error, id);
-      window.zion.events.emit("chat/runError", { error, sessionId: sid, panelId });
+      window.zion.events.emit("chat/runError", { error, runId: id, sessionId: sid, panelId });
+      window.zion?.notification?.show?.(
+        `发送失败: ${error?.message || String(error)}`,
+        { type: "error", duration: 8000 }
+      );
       throw error;
     } finally {
       release();
@@ -3340,6 +3466,12 @@ export async function activate(ctx) {
     for (const record of pendingRecoveryRuns.values()) void recoverInteractiveRuntimeRun(record);
     pendingRecoveryRuns.clear();
     recoverInteractiveRuntimeRuns();
+    void Promise.resolve(window.zion.commands.executeCommand("comments.listRuntimeRuns"))
+      .then(records => {
+        for (const record of records || []) {
+          if (!["completed", "failed", "aborted"].includes(record.status)) void recoverInteractiveRuntimeRun(record);
+        }
+      });
     const sid = window.zion?.state?.get("sessions.currentId");
     if (sid) void window.zion.commands.executeCommand("zion.sessions.discoverActiveRun", sid);
   };

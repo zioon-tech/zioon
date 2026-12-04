@@ -90,6 +90,48 @@ describe("PluginManager enabled state persistence", () => {
     localStorage.clear();
   });
 
+  function byteintlInfo(origin?: PluginInfo["origin"], pluginId = "dev.byteintl-model"): PluginInfo {
+    const info = pluginInfo(true);
+    return { ...info, id: pluginId, origin,
+      path: origin && origin !== "builtin" ? `https://runtime.example/plugins/${pluginId}` : `/extensions/${pluginId}`,
+      manifest: { ...info.manifest, name: pluginId,
+        zion: { ...info.manifest.zion, id: pluginId } } };
+  }
+
+  it.each([
+    ["dev.byteintl-model", "builtin"], ["dev.byteintl-model", undefined],
+    ["dev.service-baseurl", "builtin"], ["dev.service-baseurl", undefined]
+  ] as const)("removes retired %s records with %s origin on startup", async (pluginId, origin) => {
+    const record = byteintlInfo(origin, pluginId);
+    // Older records sometimes used the localized display name as the ID.
+    record.id = pluginId === "dev.byteintl-model" ? "ByteIntl 模型适配器" : "服务地址";
+    localStorage.setItem("zion.installedPlugins", JSON.stringify([record]));
+    const manager = new PluginManager({ pluginDir: "", extensionsDir: "", logLevel: "error" });
+    const hydrate = vi.spyOn(manager as any, "hydrateScriptContents");
+    await manager.initialize();
+    expect(manager.get(pluginId)).toBeNull();
+    expect(manager.get(record.id)).toBeNull();
+    expect(hydrate).not.toHaveBeenCalled();
+    expect(JSON.parse(localStorage.getItem("zion.installedPlugins") || "[]")).toEqual([]);
+  });
+
+  it.each(["external", "account", "dev"] as const)("preserves a ByteIntl %s package with the same ID", async (origin) => {
+    localStorage.setItem("zion.installedPlugins", JSON.stringify([byteintlInfo(origin)]));
+    const manager = new PluginManager({ pluginDir: "", extensionsDir: "", logLevel: "error" });
+    await (manager as any).loadPersistedPlugins();
+    manager.registerBuiltinCatalog([byteintlInfo("builtin")]);
+    expect(manager.get("dev.byteintl-model")?.origin).toBe(origin);
+    expect((manager as any).activationAllowed(manager.get("dev.byteintl-model"))).toBe(true);
+  });
+
+  it("excludes retired ByteIntl from builtin catalogs without affecting other plugins", () => {
+    const manager = new PluginManager({ pluginDir: "", extensionsDir: "", logLevel: "error" });
+    manager.registerBuiltinCatalog([byteintlInfo("builtin"), byteintlInfo("builtin", "dev.service-baseurl"), pluginInfo(true)]);
+    expect(manager.get("dev.byteintl-model")).toBeNull();
+    expect(manager.get("dev.service-baseurl")).toBeNull();
+    expect(manager.get("dev.example")?.enabled).toBe(true);
+  });
+
   it("repairs the persisted compatibility plugin display-name ID before activation", async () => {
     const info = { ...pluginInfo(true), id: stickyManifest.name, name: stickyManifest.name,
       path: "/extensions/dev.sticky-header", manifest: stickyManifest, origin: "builtin" };
